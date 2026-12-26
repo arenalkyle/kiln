@@ -579,6 +579,9 @@ fn a_result_card_says_how_many_files_the_session_changed() {
     assert!(facts.contains("2 files changed (+3 -0)"), "{facts}");
     assert!(facts.ends_with("exit 0"), "{facts}");
     assert_eq!(card.body_md, "Edited two files.");
+    CardStore::new(w.env.dirs.cards_file())
+        .append_resolved(&card.id, "dismiss", OffsetDateTime::now_utc())
+        .unwrap();
 
     let quiet = w.start(Binding::Ticket("kiln-1".into()), &dir);
     let qlog = w.env.dirs.events_dir().join(format!("{quiet}.jsonl"));

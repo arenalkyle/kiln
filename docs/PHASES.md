@@ -447,7 +447,7 @@ What was asked: [next-round.md, Part 2](next-round.md#part-2-usage-per-ticket-an
 | P3.5 Ticket timeline | Phase 40 | |
 | P3.20 images, then diagrams | Phase 41 | |
 | P3.13 before and after screenshots | Phase 42 | the Session browser (12.2) |
-| P3.6 WSL Sessions | Phase 43, **blocked** | |
+| P3.6 WSL Sessions | Phase 43, **dropped** | |
 | P3.4, unpushed marker, hand off | not built: dropped, or not decided by the user | |
 
 | Step | Sub-phases, in parallel | Needs |
@@ -461,7 +461,7 @@ What was asked: [next-round.md, Part 2](next-round.md#part-2-usage-per-ticket-an
 | 7 | 33.2, 37.1 | step 6 |
 | 8 | 35.2, 40.2 | step 7 |
 | 9 to 12 | 37.2, then 38.2, then 39.1, then 42.2 | one after another: all change `terminal_area.rs` |
-| 13 | 43.1, then 43.2 | blocked, see Phase 43 |
+| 13 | 43.1, then 43.2 | dropped, see Phase 43 |
 
 Rules for all of them:
 
@@ -776,7 +776,7 @@ Rules: [ADR-0018](adr/0018-usage-records-in-the-workspace.md).
   - Done when: a changed button can be judged from the card without starting the app.
 
 ### Phase 43: WSL Sessions in the Windows app
-**Blocked.** It cannot be verified: WSL on the dev PC is stopped, whether it stays is on the user's own list in `STATUS.md`, and CI has no WSL. The user has to say that it stays and may be started. Then check first what is marked "check", and correct this text before building.
+**Dropped** by the user on 2026-12-25: they do not work in WSL. Before that it was blocked. It cannot be verified: WSL on the dev PC is stopped, whether it stays is on the user's own list in `STATUS.md`, and CI has no WSL. The user has to say that it stays and may be started. Then check first what is marked "check", and correct this text before building.
 
 - **43.1 Start, paths and hooks, in core** (sonnet)
   - Files: new `crates/core/src/wsl.rs`, `crates/core/src/session/launch.rs` (`prepare_session_opts`, `agent_settings_json`), `crates/core/src/session/typed.rs`, `crates/core/src/git/mod.rs`, `crates/core/src/folders/mod.rs`, `docs/FORMATS.md`.

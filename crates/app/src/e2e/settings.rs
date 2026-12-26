@@ -5,6 +5,7 @@ use gpui::{
 };
 use gpui_component::{Theme, ThemeMode};
 use kiln_core::Settings;
+use kiln_core::accounts::First;
 
 use super::{Harness, ScreenKind};
 use crate::settings_view::{SettingsView, listed_sections};
@@ -340,12 +341,12 @@ fn preview_screenshots_in_both_themes() {
         ("sidebar", "tickets_enabled"),
         ("terminal", "terminal_font_size"),
         ("notification", "notifications"),
-        ("card", "scratch_result_cards"),
+        ("card", "result_cards"),
     ] {
         h.update(|window, cx| {
             page.update(cx, |p, cx| {
                 p.set_tickets_enabled(true, cx);
-                p.set_scratch_result_cards(true, cx);
+                p.set_result_cards(true, cx);
                 p.open_section_of(key, window, cx);
                 p.point_at(key, cx);
             });
@@ -358,6 +359,45 @@ fn preview_screenshots_in_both_themes() {
             assert_eq!(page.read_with(&h.cx, |p, _| p.previewed()), Some(key));
         }
     }
+    h.finish();
+}
+
+#[test]
+fn settings_says_whose_agent_is_used() {
+    let mut h = Harness::new("settings-agents");
+    let ws = h.open_workspace();
+    let builder = ws.root().join(".claude").join("agents").join("builder.md");
+    std::fs::create_dir_all(builder.parent().expect("folder")).expect("folder");
+    std::fs::write(&builder, "---\nname: builder\ndescription: d\n---\n").expect("write");
+    let first = h.root.join("first");
+    let area = h
+        .view
+        .read_with(&h.cx, |v, _| v.terminals().cloned())
+        .expect("terminal area");
+    h.cx.update(|cx| {
+        area.update(cx, |a, _| {
+            a.set_first_account(First {
+                json: first.join(".claude.json"),
+                dir: first,
+            });
+        });
+    });
+    let page = open(&mut h);
+    h.update(|window, cx| {
+        page.update(cx, |p, cx| p.open_section_of("agents", window, cx));
+    });
+    h.wait_for("the agents", |h| {
+        !page.read_with(&h.cx, |p, _| p.agent_lines()).is_empty()
+    });
+    assert_eq!(
+        page.read_with(&h.cx, |p, _| p.agent_lines()),
+        [
+            "finder: Kiln's built in".to_owned(),
+            "runner: Kiln's built in".to_owned(),
+            format!("builder: this project's {}", builder.display()),
+            "reviewer: Kiln's built in".to_owned(),
+        ]
+    );
     h.finish();
 }
 

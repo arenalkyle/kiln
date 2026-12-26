@@ -2,6 +2,8 @@
 //! [`Work::Nothing`] closes every window and keeps the [`TerminalArea`], with its polls, in a
 //! GPUI global until a window is asked for again. **Quit** ends everything.
 
+use std::time::Duration;
+
 use gpui::{
     AnyWindowHandle, App, AppContext, DisplayId, Entity, Global, KeyBinding, QuitMode, Task,
     WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions,
@@ -13,10 +15,12 @@ use kiln_core::work::Work;
 use crate::app::AppView;
 use crate::close_prompt::{Target, look_for_commands};
 use crate::notifier::{Desktop, Notice};
-use crate::terminal_area::TerminalArea;
+use crate::terminal_area::{QUIT_WAIT, TerminalArea};
 use crate::{ui, window_state};
 
 actions!(kiln, [QuitKiln]);
+
+const LOOK: Duration = Duration::from_millis(100);
 
 /// Closing no longer quits, so this does.
 pub const QUIT_KEY: &str = if cfg!(target_os = "macos") {
@@ -33,6 +37,7 @@ struct Background {
     /// The terminals, while there is no window.
     area: Option<Entity<TerminalArea>>,
     opening: bool,
+    directs: Option<WeakEntity<TerminalArea>>,
     /// A second start can reach this Kiln, so it may go on without a window.
     reachable: bool,
     #[cfg(test)]
@@ -62,6 +67,15 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+pub(crate) fn watch_ghosts(area: WeakEntity<TerminalArea>, cx: &mut App) {
+    cx.default_global::<Background>().directs = Some(area);
+}
+
+fn directing(cx: &mut App) -> Option<Entity<TerminalArea>> {
+    let background = cx.default_global::<Background>();
+    background.directs.as_ref().and_then(WeakEntity::upgrade)
 }
 
 pub fn set_reachable(reachable: bool, cx: &mut App) {
@@ -169,6 +183,9 @@ pub fn show(cx: &mut App) -> Task<bool> {
 ///
 /// At `let shown = show(cx);`: The questions need a window.
 pub fn quit(cx: &mut App) {
+    if directing(cx).is_some_and(|a| a.read(cx).ghosts_ending()) {
+        return end_kiln(cx);
+    }
     let background = cx.default_global::<Background>();
     let front = background.front.clone();
     let hidden = background.area.is_some();
@@ -199,10 +216,36 @@ pub fn quit(cx: &mut App) {
 }
 
 pub fn quit_now(cx: &mut App) {
+    let Some(area) = directing(cx) else {
+        return end_kiln(cx);
+    };
+    if area.read(cx).ghosts_ending() {
+        return;
+    }
+    if !area.update(cx, |a, cx| a.begin_ghost_shutdown(cx)) {
+        return end_kiln(cx);
+    }
+    cx.spawn(async move |cx| {
+        for _ in 0..QUIT_WAIT.as_millis() / LOOK.as_millis() {
+            cx.background_executor().timer(LOOK).await;
+            if cx.update(|cx| area.read(cx).ghosts_ended()) {
+                break;
+            }
+        }
+        cx.update(end_kiln);
+    })
+    .detach();
+}
+
+fn end_kiln(cx: &mut App) {
+    if let Some(area) = directing(cx) {
+        area.update(cx, |a, _| a.abandon_ghosts());
+    }
     #[cfg(test)]
     {
         cx.default_global::<Background>().quit = true;
     }
+    kiln_core::process_trees::end_all();
     cx.quit();
 }
 
@@ -249,11 +292,18 @@ impl AppView {
             return true;
         };
         if !may_hide(cx) {
+            if area.read(cx).ghosts_ending() {
+                end_kiln(cx);
+                return true;
+            }
             let quit = self.confirm_quit(cx);
             if quit {
                 quit_now(cx);
             }
-            return quit;
+            return quit && !area.read(cx).ghosts_ending();
+        }
+        if area.read(cx).ghosts_ending() {
+            return false;
         }
         if area.update(cx, |a, cx| a.ask_all_unsaved(cx)) {
             self.show_main(cx);
@@ -266,7 +316,7 @@ impl AppView {
         let shells = area.read(cx).quiet_shells(Target::Quit);
         if shells.is_empty() {
             quit_now(cx);
-            return true;
+            return !area.read(cx).ghosts_ending();
         }
         if !std::mem::replace(&mut self.closing_window, true) {
             let found = look_for_commands(shells, cx);
@@ -336,7 +386,7 @@ impl TerminalArea {
         }
         let shells = self.quiet_shells(Target::Quit);
         if shells.is_empty() {
-            return quit_now(cx);
+            return cx.defer(quit_now);
         }
         self.looking_to_quit = true;
         let found = look_for_commands(shells, cx);
@@ -346,7 +396,7 @@ impl TerminalArea {
                 a.looking_to_quit = false;
                 a.found_commands(found);
                 if a.hidden() && a.kept_count() == 0 {
-                    quit_now(cx);
+                    cx.defer(quit_now);
                 }
             });
         })

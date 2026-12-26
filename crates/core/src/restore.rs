@@ -54,6 +54,8 @@ pub struct SavedTab {
     /// The number the Session bar showed for it; absent in files of older builds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 fn write_binding<S: Serializer>(b: &Option<Binding>, s: S) -> std::result::Result<S::Ok, S::Error> {
@@ -199,6 +201,26 @@ pub fn is_living_kiln(pid: u32) -> bool {
         Some(exe) => name(exe) == name(&me),
         None => false,
     }
+}
+
+pub fn restorable(dirs: &Dirs, now: OffsetDateTime) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for path in [dirs.restore_file(), dirs.restore_last_file()] {
+        let Some(file) = read(&path) else {
+            continue;
+        };
+        let offer = Offer::build(dirs, file, &HashSet::new(), now);
+        out.extend(
+            offer
+                .file
+                .tabs()
+                .into_iter()
+                .zip(&offer.items)
+                .filter(|(tab, item)| tab.kind == TabKind::Claude && item.blocked.is_none())
+                .filter_map(|(tab, _)| tab.session.clone()),
+        );
+    }
+    out
 }
 
 /// What [`RestoreStore::start`] found.

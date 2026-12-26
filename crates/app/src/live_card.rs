@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme, Disableable as _, IconName, Sizable as _, Theme};
+use gpui_component::{ActiveTheme, Disableable as _, Icon, IconName, Sizable as _, Theme};
 use kiln_core::Workspace;
 use kiln_core::activity::context_for;
 use kiln_core::clock::{self, Clock};
@@ -31,6 +31,7 @@ use crate::cards_panel::{image_width, markdown, quiet, scrolling};
 use crate::chips;
 use crate::motion::{expand, wipe_in};
 use crate::terminal_area::{Offer, TerminalArea};
+use crate::ticker::{bar_content, button_height};
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::usage_line::{Subject, usage_line};
 use crate::{checks_panel, image_view, page_shots_view, warnings_model};
@@ -43,39 +44,60 @@ pub(crate) fn fresh_suggestion(
     offer: Offer,
     area: &Entity<TerminalArea>,
     window: WindowId,
+    compact: bool,
+    bar: Option<u32>,
 ) -> Div {
     let (go, of) = (area.clone(), session.to_owned());
     let (close, closing) = (area.clone(), session.to_owned());
     let why = SharedString::from(fresh::tooltip(offer.tokens));
-    div()
-        .flex_none()
+    let height = bar.map_or(HIT_TARGET, button_height);
+    let button = Button::new(SharedString::from(format!("fresh-{place}-{session}")))
+        .ghost()
+        .small()
+        .h(height);
+    let button = if compact {
+        let icon = Icon::empty().path("icons/rotate-cw.svg");
+        let button = button.w(height).accessibility_label(FRESH_LABEL);
+        match bar {
+            Some(size) => button.px_0().child(bar_content(size, Some(icon), None)),
+            None => button.icon(icon),
+        }
+    } else {
+        match bar {
+            Some(size) => button
+                .child(bar_content(size, None, Some(FRESH_LABEL.into())))
+                .accessibility_label(FRESH_LABEL),
+            None => button.label(FRESH_LABEL),
+        }
+    };
+    let dismiss = Button::new(SharedString::from(format!("fresh-close-{place}-{session}")))
+        .ghost()
+        .xsmall()
+        .h(height)
+        .w(height);
+    let dismiss = match bar {
+        Some(size) => {
+            dismiss
+                .px_0()
+                .child(bar_content(size, Some(Icon::new(IconName::Close)), None))
+        }
+        None => dismiss.icon(IconName::Close),
+    };
+    let content = div()
         .flex()
         .items_center()
-        .child(
-            Button::new(SharedString::from(format!("fresh-{place}-{session}")))
-                .ghost()
-                .small()
-                .h(HIT_TARGET)
-                .label(FRESH_LABEL)
-                .tooltip(why)
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    go.update(cx, |a, acx| a.continue_fresh(window, &of, acx));
-                }),
-        )
-        .child(
-            Button::new(SharedString::from(format!("fresh-close-{place}-{session}")))
-                .ghost()
-                .xsmall()
-                .h(HIT_TARGET)
-                .w(HIT_TARGET)
-                .icon(IconName::Close)
-                .tooltip("Not now")
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    close.update(cx, |a, acx| a.close_fresh(&closing, acx));
-                }),
-        )
+        .child(button.tooltip(why).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            go.update(cx, |a, acx| a.continue_fresh(window, &of, acx));
+        }))
+        .child(dismiss.tooltip("Not now").on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            close.update(cx, |a, acx| a.close_fresh(&closing, acx));
+        }));
+    div().flex_none().child(wipe_in(
+        SharedString::from(format!("fresh-wipe-{place}-{session}")),
+        content,
+    ))
 }
 
 pub(crate) const FRESH_LABEL: &str = "Continue fresh";
@@ -685,7 +707,8 @@ impl LivePanel {
     fn fresh_line(&self, session: &str, cx: &App) -> Option<Div> {
         let a = self.area.read(cx);
         if let Some(offer) = a.fresh_offer(session) {
-            let line = fresh_suggestion("card", session, offer, &self.area, self.window);
+            let line =
+                fresh_suggestion("card", session, offer, &self.area, self.window, false, None);
             #[cfg(test)]
             let line = line.relative().child(crate::ticker::measure(
                 &self.painted,
@@ -730,7 +753,7 @@ impl LivePanel {
             head = head.child(
                 vitals_view(line, &theme).children(
                     card.context_percentage
-                        .map(|p| crate::ticker::meter_bar(p, &theme)),
+                        .map(|p| crate::ticker::meter_bar(p, 36.0, 6.0, &theme)),
                 ),
             );
         }

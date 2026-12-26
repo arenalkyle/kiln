@@ -24,7 +24,7 @@ use crate::attention::SessionAttention;
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::session::{SessionId, account_of};
-use crate::settings::write_atomic;
+use crate::settings::{Settings, write_atomic};
 
 mod limits;
 pub use limits::{Cost, Limit, Limits, ModelCost, PromptCache, SessionStatus, SpendAmount};
@@ -41,7 +41,7 @@ pub const UNKNOWN_MODEL: &str = "unknown";
 /// A model ID as usage is grouped: without a context suffix (`[1m]`) or a date suffix
 /// (`-20251001`), so that the transcripts and the statusline name one model alike. `None` when
 /// missing or `<synthetic>`.
-fn model_id(raw: Option<&str>) -> Option<String> {
+pub(crate) fn model_id(raw: Option<&str>) -> Option<String> {
     let id = raw?.split('[').next()?.trim();
     let id = match id.rsplit_once('-') {
         Some((base, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => base,
@@ -649,9 +649,13 @@ impl UsageStore {
         self.transcripts
             .retain(|p, t| !t.samples.is_empty() || Path::new(p).exists());
         self.reported.prune(now);
+        let events = self.dirs.as_ref().map(Dirs::events_dir);
         self.accounts.retain(|session, _| {
             self.reported.sessions.contains_key(session)
                 || self.transcripts.values().any(|t| t.session == *session)
+                || events
+                    .as_ref()
+                    .is_some_and(|dir| dir.join(format!("{session}.jsonl")).is_file())
         });
     }
 
@@ -662,22 +666,34 @@ impl UsageStore {
     ///
     /// At `kept.1 = kept.1.min(s.ts);`: Not by the order of the map the files are kept in.
     pub fn report(&self, now: OffsetDateTime) -> UsageReport {
+        let known = self.known_accounts();
+        let counts = |a: &str| known.as_ref().is_none_or(|k| a.is_empty() || k.contains(a));
         let accounts: BTreeSet<&str> = self
             .transcripts
             .values()
             .map(|t| self.account(&t.session))
             .chain(self.reported.accounts())
             .chain([""])
+            .filter(|a| counts(a))
             .collect();
-        let mut report = self.part(now, None);
+        let mut report = self.part(now, None, &counts);
         report.accounts = accounts
             .into_iter()
             .map(|a| {
                 let key = (!a.is_empty()).then(|| a.to_owned());
-                (key, self.part(now, Some(a)))
+                (key, self.part(now, Some(a), &|other| other == a))
             })
             .collect();
         report
+    }
+
+    fn known_accounts(&self) -> Option<BTreeSet<String>> {
+        let path = self.dirs.as_ref()?.settings_file();
+        if !path.is_file() {
+            return None;
+        }
+        let settings = Settings::load(&path).ok()?;
+        Some(settings.accounts.into_iter().map(|a| a.id).collect())
     }
 
     /// The account a Session is known to run in; empty is the first.
@@ -686,14 +702,19 @@ impl UsageStore {
     }
 
     /// The report of `only` one account, or of all with the first account's limits.
-    fn part(&self, now: OffsetDateTime, only: Option<&str>) -> UsageReport {
+    fn part(
+        &self,
+        now: OffsetDateTime,
+        only: Option<&str>,
+        counts: &dyn Fn(&str) -> bool,
+    ) -> UsageReport {
         let now_ts = now.unix_timestamp();
         let week_from = now_ts - WEEK_DAYS * 86_400;
         let today_from = now_ts - now_ts.rem_euclid(86_400);
         let mine: Vec<&Transcript> = self
             .transcripts
             .values()
-            .filter(|t| only.is_none_or(|a| self.account(&t.session) == a))
+            .filter(|t| counts(self.account(&t.session)))
             .collect();
         let times: Vec<i64> = mine
             .iter()
@@ -753,7 +774,7 @@ impl UsageStore {
             window: window.map(|(a, b)| (ts(a), ts(b))),
             total,
             models,
-            model_costs: self.reported.model_costs(now_ts, window, only),
+            model_costs: self.reported.model_costs(now_ts, window, counts),
             sessions: per
                 .into_iter()
                 .filter(|(s, _)| !s.is_empty())
@@ -764,7 +785,7 @@ impl UsageStore {
                 })
                 .collect(),
             limits: self.reported.limits(now_ts, only.unwrap_or_default()),
-            cost: self.reported.cost(now_ts, only),
+            cost: self.reported.cost(now_ts, counts),
             spend_amount: self.reported.spend_amount(now_ts, only.unwrap_or_default()),
             statuses: self.reported.sessions.clone(),
             accounts: BTreeMap::new(),

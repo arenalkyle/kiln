@@ -18,7 +18,6 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `done_retention_days` | integer | `30` | Done Tickets stay visible this long, then are hidden, never deleted. |
 | `external_prefixes` | array of tables | `[]` | Each: `prefix` (string, e.g. `"UX"`), `url_template` (string, `{id}` is replaced by the full ID). |
 | `terminal_font_size` | integer | `14` | Text size of every terminal in points, 9 to 28. A number outside the range is clamped (a fraction is rounded) on load; any other value means the default. Older builds keep the key on save. |
-| `scratch_result_cards` | boolean | `false` | Raise a session result Info card when a Scratch Session ends (see Cards). Ticket and External ticket Sessions follow their own toggle in `ticket_prefs.json`. |
 | `notifications` | boolean | `true` | Desktop notifications when a Claude Session needs the user (permission, question, bell, error, new Decision card) while its terminal is not the focused pane of an active Kiln window. |
 | `notify_when_finished` | boolean | `true` | Also when it finishes a turn. No effect while `notifications` is `false`. |
 | `claude_scrollback` | boolean | `true` | Terminals Kiln opens get `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` (Claude Code's classic renderer, so Kiln has the scrollback; each run's scrollback holds only that run), unless that variable or `CLAUDE_CODE_NO_FLICKER` is already set. |
@@ -49,8 +48,8 @@ All optional. A key at its default is not written; this includes `merge`, `metho
 | `trim_output` | boolean | `true` | Shorten long command output before Claude reads it. |
 | `trim_output_chars` | integer | `8000` | 1000 to 1000000. |
 | `fresh_suggest_tokens` | integer | `200000` | 10000 to 10000000. Context size from which Kiln suggests a fresh Session. |
-| `[fresh_suggest_models]` | model name = integer | empty | The same limit for one model, same range. |
-| `[models]` `search`, `run`, `build`, `review`, `hard`, `retro` | string, not blank | `"haiku"`, `"haiku"`, `"sonnet"`, `"sonnet"`, `"opus"`, `"haiku"` | Claude model for each job. `hard` is not used yet. |
+| `[fresh_suggest_models]` | model name = integer | empty | The same limit for one model, same range. A model name without a suffix also covers its `[1m]` and dated forms; an exact name wins. |
+| `[models]` `search`, `run`, `build`, `review`, `hard`, `retro` | string, not blank | `"haiku"`, `"haiku"`, `"sonnet"`, `"haiku"`, `"opus"`, `"haiku"` | Claude model for each job. `hard` is not used yet. |
 | `[ghosts]` `on` | boolean | `false` | |
 | `[ghosts]` `max_running` | integer | `2` | 1 to 8. |
 | `[ghosts]` `stop_at_percent` | integer | `80` | 1 to 100, of the account's 5-hour limit. |
@@ -69,6 +68,11 @@ All optional. A key at its default is not written; this includes `merge`, `metho
 | `[phone]` `keep_awake` | boolean | `true` | Stay awake while something waits for an answer. |
 | `[phone]` `notify_off` | array of strings | `[]` | Kinds of phone notification switched off. |
 | `[phone]` `ntfy` | string | `""` | ntfy address for notifications; blank means none. |
+| `[top_bar]` `order`, `hidden` | arrays of strings | `[]`, `[]` | The top bar's button order and the buttons hidden. Names Kiln does not know are kept and ignored. |
+| `first_account_name` | string | `""` | The nickname of your own login; blank, or its email, means none. A `name` of `[[accounts]]` follows the same rule. |
+| `status_bar_text` | integer | `12` | Status bar text size in px, 11 to 18. A number outside the range is clamped on load; a value that is not a whole number reads as the default and is kept as written. |
+| `result_cards` | boolean | `true` | Cards are raised when work is done. |
+| `tree_pages` | boolean | `false` | Saves a page when a Ghost tree is done. |
 
 On macOS and Linux the chimes are copied to `<local app data>/sounds/*.wav` for the program that plays them (a cache; safe to delete).
 
@@ -88,6 +92,7 @@ todo.md         Your todo list (Todo list, below); made on the first add
   counter       Next Ticket number, plain decimal text (starts at 1; written by ticket creation)
   lock          Exclusive advisory lock file (empty); held while writing shared state
   usage/        One usage record per Claude Session (Usage record, below); made with the first
+  pages/        One HTML page per finished Ghost tree ([ADR-0029](adr/0029-result-pages-in-the-workspace.md)), `<ticket>-<card id>.html`; made with the first
 ```
 
 `open` fails with a clear error when `.kiln/config.toml` is missing.
@@ -612,18 +617,43 @@ Local app data, never part of a Workspace: `<local app data>/cards.jsonl` (`KILN
 - An agent Decision card is answered with one of its option keys, `other` (needs `text`) or `decline`. `card_resolved` then may carry `text` (the user's note or own answer, at most 1,000 characters). `{"type":"card_put_aside","id":"...","on":true}` (`false` takes it back) keeps a card open but marked for later; the last record wins. An older Kiln skips it.
 - A card raised with `--replaces` takes the old card's `created`, and the old card gets a `card_resolved` with `option` `replaced`.
 - `<local app data>/cards.lock` is an empty lock file that keeps concurrent `kiln decide` calls within the limits.
+- An open card passes when its `meta.type` is `agent_decision` or `drift`, its Session is one of this Workspace's, and either its Ticket is `done` or its Session has ended and cannot be restored (a Claude tab in `restore.json` or `restore-last.json` that can still come back). Put-aside cards pass too. A card a Ghost run waits on stays open, and so do the other questions of that Session or for that Ticket. The same holds for the questions of the Session of a step that the saved run still has as `running`, until its end is recorded or the director finds it lost. A passed card gives a Ghost no answer. The sync writes `{"v":1,"ts":"...","type":"card_resolved","id":"...","option":"passed","text":"<the card's answer>","reason":"session_ended"}` (`ticket_closed` when the Ticket is done; `text` is left out without an answer). `reason` is read into `meta.passed_reason`. An older Kiln shows the card as resolved. A passed drift card is not raised again.
 - `{"type":"card_answered_from","id":"...","phone":"Pixel"}`, written after `card_resolved`, says the card was answered from a paired phone; it is read into `meta.answered_from`. An older Kiln skips it.
 
 - Ghost approval cards (`meta.type` `agent_ready`, with `created`, `repo` and `path` as in `agent_ready` of the Ticket prefs file) are Decision cards titled `Let a Ghost work on <ID>?`, raised when a Session asks for the label `agent-ready`, at most one open per Ticket. The text names the repository and folder. A request made after either changed closes the open card with `no` and raises a new one. Options: `yes` adds the label and records the user's approval, and is refused when the Ticket's repository or folder differs from the card's; `no` does neither. `kiln` with `KILN_SESSION` set cannot answer `yes`; an answer in the app always counts as the user's.
 
+### Result records
+
+A card may carry `result` (ADR-0027), in `card_created` as a key of `card`, or set by its own line. Still `"v":1`. An older Kiln skips the line and shows the card's title and `body_md`.
+
+```json
+{"v":1,"ts":"2026-12-25T10:00:00.000Z","type":"card_result","id":"01a2","title":"...","body_md":"...","ticket":"kiln-7","meta":{},"result":{"content":{"headline":"Result cards join per Ticket","outcome":"done","added":["kiln result"],"numbers":[{"label":"Cold start","before":"900 ms","after":"420 ms"}],"pictures":[{"file":"01a2/1.png","caption":"Card"},{"before":"01a2/2.png","after":"01a2/3.png","caption":"Bar"}]},"parts":[{"ticket":"kiln-7.1","state":"open","content":{"headline":"Record stored","outcome":"partial"},"facts":{}}],"facts":{"tickets":["kiln-7"],"sessions":["01a297f1437c943970f2"],"cost_micros":3000000,"prices":"2026-12-24","tokens":1100000,"secs":720,"files":[3,40,5],"checks":[2,1]},"tree":{"total":12,"finished":5,"failed":0,"ended":false,"stopped":false}}}
+```
+
+- `card_result` replaces `title`, `body_md`, `ticket`, `meta`, `result` and `options` of an open card; on a resolved or unknown card it changes nothing. `ticket` and `result` may be `null`. A line without `options` (older builds) keeps the card's.
+- A Ghost's `kiln result` writes no card but `{"v":1,"ts":"...","type":"ghost_result","workspace":"...","ticket":"kiln-7","session":"...","content":{...}}`. A later line of a Session replaces what that Session handed in before; the Sessions of one Ticket are then merged, in the order of their latest lines. An older Kiln skips it.
+- The Ghosts of one allowed tree (or of one lone Ticket) fill one card with `meta.ghost_root`. An open card with `result.tree` counts in the inbox and shows on the phone once `failed` is above 0, `ended` or `stopped` is true, or `meta.counted` is set; `counted` is set the first time and stays. A card without `tree` counts while open.
+- With `tree_pages` on, an open result card whose tree has `ended` or `stopped` gets one page in `.kiln/pages/` and then `meta.page` `true`; a deleted page is not written again.
+- `content`: `headline`, `outcome` (`done`, `partial` or `failed`), and the lists `added`, `removed`, `changed`, `numbers` (`label`, optional `before`, `after`), `notes` and `pictures`. A picture is `file` or `before` and `after`, each with `caption` (may be empty).
+- `parts`: `ticket` and/or `label`, `state` (`failed`, `open` or `done`), `content` and `facts`.
+- `facts`: `tickets`, `sessions`, `cost_micros`, `prices` (date of the price list), `shared`, `tokens`, `secs`, `files` (files changed, lines added, lines removed) and `checks` (passed, failed).
+- `tree`: `total`, `finished`, `failed`, `ended`, `stopped`.
+- Empty lists, missing values and an absent `tree` are left out; `shared` is written only when `true`.
+- Pictures are copies in `<Workspace>/.kiln/cards/<card id>/<n>.png` or `.jpg` (by content), numbered upwards and never overwritten. `file`, `before` and `after` are relative to `<Workspace>/.kiln/cards/`.
+- `body_md` of a result card is the headline, then each non-empty list under `Added`, `Removed`, `Changed`, `Numbers`, `Notes` and `Parts` as `- ` lines. A number with a `before` reads `before → after`; a part reads `<ticket>: <headline>`, with its label when it has no ticket.
+
 ### Session result cards
 
-An Info card with `meta.type` `session_result`, raised by a sync (app or CLI) for a Session of the Workspace that has ended, ran at least one agent event, ended less than 24 hours ago and has result cards on, and that has no result card yet (open or resolved). Sub-agents never get cards: only main-agent events count. The Session's start-time Ticket toggle is read at that moment: Ticket or External ticket Sessions follow `ticket_prefs.json` (by the Session's binding), Scratch Sessions the `scratch_result_cards` Setting. Off is the default everywhere. Rebuilding the index raises no new cards (the existing ones are found by Session).
+An Info card with `meta.type` `session_result`. It is made by `kiln result` (always), or by a sync (app or CLI) for a Session of the Workspace that has ended, ran at least one agent event, ended less than 24 hours ago, is named by no open result card, has a Ticket or changed files, and has result cards on: the Setting `result_cards` is on and the Ticket or External ticket has not turned them off in `ticket_prefs.json`. A Session whose card was resolved before its last prompt may get a new one. Sub-agents never get cards: only main-agent events count. Reading, raising and resolving these cards happens under the lock `cards.lock`.
 
-- `title`: `Session <12-digit short ID> finished: <Ticket or External ID | Scratch>`. `session` and `ticket` (the ID, `null` for Scratch) are set.
-- `body_md`: the Session's final assistant message, at most 20,000 characters (a longer text is cut and ends with `[N more characters not shown]`); with no message, `The agent left no final message.`. Nothing else is summarised: the card does no LLM work.
-- `options`: `attach` (append to the Working Doc, see Working Doc; only when a message exists and the Session is not Scratch) and `dismiss` (records the call only).
-- `meta`: `{"type":"session_result","binding":{...},"facts":"Duration 5m 03s, 3 files changed (+40 -5), exit 0","has_text":true,"source":"stop_payload|transcript|null","truncated":false,"ended":"<RFC 3339>","exit_code":0|null}`.
+- Place: the card's `ticket` is the lowest Ticket that contains all the Tickets of a hand-in and its parts (else the Session's Ticket). Unrelated top-level Tickets get one card each; a part without a Ticket goes on the first. A Ticket that no longer resolves falls back to the Session's Ticket, else none.
+- Join: work for a Ticket joins its open result card of the same Workspace without `tree` or `meta.ghost_root`; Scratch joins only its own Session's card. A hand-in replaces the content when its Session is the only one on the card, else it merges: newer headline and outcome, lists newest first within their limits, newer numbers and pictures when there are any, parts replaced by ticket or label. A sync never changes the headline, outcome or body of a handed-in card.
+- `title`: the headline of a hand-in; of a sync's card `Session <12-digit short ID> finished: <Ticket or External ID | Scratch>`. `session` is the first Session.
+- `body_md`: of a sync's card the Session's final assistant message, at most 20,000 characters (a longer text is cut and ends with `[N more characters not shown]`); with no message, `The agent left no final message.`. Its headline is the first non-empty line, at most 80 characters, else `Session finished`. Nothing else is summarised: the card does no LLM work.
+- `options`: `attach` (append to the Working Doc, see Working Doc; only when there is text and the Session is not Scratch) and `dismiss` (label `Got it`).
+- `meta`: `type`, `binding`, `handed` (a hand-in is on the card), `has_text`, `settled` (Sessions whose figures are added), `shared_sessions` (Sessions whose cost is counted on another card), and on a sync's card `facts`, `source`, `truncated`, `ended` and `exit_code`, for example `{"type":"session_result","binding":{...},"facts":"Duration 5m 03s, 3 files changed (+40 -5), exit 0","has_text":true,"source":"stop_payload","truncated":false,"ended":"<RFC 3339>","exit_code":0,"handed":false,"settled":["01a297f1437c943970f2"]}`.
+- Figures (`result.facts`) come from Kiln's records when a Session ends and add up over its Sessions; a missing one is left out. `cost_micros` needs a list price for every model. `checks` is (passed, failed) over the newest finished run of each kind and scope of the last Session. A shared Session adds no cost or tokens, and `shared` marks a card that has no cost for that reason.
+- A card without pictures takes the before and after page pictures of the Session's browser, at most 6 pairs and 20 MB.
 
 The final message is the `last_assistant_message` of the last main-agent `Stop` payload in the Session's event log when it has one. Otherwise the transcript is read: `transcript_path` of the last main-agent `Stop` or `SessionEnd` payload, a Claude Code JSONL file of which only the last 1 MiB is read. The last `assistant` line (not `isSidechain`) with `text` parts gives the message (its text parts joined by a blank line; thinking and tool calls are ignored). Lines that do not parse, including a partly written first or last line, are skipped. `attach` reads the whole message again from the log (the card keeps at most 20,000 characters), falling back to the card's text.
 
@@ -679,7 +709,7 @@ The block's fence is longer than any run of backticks in the step. The file is t
 
 Cards with `meta.type` `"shared_checkout"` (two Sessions in one checkout, removed by [ADR-0010](adr/0010-sessions-are-numbered-terminals.md)) may be in `cards.jsonl`; readers ignore them.
 
-- Ghost permission cards (`meta.type` `ghost_permission`, with `asked` (what auto mode refused), `allow` (permission rules) and `conversation`) are urgent Decision cards with options `yes` and `no`. `yes` allows the exact rules for the next step only and is refused where `KILN_SESSION` is set. Ghost stuck cards (`meta.type` `ghost_stuck`, with `conversation`) are urgent, with the same options: a step failed, ran out of time or rounds, ended not done, auto mode was not there, or the user's `settings.json` could not be read.
+- Ghost permission cards (`meta.type` `ghost_permission`, with `asked` (what auto mode refused), `allow` (permission rules) and `conversation`) are urgent Decision cards with options `yes` and `no`. `yes` allows the exact rules for the next step only and is refused where `KILN_SESSION` is set. Ghost stuck cards (`meta.type` `ghost_stuck`, with `conversation`) are urgent, with the same options: a step failed, ran out of time or rounds, ended not done, auto mode was not there, or the user's `settings.json` could not be read. Ghost stopped cards (`meta.type` `ghost-stopped`) are urgent, with the same options: a stopped sub-Ticket holds the pull request of a shared branch; `yes` lets it go on, `no` opens the pull request without it.
 
 ## Reviews
 
@@ -773,7 +803,7 @@ Saved layouts (`<local app data>/layouts/<name>.json`) are gone ([ADR-0010](adr/
 
 ## Ghost worktrees
 
-Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on branch `ghost/<ticket>-<short title>`. `<local app data>/worktrees.json` lists them; only a listed one is ever removed. An entry is written before git runs and taken back if git leaves no folder. It has `"unfinished": true` until `git worktree add` ends by itself; after a kill or a timeout the folder may be partial and is not handed out again until it is deleted.
+Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on branch `ghost/<ticket>-<short title>`. When a run of another Workspace holds that folder or branch, both end in `-<workspace>`, the first 8 hex digits of the Workspace's hash, and the Workspace goes on using the suffixed folder. `<local app data>/worktrees.json` lists them; only a listed one is ever removed. An entry is written before git runs and taken back if git leaves no folder. It has `"unfinished": true` until `git worktree add` ends by itself; after a kill or a timeout the folder may be partial and is not handed out again until it is deleted.
 
 ```json
 {
@@ -783,6 +813,10 @@ Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on bra
   ]
 }
 ```
+
+Removing a worktree keeps `{"path": "...", "repo": "..."}` for it in an optional `removed` list beside `worktrees`, one entry per path, so that the savings report still counts what ran there for its repository.
+
+A worktree stacked on another one's unmerged branch also has `start`, the commit where that chain of branches left what is merged: a Ghost's `.claude` files are compared against it instead of `base`. Once a branch below is merged it moves to the new base, or, when that base is itself an unmerged branch of Kiln's, to where that one's chain started. A file without it reads as before.
 
 Unknown keys are kept. An unreadable file or another `v` is an error and the file is left as it is. `worktrees.lock` beside it is an empty lock file.
 
@@ -796,11 +830,13 @@ No step runs, and a `ghost_stuck` card is raised, when the worktree's committed 
 
 In local app data:
 
-- `ghosts.json`: `{"v": 1, "runs": {"<ticket>": {...}}}`, one object per run (its next step, round, conversation, worktree, open cards, tokens by stage). Written atomically after every change; a file of another `v` is refused and left. For the pull request a run also keeps `reviewed` (the commit of the last clean review), `head` (the pushed one), `slug`, `number`, `target` (its base branch), `below` (the Ticket it is stacked on, until merged), `group` (parent of a shared branch), `with` (the Ticket whose pull request holds its commits), `pushed_at`, `asked_at`, `settled` and `pr_card`; all may be absent. `workspace` is the canonical key of the run's Workspace: a director acts only on its own Workspace's runs and keeps the others as they are. A run without it (older files) takes the Workspace of the next director. `taken` (absent means `false`) is set by the director once a taken-over Ticket is held.
+- `ghosts.json`: `{"v": 2, "runs": [{...}]}`, one object per run, naming its `workspace` and `ticket` (its next step, round, conversation, worktree, open cards, tokens by stage). Written atomically after every change; `v` 1 (`runs` is a map by Ticket ID) still loads; a file of another `v` is refused and left. For the pull request a run also keeps `reviewed` (the commit of the last clean review), `head` (the pushed one), `slug`, `number`, `target` (its base branch), `below` (the Ticket it is stacked on, until merged), `group` (parent of a shared branch), `with` (the Ticket whose pull request holds its commits), `pushed_at`, `asked_at`, `settled` and `pr_card`; all may be absent. `hook_change` (absent or `null`: none) is the hook and `.claude` settings files, relative to the worktree and joined by ", ", that differed from where the branch started after the last step. `problems` (absent means none) lists the problems the last step's report named. `workspace` is the canonical key of the run's Workspace: a director acts only on its own Workspace's runs and keeps the others as they are, also one of the same Ticket ID. A run without it (older files) counts as one of the reading Workspace, and takes that of the next director. `taken` (absent means `false`) is set by the director once a taken-over Ticket is held.
 - `ghosts-taken.json`: `{"v": 1, "taken": {"<workspace key>": {"<ticket>": {"session": "<session id>", "released": false}}}}`, the Tickets the user has taken over and the Session each is taken over in (absent until one starts). `released` is a give-back no director has gone on from yet; the next one removes the entry. Written atomically under `ghosts-taken.lock`. A file of another `v` is refused and left.
-- `output/ghost-ci/<ticket>-<n>.txt`: the whole log of a failing job that was shortened.
+- `output/ghost-ci/<ticket>-<workspace>-<n>.txt`: the whole log of a failing job that was shortened; `<workspace>` is the first 8 hex digits of the Workspace's hash. Files without it are from an older Kiln and are not touched.
 - `ghosts.lock`: held by the one director.
-- `ghosts-stop.json`: an array of Ticket IDs the user asked to stop, `"*"` for all.
+- `ghosts-director.json`: `{"workspace": "<workspace key>"}`, the Workspace of the director that started last; it counts only while `ghosts.lock` is held.
+- `ghosts-start.json`: an array of `{"workspace": "<workspace key>", "ticket": "<id>" or null}`, the starts `kiln ghost start` handed to a director (`null`: every stopped run). Written under `ghosts-stop.lock`. The director takes its Workspace's entries once a tick; a new director drops those left over.
+- `ghosts-stop.json`: an array of the stops the user asked for. An entry is a Ticket ID or `"*"` for all, in every Workspace, or `{"workspace": "<workspace key>", "ticket": "<id or *>"}` for one Workspace. An older Kiln reads a file with such a scoped entry as no stops.
 - `ghosts.log`: JSONL of `{"ts", "ticket", "stage", "note"}`.
 
 A Ghost's Session log also gets `{"type":"ghost_stage","stage":"implementing"}` from `kiln stage`.
@@ -823,22 +859,10 @@ A Ghost's Session log also gets `{"type":"ghost_stage","stage":"implementing"}` 
 
 - `v`: format version, currently `1`. A missing, unreadable or other-version file counts as empty (every toggle off) and is replaced by the next write.
 - `workspaces` is keyed by the 16-hex-digit hash of the canonical Workspace path (the name of its index file, `index/<hash>.sqlite`), then by the lower-cased Ticket or External ticket ID.
-- `agent_ready` (absent or `null` by default): what the user allowed a Ghost to work on, as `{"created": "...", "repo": "web" | null, "path": "/work/web" | null}`: the Ticket's `created` timestamp, the `repo` that counted (its own or the nearest parent's) and the folder Settings gave that name (`null` when none or unknown). The Ticket is agent-ready only while it has the label `agent-ready` and all three still hold, so a later Ticket with the same ID, another repository and another folder all start unapproved; the body and other fields may change. Any other shape, such as the timestamp alone, counts as unapproved. Every write of the file holds the Workspace lock. Set by the switch in the Ticket detail, by `kiln create`/`kiln update` outside a Session and by the card's `yes`; removed with the label, or when Kiln sees the Ticket without it.
-- `result_cards` (default `false`): raise a session result Info card when a Session on this Ticket ends. Changed in the Ticket detail ("Result cards") and by `kiln ticket prefs <ID> --result-cards on|off`. An External ticket is toggled by its ID (CLI); Scratch has no ID and uses the `scratch_result_cards` Setting.
-
-## Catch-up file
-
-Local app data: `<local app data>/catchup.json`. Records when each Workspace's Catch-up brief was last viewed; `<hash>` is the Workspace hash that also names its index file.
-
-```json
-{"v":1,"workspaces":{"<hash>":{"last_viewed":"2026-12-21T10:00:00Z"}}}
-```
-
-Written atomically, only when the brief is marked viewed (`kiln catchup --mark-viewed`). The time is UTC in whole seconds and never moves back; facts at exactly that second show again. Unknown keys and other Workspaces are kept. A missing or unreadable file, or one of another version, reads as never viewed; a file of a newer version is not overwritten. The brief itself is derived on each read and never stored.
-
-## Catch-up summaries
-
-Settings key `summary_command` (`settings.toml`, optional): the command that writes the Catch-up brief's card summaries. It gets the prompt on stdin and must print `{"cards":[{"n":1,"summary":"..."}]}` (other text around the object is ignored). Blank or absent means the agent command's program when it is Claude, else `claude`, with `-p --tools "" --strict-mcp-config --no-session-persistence --output-format=text` (no tools, no MCP servers, nothing saved). `off` turns summaries off. It runs in an empty folder under the local app data, removed afterwards, without the `KILN_SESSION` variables, and is killed after 90 seconds. Summaries are never stored on disk.
+- `agent_ready` (absent or `null` by default): what the user allowed a Ghost to work on, as `{"created": "...", "repo": "web" | null, "path": "/work/web" | null}`: the Ticket's `created` timestamp, the `repo` that counted (its own or the nearest parent's) and the folder Settings gave that name (`null` when none or unknown). A Ticket's own yes counts only while it has the label `agent-ready` and all three still hold, so a later Ticket with the same ID, another repository and another folder all start unapproved; the body and other fields may change. Any other shape, such as the timestamp alone, counts as unapproved. Every write of the file holds the Workspace lock. Set by the switch in the Ticket detail, by `kiln create`/`kiln update` outside a Session and by the card's `yes`; removed with the label, or when Kiln sees the Ticket without it. It may also hold `covers`, `{"<ID>": "<created>"}` (absent when empty): Tickets below this one whose ID does not continue its ID, recorded when the yes was given or when the user moved them there. A Ticket below, with or without the label, is agent-ready when its ID continues this ID, or `covers` names it with the same `created`, or its ID continues that of a Ticket between them that `covers` names so, and it means the same `repo` and folder. An entry of `covers` is dropped once Kiln sees that its Ticket is no longer below this one (`kiln update --parent`, or the app reading a changed file). An older yes without `covers` counts for the IDs that continue it.
+- `ghost_off` (absent or `false` by default): the user switched a Ticket below a yes off. While `true`, this Ticket and every Ticket below it (by `parent`, or by an ID that continues its ID) is not agent-ready, whatever yes it has or gets, and whatever `created` its file says. Switching off also removes this Ticket's own yes and takes it and the Tickets below it out of the `covers` of every yes above. Only the user's switch, the card's `yes` or `kiln create`/`kiln update` outside a Session on this Ticket clears it. A file without the key has no exceptions; a build that does not know it keeps it and ignores it.
+- `ghost_left` and `ghost_held` (absent or `null` by default): the Ticket's `created` timestamp, counting only while the two match. `ghost_left`: Kiln saw this Ticket not below a Ticket that `covers` names and whose ID its own ID continues, so it is no longer covered through that ID. `ghost_held`: an agent's `kiln update --parent` moved this Ticket, or a Ticket above it, out from under a switched-off one, so no yes counts for it. Both are cleared for a Ticket and everything below it by the user's `kiln update --parent`, switch or card `yes` on it. A build that does not know them keeps and ignores them.
+- `result_cards` (default `true`): raise a session result Info card when a Session on this Ticket ends, unless the Setting `result_cards` is off. Changed in the Ticket detail ("Result cards") and by `kiln ticket prefs <ID> --result-cards on|off`. An External ticket is toggled by its ID (CLI); Scratch has no ID and follows the Setting.
 
 ## Instance file
 
@@ -879,20 +903,26 @@ With a token, a phone has these routes and no others. A `POST` body is a JSON ob
 | Route | Body, or what it gives |
 | --- | --- |
 | `GET /api/state` | `cards`, `ghosts`, `sessions` (those that wait on a permission or a question; a decision is only its card), `todos` (open ones) and `usage` (a list of limits: the first account's, with `account` `null`, then each further account that has one, `account` being its name) |
-| `GET /api/events` | Server-sent events, one per section of `state`, named after it: all at first, then each as it changes, and a `beat` after 15 s without one. At most 4 streams. Token and Funnel are checked before each event |
+| `GET /api/events` | Server-sent events, one per section of `state`, named after it: all at first, then each as it changes, and a `beat` after 15 s without one. At most 4 streams, 2 of them per phone; `503` for more. Token and Funnel are checked before each event |
 | `GET /api/cards/<id>/picture/<image\|before\|after>` | The card's picture: PNG, JPEG, GIF or WebP, at most 4 MiB |
+| `GET /api/cards/<id>/picture/r-<p>-<n>-<one\|before\|after>` | A result card's picture, at most 5 MiB: `p` is `0` for the card and `i+1` for `parts[i]` as recorded, `n` the picture's place there. Only a file the record names, inside `<Workspace>/.kiln/cards/` |
 | `POST /api/cards/<id>/answer` | `{"option","text"?,"head"?,"base"?,"confirm"?}`. `head` and `base` are what a pull request card showed |
 | `POST /api/cards/<id>/aside` | `{"on":true}` |
 | `POST /api/ghosts/start` | `{"ticket":"..."}` |
 | `POST /api/ghosts/stop` | `{"ticket":"..."}` |
+| `POST /api/ghosts/allow` | `{"ticket":"..."}` of a run of the open Workspace, else `404`; gives `{"card":"<id>"}`, the card that asks to let a Ghost work on the Ticket (the open one when there is one); `409` while Tickets is off in Settings, with nothing written or logged |
 | `POST /api/todos` | `{"text":"..."}`, added as Medium |
 | `POST /api/todos/tick` | `{"text":"...","nth":0}`, as `todos` gave them |
 | `GET /api/push` | `{"key"}`: the public key to subscribe with |
 | `POST /api/push` | The browser's `PushSubscription` as JSON (`{"endpoint","keys":{"p256dh","auth"}}`); `400` when it is not an `https` address of the public internet |
 
-Merge, Discard and allowing a refused command first give `{"confirm":"...","within":30}`; the same request with that `confirm`, from the same phone within 30 s, does it, once. An answered card gives `409` with `answered` `{"by","option","text"}`. A phone can save no Skill, hook or Script and has no way to a terminal, a prompt, files or settings.
+A card has `result`, `null` or: `headline`, `outcome`, `boxes` (those to draw, in order: `pictures`, `changed`, `numbers`, `notes`, `parts`, `cost`, `checks`), `added`, `removed`, `changed`, `numbers` (`label`, `before`, `after`), `notes`, `pictures` (`caption` with `slot` and `number`, or with `before` and `after` slots and `numbers`, one for each; a number is the file's in its folder, so it changes when the picture is replaced, and the page adds it to the address as `?v=`), `ticket`, `message`, `quiet_facts`, `cost_lines` and `check_lines` (name and value), `tree` (`total`, `finished`, `failed`, `ended`, `stopped`, or `null`) and `parts` (`at`, its place in the record, which stays when the order changes, `ticket`, `label`, `state`, and `headline` to `pictures` as above; failed first, then open, then done). No path or file name of a picture is sent. `evidence.mock` is the mock-up's title or `null` and `evidence.diff` a flag: neither the mock-up nor the diff is sent, and no HTML or code of an agent is served to the page.
 
-`<local app data>/phone.jsonl` gets a line for each thing done from a phone: `{"v":1,"ts":"...","phone":"Pixel","what":"answer","target":"<card ID, Ticket or todo text>",...}`, with `option` and `session` for an answer and `on` for put aside. `what` is `answer`, `put aside`, `stop ghost`, `add todo` or `tick todo`.
+Text is sent with the folders of this computer and of network shares taken out. A folder Kiln knows leaves what is below it (the home folder reads `~`); any other absolute path (a drive, also written `/c/` or `/mnt/c/`, a `\\server\share`, or a Unix path under a usual top folder such as `/home`, `/Users`, `/tmp` or `/srv`) leaves its last name, and a bare home folder reads `~`. A command waiting for approval stays exactly as written, and so does a todo's text, by which it is ticked. A card's picture on a network share or device, or a link to one, is not read (`404`). `ghosts` holds the runs of the open Workspace only, and a stop of a Ticket with no run there is `404`. Each has `allowed`: whether its Ticket still has the user's yes (`false` when the Ticket file cannot be read). A start goes by the open Workspace's own Ticket: it is `404` when that Workspace has no Ticket of the ID, whatever another Workspace runs under it.
+
+Merge, Discard, allowing a refused command and letting a Ghost work on a Ticket first give `{"confirm":"...","within":30}`; the same request with that `confirm`, from the same phone within 30 s, does it, once. An answered card gives `409` with `answered` `{"by","option","text"}`. A phone can save no Skill, hook or Script and has no way to a terminal, a prompt, files or settings.
+
+`<local app data>/phone.jsonl` gets a line for each thing done from a phone: `{"v":1,"ts":"...","phone":"Pixel","what":"answer","target":"<card ID, Ticket or todo text>",...}`, with `option` and `session` for an answer and `on` for put aside. `what` is `answer`, `put aside`, `start ghost`, `stop ghost`, `ask to allow`, `add todo` or `tick todo`. A line has `"pending":true` when the phone got `202` because Kiln was still working on it.
 
 ## UI state file
 
@@ -900,8 +930,10 @@ Merge, Discard and allowing a refused command first give `{"confirm":"...","with
 
 ```json
 {
-  "version": 5,
+  "version": 6,
   "split_diff": false,
+  "diff_wrap": false,
+  "panel_widths": { "tickets": [300.0, 300.0], "diff": [480.0, 960.0], "todo": [320.0, 320.0], "ghosts": [320.0, 320.0] },
   "window": { "x": 410.0, "y": 140.0, "width": 1100.0, "height": 760.0, "maximized": false, "display": "1f0c…" },
   "sidebar": { "collapsed": false, "width": 300.0 },
   "diff_sidebar": { "collapsed": true, "width": 360.0 },
@@ -914,12 +946,14 @@ Merge, Discard and allowing a refused command first give `{"confirm":"...","with
 }
 ```
 
-- `version`: format version, currently `5` (7.2 added `diff_panel`, 14.1 `tabs`, 18.1 File tabs, 15.2 `window` and renamed `diff_panel` to `diff_sidebar`). Version `1` to `4` files are still read (missing entries have their defaults, `diff_panel` is read as `diff_sidebar`) and are written back as version `5` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply). It is replaced on the next save, except one with a newer version, which is never overwritten. A new optional key does not change the version.
+- `version`: format version, currently `6` (7.2 added `diff_panel`, 14.1 `tabs`, 18.1 File tabs, 15.2 `window` and renamed `diff_panel` to `diff_sidebar`, version 6 added `panel_widths` and `diff_wrap`). Version `1` to `5` files are still read (missing entries have their defaults, `diff_panel` is read as `diff_sidebar`) and are written back as version `6` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply). It is replaced on the next save, except one with a newer version, which is never overwritten. A new optional key does not change the version.
 - `window`: the main window when last moved or resized: its restored (not maximised) bounds in logical pixels, whether it was maximised, and the stable ID of its display (`null` where there is none). Absent: 1100 by 760, centred. At start it is kept to its display (else the one showing most of it): no larger than it, wholly inside it, at least 480 by 320; a window that would barely show anywhere is centred on the primary display. Full screen is not restored, and Wayland ignores the position. On macOS the position is relative to the top left of the window's own display (as GPUI 0.3.0 reports it), so it is applied to that display only, or to the primary one when that display is gone.
 - `split_diff`: whether diff tabs show two columns. Default `false`.
 - `sidebar.collapsed`: whether the ticket sidebar is hidden. Default `false`.
-- `sidebar.width`: sidebar width in logical pixels, clamped to 200 to 640 on read and write. Default `300`.
-- `diff_sidebar.collapsed` and `diff_sidebar.width`: the same for the right-hand diff sidebar. Defaults `true` and `360`; the same clamp. A width belongs to its panel, whichever side `[panel_sides]` puts it on.
+- `sidebar.width`: sidebar width in logical pixels, at least 200 on read and write, with no upper limit in the file. Default `300`.
+- `diff_sidebar.collapsed` and `diff_sidebar.width`: the same for the right-hand diff sidebar. Defaults `true` and `360`; the same lower limit. A width belongs to its panel, whichever side `[panel_sides]` puts it on.
+- `panel_widths`: per panel `name -> [width, had]` in logical pixels: its width and the width it had before sharing. Both at least 200, no upper limit. `tickets`, `diff`, `todo` and `ghosts` are always there after loading; a missing or unusable entry is `[w, w]` with `w` from `sidebar.width`, `diff_sidebar.width`, `320` and `320`.
+- `diff_wrap`: whether the Diff wraps long lines. Default `false`.
 - `panel_order`: `tickets`, `diff`, `todo` and `ghosts`, the one opened longest ago first; in a window too narrow for all, that decides which gives way. Absent or unknown names: those count as the oldest, in the order above.
 - `tabs`: the document, diff, File and graph tabs open in any window, in order; reopened in the main window at start. A `doc` or `file` tab whose file is gone is skipped; with Tickets off, `doc` and `graph` tabs are not opened but stay listed. Terminals are never listed. `title` and exactly one of `doc` (the file the viewer shows), `file` (the text file a File tab edits; unsaved edits are never stored), `graph` (the ID of the Ticket whose graph the tab draws; zoom and position are not stored) or `diff`: `{ "session", "file" }` for one Session's diff, or `{ "ticket", "repo", "file" }` for the whole-Ticket diff (`repo` only when needed, `ticket` ignored when `session` is present), or `{ "repo", "file", "from", "to" }` for a diff sidebar range (`from` and `to` are commit or tree IDs; no `to` means the working tree). A diff whose snapshot or repository is gone shows the reason in the tab. Entries that do not parse are skipped.
 
@@ -944,7 +978,7 @@ Merge, Discard and allowing a refused command first give `{"confirm":"...","with
 - `pid`: the Kiln process that wrote it. While it runs (a process of the same program), another Kiln neither writes the file nor offers anything. `restore.lock` beside it is held while the owner is checked and the file written.
 - `windows`: the main window first; `kind` is `main` or `detached`. A window without terminals is left out.
 - `tree`: `split` (`axis` `row` or `column`, `ratio` the share of `first`, `first`, `second`) or `pane` (`tabs`, `active`).
-- A tab: `kind` `claude` or `shell`, `cwd`, and when the terminal has them `session` (the Kiln Session ID) and `binding` (as in `session_started`), and `number` (what the Session bar showed; optional, absent in files of older builds, and a restored terminal gets it back when it is free).
+- A tab: `kind` `claude` or `shell`, `cwd`, and when the terminal has them `session` (the Kiln Session ID) and `binding` (as in `session_started`), and `number` (what the Session bar showed; optional, absent in files of older builds, and a restored terminal gets it back when it is free). A shell of an added Claude account also has `account` (the account's id in Settings; optional, absent for your own login and in files of older builds); it comes back under that account, and stays on offer when Settings no longer has it.
 - A file whose `pid` is not a living Kiln and that has a terminal in it is moved to `restore-last.json`, replacing the one there, at start (and before the first write of a process that outlived the owner). `restore-last.json` has the same format and is the offer: it stays until it is used, dismissed, or replaced by a later run that had terminals.
 - A file with another `version`, or one that does not parse, offers nothing and is replaced.
 
@@ -982,7 +1016,7 @@ The offer reads, per Claude tab, the Session's event log: the conversation is th
 ```
 
 - `v`: format version, currently `2`; `1` is still read, its figures as the first account's. A missing, unreadable or other-version file counts as empty and is replaced by the next write. A Kiln that writes `1` counts a `2` file as empty.
-- Added in `v` 2, by account (ADR-0019): `limits` is the first account's alone and `account_limits` has the further ones, in the same shape; a cost's `account` is absent for the first; `sessions` maps a Kiln Session ID to the account of its record, `""` for the first. A removed account keeps its ID and figures until they age out.
+- Added in `v` 2, by account (ADR-0019): `limits` is the first account's alone and `account_limits` has the further ones, in the same shape; a cost's `account` is absent for the first; `sessions` maps a Kiln Session ID to the account of its record, `""` for the first. A removed account keeps its ID and figures until they age out, but they are shown and counted nowhere while it is not in Settings (a missing or unreadable settings file keeps everything).
 - Key: the transcript path as the hook payload gave it. `session`: the Kiln Session ID it was seen in. `offset`: the byte offset after the last whole line read; the next read resumes there, and a transcript that got shorter is read again from the start.
 - `samples`: one per assistant message of the last 7 days, `[unix seconds, input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens, key, model]`. `model` is `message.model` without a context suffix such as `[1m]` or a date suffix such as `-20251001`, or `null` when missing or `<synthetic>` (shown as `unknown`). `key` is `message.id`, `|`, `requestId` (either part may be empty) or `null` when the line had neither. A message written more than once (streaming) is one sample holding the largest value of each count. Lines that are not assistant messages with `usage` and a `timestamp` are skipped.
 - Sub-agents: `<transcript without .jsonl>/subagents/*.jsonl` are read too, as entries of their own with the same `session`. A `key` found in several files of one Session counts once.
@@ -1008,8 +1042,8 @@ at = "2026-12-24T10:00:00Z"
 name = "models.build: haiku -> sonnet"
 ```
 
-- `seen` is the trimming switch (`trim_output`), each `[models]` value (`models.<job>`) and the Kit version (`kit`, Kiln's own) as last seen. It is compared when the Settings page saves and when a Claude Session starts; each value that differs adds a mark. A value seen for the first time adds none.
-- A saved proposal adds a mark, and so does `kiln usage mark`.
+- `seen` is the trimming switch (`trim_output`), each `[models]` value (`models.<job>`) and the Kit version (`kit`, Kiln's own: the package version, `-` and 12 hex digits of SHA-256 over the Kit's built-in file names and texts) as last seen. It is compared when the Settings page saves and when a Claude Session starts; each value that differs adds a mark. A value seen for the first time adds none, and neither does replacing a `kit` of exactly `0.0.0`, the older form. The Settings page first compares with the Settings on disk before the save, so that even its first change is marked.
+- A saved proposal adds a mark, and so do a saved Script card and `kiln usage mark`.
 - Unknown top-level keys are kept. A file that does not parse, or has another `v`, is left alone and no mark is added.
 
 ## Recovery copies

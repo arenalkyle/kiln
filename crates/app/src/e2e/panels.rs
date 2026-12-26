@@ -6,11 +6,12 @@ use gpui::{
     Point, point, px,
 };
 use kiln_core::settings::{PanelSides, Side};
+use kiln_core::ui_state::PanelWidths;
 
 use super::Harness;
 use super::settings::resize;
 use super::shots::{fixture, sample_repo};
-use crate::panel_sides::{Columns, DIVIDER, Panel, TERMINAL_MIN};
+use crate::panel_sides::{Columns, DIVIDER, Panel, TERMINAL_MIN, limit};
 use crate::session_bar::{Launch, rows};
 
 fn columns(h: &Harness) -> Columns {
@@ -121,9 +122,228 @@ fn a_handle_resizes_its_panel_on_either_side() {
     assert_eq!(width_of(&h, Panel::Diff), Some(380.0));
 }
 
+fn set_tickets(h: &mut Harness, open: bool) {
+    let view = h.view.clone();
+    h.cx.update(|cx| view.update(cx, |v, cx| v.set_sidebar_collapsed(!open, cx)));
+    h.settle();
+}
+
+fn set_ghosts(h: &mut Harness, open: bool) {
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.set_ghosts_open(open, window, cx)));
+    h.settle();
+}
+
+fn widths<const N: usize>(h: &Harness, panels: [Panel; N]) -> [f32; N] {
+    panels.map(|p| width_of(h, p).unwrap_or_else(|| panic!("{p:?} is not shown")))
+}
+
+fn saved(h: &Harness, panel: Panel) -> (f32, f32) {
+    PanelWidths::load(&h.dirs).0[panel.name()]
+}
+
+#[test]
+fn diff_and_tickets_share_the_half() {
+    let mut h = Harness::sized("panel-share", 1920.0);
+    h.open_workspace();
+    h.enable_tickets();
+    set_tickets(&mut h, false);
+    open_diff(&mut h);
+    resize_panel(&mut h, Panel::Diff, 960.0);
+    assert_eq!(widths(&h, [Panel::Diff]), [960.0]);
+
+    set_tickets(&mut h, true);
+    assert_eq!(widths(&h, [Panel::Tickets, Panel::Diff]), [480.0, 480.0]);
+    set_todo(&mut h, true);
+    let three = [Panel::Tickets, Panel::Diff, Panel::Todo];
+    assert_eq!(widths(&h, three), [320.0, 320.0, 320.0]);
+    set_todo(&mut h, false);
+    assert_eq!(widths(&h, [Panel::Tickets, Panel::Diff]), [480.0, 480.0]);
+    set_tickets(&mut h, false);
+    assert_eq!(widths(&h, [Panel::Diff]), [960.0]);
+}
+
+#[test]
+fn panels_never_take_more_than_half() {
+    let mirrored = PanelSides {
+        sessions: Side::Right,
+        tickets: Side::Right,
+        diff: Side::Left,
+        todo: Side::Left,
+        ghosts: Side::Left,
+        ..PanelSides::default()
+    };
+    for (sides, name) in [
+        (PanelSides::default(), "panel-half"),
+        (mirrored, "panel-half-mirrored"),
+    ] {
+        let mut h = Harness::sized(name, 1920.0);
+        h.open_workspace();
+        h.enable_tickets();
+        set_sides(&mut h, sides);
+        for opened in 1..=4 {
+            match opened {
+                2 => open_diff(&mut h),
+                3 => set_todo(&mut h, true),
+                4 => set_ghosts(&mut h, true),
+                _ => {}
+            }
+            for (window, fit) in [(1920.0, 4), (1200.0, 3), (900.0, 1)] {
+                resize(&mut h, window, 700.0);
+                let columns = columns(&h);
+                let panels: Vec<f32> = columns
+                    .all()
+                    .filter(|c| c.panel != Panel::Sessions)
+                    .map(|c| c.width)
+                    .collect();
+                let shown = opened.min(fit);
+                let at = format!("{name}: {opened} opened at {window}: {panels:?}");
+                assert_eq!(panels.len(), shown, "{at}");
+                let sum: f32 = panels.iter().sum();
+                assert!(sum <= limit(window, 68.0, shown) + 0.5, "{at}");
+                let dividers = DIVIDER * panels.len() as f32;
+                assert!(window - 68.0 - sum - dividers >= TERMINAL_MIN - 0.5, "{at}");
+            }
+            resize(&mut h, 1920.0, 700.0);
+        }
+    }
+}
+
+#[test]
+fn a_handle_between_two_keeps_their_sum() {
+    let mut h = Harness::sized("panel-pair", 1920.0);
+    h.open_workspace();
+    h.enable_tickets();
+    set_sides(
+        &mut h,
+        PanelSides {
+            diff: Side::Left,
+            ..PanelSides::default()
+        },
+    );
+    open_diff(&mut h);
+    let pair = [Panel::Tickets, Panel::Diff];
+    assert_eq!(widths(&h, pair), [300.0, 300.0]);
+    resize_panel(&mut h, Panel::Tickets, 400.0);
+    assert_eq!(widths(&h, pair), [400.0, 200.0]);
+    resize_panel(&mut h, Panel::Tickets, 900.0);
+    assert_eq!(widths(&h, pair), [400.0, 200.0]);
+    assert_eq!(widths(&h, pair).iter().sum::<f32>(), 600.0);
+}
+
+fn lone_tickets_at_half(name: &str) -> Harness {
+    let mut h = Harness::sized(name, 1920.0);
+    h.open_workspace();
+    h.enable_tickets();
+    resize_panel(&mut h, Panel::Tickets, 1800.0);
+    assert_eq!(widths(&h, [Panel::Tickets]), [960.0]);
+    assert_eq!(saved(&h, Panel::Tickets), (960.0, 960.0));
+    h
+}
+
+#[test]
+fn one_panel_stops_at_half() {
+    lone_tickets_at_half("panel-lone");
+}
+
+#[test]
+fn a_smaller_window_draws_smaller_and_keeps_the_widths() {
+    let mut h = lone_tickets_at_half("panel-smaller");
+    resize(&mut h, 1200.0, 700.0);
+    assert_eq!(widths(&h, [Panel::Tickets]), [600.0]);
+    assert_eq!(saved(&h, Panel::Tickets), (960.0, 960.0));
+    resize(&mut h, 1920.0, 700.0);
+    assert_eq!(widths(&h, [Panel::Tickets]), [960.0]);
+}
+
+#[test]
+fn todo_and_ghosts_resize_like_the_rest() {
+    let mut h = Harness::sized("panel-todo-ghosts", 2200.0);
+    h.open_workspace();
+    set_sides(
+        &mut h,
+        PanelSides {
+            ghosts: Side::Left,
+            ..PanelSides::default()
+        },
+    );
+    set_todo(&mut h, true);
+    set_ghosts(&mut h, true);
+    resize_panel(&mut h, Panel::Todo, 420.0);
+    resize_panel(&mut h, Panel::Ghosts, 420.0);
+    assert_eq!(widths(&h, [Panel::Todo, Panel::Ghosts]), [420.0, 420.0]);
+}
+
+#[test]
+fn a_double_click_shares_evenly() {
+    let mut h = Harness::sized("panel-even", 1920.0);
+    h.open_workspace();
+    h.enable_tickets();
+    open_diff(&mut h);
+    resize_panel(&mut h, Panel::Tickets, 260.0);
+    resize_panel(&mut h, Panel::Diff, 700.0);
+    let both = [Panel::Diff, Panel::Tickets];
+    assert_eq!(widths(&h, both), [700.0, 260.0]);
+
+    let window = h.update(|window, _| window.viewport_size().width.as_f32());
+    let handle = point(px(window - 700.0 - DIVIDER / 2.0), px(350.0));
+    for click_count in [1, 2] {
+        send(
+            &mut h,
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: handle,
+                click_count,
+                ..MouseDownEvent::default()
+            }),
+        );
+        send(
+            &mut h,
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: handle,
+                click_count,
+                ..MouseUpEvent::default()
+            }),
+        );
+    }
+    assert_eq!(widths(&h, both), [480.0, 480.0]);
+    assert_eq!(saved(&h, Panel::Diff).0, 480.0);
+}
+
+fn focus_handle(h: &mut Harness, panel: Panel) {
+    let view = h.view.clone();
+    h.update(|window, cx| {
+        let handle = view.read(cx).handle_focus_for_test(panel);
+        window.focus(&handle, cx);
+    });
+    h.settle();
+}
+
+#[test]
+fn a_focused_divider_takes_the_arrows_and_enter() {
+    let mut h = Harness::sized("panel-keys", 1920.0);
+    h.open_workspace();
+    h.enable_tickets();
+    assert_eq!(widths(&h, [Panel::Tickets]), [300.0]);
+    focus_handle(&mut h, Panel::Tickets);
+    h.press("right");
+    assert_eq!(widths(&h, [Panel::Tickets]), [316.0]);
+    assert_eq!(saved(&h, Panel::Tickets).0, 316.0);
+    h.press("left");
+    assert_eq!(widths(&h, [Panel::Tickets]), [300.0]);
+
+    open_diff(&mut h);
+    resize_panel(&mut h, Panel::Diff, 500.0);
+    focus_handle(&mut h, Panel::Tickets);
+    h.press("enter");
+    let [tickets, diff] = widths(&h, [Panel::Tickets, Panel::Diff]);
+    assert_eq!(tickets, diff);
+}
+
 #[test]
 fn the_older_panel_gives_way_in_a_narrow_window_and_comes_back() {
-    let mut h = Harness::sized("panel-room", 1000.0);
+    let mut h = Harness::sized("panel-room", 900.0);
     h.open_workspace();
     h.enable_tickets();
     assert!(width_of(&h, Panel::Tickets).is_some());
@@ -134,7 +354,7 @@ fn the_older_panel_gives_way_in_a_narrow_window_and_comes_back() {
     assert!(width_of(&h, Panel::Tickets).is_none());
     assert!(tickets_hidden(&mut h), "closed for room");
     let taken: f32 = columns(&h).all().map(|c| c.width + c.panel.divider()).sum();
-    assert!(1000.0 - taken >= TERMINAL_MIN, "{taken}");
+    assert!(900.0 - taken >= TERMINAL_MIN, "{taken}");
 
     let view = h.view.clone();
     h.cx.update(|cx| view.update(cx, |v, cx| v.toggle_sidebar(cx)));
@@ -286,7 +506,7 @@ fn visible(h: &Harness) -> (bool, bool) {
 }
 
 #[test]
-fn an_unfolded_diff_makes_the_others_give_way() {
+fn an_unfolded_diff_changes_no_width() {
     let mut h = Harness::sized("panel-unfold", 1300.0);
     h.open_workspace();
     h.enable_tickets();
@@ -300,26 +520,21 @@ fn an_unfolded_diff_makes_the_others_give_way() {
         .view
         .read_with(&h.cx, |v, _| v.diff_panel().cloned())
         .expect("diff sidebar");
-    // The Todo panel is newer, so the diff may have given way: bring it up again.
-    open_diff(&mut h);
     h.wait_for("the changes", |h| {
         panel.read_with(&h.cx, |p, _| p.repos().iter().any(|r| !r.files.is_empty()))
     });
     let root = panel.read_with(&h.cx, |p, _| p.repos()[0].root.clone());
+    let before = columns(&h);
     h.cx.update(|cx| panel.update(cx, |p, cx| p.toggle_file(&root, "src/main.rs", cx)));
     h.settle();
 
-    let diff = width_of(&h, Panel::Diff).expect("shown");
-    assert!(diff > 600.0, "{diff}");
-    let taken: f32 = columns(&h).all().map(|c| c.width + c.panel.divider()).sum();
-    assert!(1300.0 - taken >= TERMINAL_MIN, "{taken}");
-    assert!(width_of(&h, Panel::Todo).is_none());
-    assert!(width_of(&h, Panel::Tickets).is_none());
+    assert!(panel.read_with(&h.cx, |p, _| p.is_unfolded()));
+    assert_eq!(columns(&h), before);
 }
 
 #[test]
 fn a_panel_that_gives_way_is_hidden_and_passes_the_keyboard_to_the_terminal() {
-    let mut h = Harness::sized("panel-focus", 1000.0);
+    let mut h = Harness::sized("panel-focus", 900.0);
     h.open_workspace();
     h.enable_tickets();
     let dir = fixture("panel-focus");

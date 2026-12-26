@@ -23,6 +23,12 @@ const ICONS: &[(&str, &str)] = &[
         icon!(r#"<path d="M12 17v5"/><path d="M9 3h6l-1 7 3 3v2H7v-2l3-3z"/>"#),
     ),
     (
+        "icons/maximize.svg",
+        icon!(
+            r#"<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>"#
+        ),
+    ),
+    (
         "icons/asterisk.svg",
         icon!(r#"<path d="M12 6v12"/><path d="M17.2 9 6.8 15"/><path d="m6.8 9 10.4 6"/>"#),
     ),
@@ -75,6 +81,12 @@ const ICONS: &[(&str, &str)] = &[
     (
         "icons/search.svg",
         icon!(r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>"#),
+    ),
+    (
+        "icons/rotate-cw.svg",
+        icon!(
+            r#"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>"#
+        ),
     ),
     (
         "icons/history.svg",
@@ -165,6 +177,10 @@ const ICONS: &[(&str, &str)] = &[
     ),
     ("icons/minus.svg", icon!(r#"<path d="M5 12h14"/>"#)),
     (
+        "icons/arrow-down.svg",
+        icon!(r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#),
+    ),
+    (
         "icons/chevron-right.svg",
         icon!(r#"<path d="m9 18 6-6-6-6"/>"#),
     ),
@@ -241,6 +257,7 @@ mod tests {
             IconName::Check,
             IconName::Close,
             IconName::Minus,
+            IconName::ArrowDown,
             IconName::ChevronRight,
             IconName::ChevronDown,
             IconName::ChevronUp,

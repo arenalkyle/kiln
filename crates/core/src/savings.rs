@@ -2,9 +2,9 @@
 //! (`savings.toml`, docs/FORMATS.md) and the comparison of what finished Tickets and Sessions used
 //! before and after each. Everything here reads files: call it off the UI thread.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -12,7 +12,9 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::Dirs;
 use crate::error::{Error, Result};
+use crate::git::worktree::Worktrees;
 use crate::index::{Index, ListQuery};
+use crate::proposals::project_of;
 use crate::retro::store::{self, RetroRecord};
 use crate::retro::{PRICES_DATE, TokenCounts, list_cost_micros};
 use crate::session::SessionRecord;
@@ -161,7 +163,11 @@ fn observe_at(dirs: &Dirs, settings: &Settings, kit: &str, now: OffsetDateTime) 
             return ((), false);
         }
         for (key, value) in &seen {
-            if let Some(old) = file.seen.get(key).filter(|old| *old != value) {
+            if let Some(old) = file
+                .seen
+                .get(key)
+                .filter(|old| *old != value && !(key == "kit" && *old == "0.0.0"))
+            {
                 file.savings.push(Mark {
                     at: stamp(now),
                     name: format!("{key}: {old} -> {value}"),
@@ -179,9 +185,22 @@ pub fn observe(dirs: &Dirs, settings: &Settings) -> Result<()> {
     observe_at(
         dirs,
         settings,
-        env!("CARGO_PKG_VERSION"),
+        &crate::kit::built_version(),
         OffsetDateTime::now_utc(),
     )
+}
+
+pub fn observe_change(dirs: &Dirs, before: &Settings, after: &Settings) -> Result<()> {
+    observe(dirs, before)?;
+    observe(dirs, after)
+}
+
+fn project(dirs: &Dirs, cwd: &str) -> Option<String> {
+    project_of(cwd).or_else(|| {
+        let trees = Worktrees::new(dirs);
+        let repo = trees.removed_repo(Path::new(cwd)).ok().flatten()?;
+        project_of(&repo.to_string_lossy())
+    })
 }
 
 /// Tokens and cost of one finished Ticket or Session, or their mean over several.
@@ -380,8 +399,6 @@ fn compare(marks: &[Mark], tickets: &[Item], sessions: &[Item]) -> Vec<Change> {
     out.into_iter().map(|(_, c)| c).collect()
 }
 
-/// What a Session used: by its retro record, which knows the cost best, unless its usage record
-/// has counted more since.
 fn spend_of(record: Option<&RetroRecord>, counted: Option<&ModelTokens>) -> Option<Spend> {
     let read = record.map(|r| {
         let mut spend = Spend::default();
@@ -390,23 +407,38 @@ fn spend_of(record: Option<&RetroRecord>, counted: Option<&ModelTokens>) -> Opti
         }
         spend
     });
-    let counted = counted.map(|models| {
-        let mut spend = Spend::default();
-        for (model, t) in models {
-            let t = TokenCounts {
-                input: t.input,
-                cache_write: t.cache_creation,
-                cache_read: t.cache_read,
-                output: t.output,
-            };
-            spend.add_tokens(&t, list_cost_micros(model, &t));
-        }
-        spend
+    let Some(models) = counted else { return read };
+    let models = models.iter().map(|(model, t)| {
+        let t = TokenCounts {
+            input: t.input,
+            cache_write: t.cache_creation,
+            cache_read: t.cache_read,
+            output: t.output,
+        };
+        (model, t)
     });
-    match (read, counted) {
-        (Some(read), Some(counted)) if counted.total() > read.total() => Some(counted),
-        (read, counted) => read.or(counted),
+    let mut all = Spend::default();
+    for (model, t) in models.clone() {
+        all.add_tokens(&t, list_cost_micros(model, &t));
     }
+    let (Some(record), Some(mut spend)) = (record, read) else {
+        return Some(all);
+    };
+    if all.total() <= spend.total() {
+        return Some(spend);
+    }
+    for (model, t) in models {
+        let mut extra = t;
+        for row in record.facts.usage.iter().filter(|row| row.model == *model) {
+            let had = &row.tokens;
+            extra.input = extra.input.saturating_sub(had.input);
+            extra.cache_write = extra.cache_write.saturating_sub(had.cache_write);
+            extra.cache_read = extra.cache_read.saturating_sub(had.cache_read);
+            extra.output = extra.output.saturating_sub(had.output);
+        }
+        spend.add_tokens(&extra, list_cost_micros(model, &extra));
+    }
+    Some(spend)
 }
 
 /// The difficulty (61.2) of records together, as a whole number.
@@ -436,7 +468,7 @@ fn session_item(seen: &Seen<'_>) -> Option<Item> {
 
 /// A Ticket is in the project that took most of its tokens. One with a running Session, or with a
 /// Session that was asked something and has no figures, is left out.
-fn ticket_item(sessions: &[&Seen<'_>]) -> Option<Item> {
+fn ticket_item(sessions: &[&Seen<'_>], elsewhere: &[&RetroRecord]) -> Option<Item> {
     let mut spend = Spend::default();
     let mut projects: BTreeMap<&str, u64> = BTreeMap::new();
     let (mut start, mut end) = (None, None);
@@ -456,7 +488,20 @@ fn ticket_item(sessions: &[&Seen<'_>]) -> Option<Item> {
             None => {}
         }
     }
-    let records: Vec<&RetroRecord> = sessions.iter().filter_map(|s| s.record).collect();
+    for record in elsewhere {
+        if let Some(s) = spend_of(Some(record), None) {
+            spend.add(&s);
+        }
+        if let Ok(read) = OffsetDateTime::parse(&record.read, &Rfc3339) {
+            start = Some(start.map_or(read, |s: OffsetDateTime| s.min(read)));
+            end = Some(end.map_or(read, |e: OffsetDateTime| e.max(read)));
+        }
+    }
+    let records: Vec<&RetroRecord> = sessions
+        .iter()
+        .filter_map(|s| s.record)
+        .chain(elsewhere.iter().copied())
+        .collect();
     Some(Item {
         project: (*projects.iter().max_by_key(|p| p.1)?.0).to_owned(),
         difficulty: difficulty(&records)?,
@@ -485,9 +530,20 @@ pub fn report(
     index.sync()?;
     index.sync_sessions(dirs, external_prefixes)?;
     let sessions = index.sessions()?;
-    let records = store::records(ws);
-    let records: HashMap<&str, &RetroRecord> =
-        records.iter().map(|r| (r.session.as_str(), r)).collect();
+    let all_records = store::records(ws);
+    let records: HashMap<&str, &RetroRecord> = all_records
+        .iter()
+        .map(|r| (r.session.as_str(), r))
+        .collect();
+    let here: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+    let mut elsewhere: HashMap<&str, Vec<&RetroRecord>> = HashMap::new();
+    for record in &all_records {
+        if let Some(ticket) = &record.ticket
+            && !here.contains(record.session.as_str())
+        {
+            elsewhere.entry(ticket).or_default().push(record);
+        }
+    }
     let done = index.list(&ListQuery {
         state: Some(State::Done),
         ..ListQuery::default()
@@ -511,7 +567,7 @@ pub fn report(
         let counted = counter.session_total(ws, dirs, &sessions, &session.id);
         let project = projects
             .entry(&session.cwd)
-            .or_insert_with(|| crate::proposals::project_of(&session.cwd))
+            .or_insert_with(|| self::project(dirs, &session.cwd))
             .clone();
         seen.push(Seen {
             session,
@@ -522,8 +578,12 @@ pub fn report(
     }
     let session_items: Vec<Item> = seen.iter().filter_map(session_item).collect();
     let ticket_items: Vec<Item> = bound
-        .values()
-        .filter_map(|of| ticket_item(&of.iter().map(|i| &seen[*i]).collect::<Vec<_>>()))
+        .iter()
+        .filter_map(|(id, of)| {
+            let sessions: Vec<&Seen<'_>> = of.iter().map(|i| &seen[*i]).collect();
+            let other = elsewhere.get(id.as_str()).map_or(&[][..], Vec::as_slice);
+            ticket_item(&sessions, other)
+        })
         .collect();
     report.changes = compare(&marks, &ticket_items, &session_items);
     Ok(report)
@@ -532,6 +592,7 @@ pub fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::retro::{Role, UsageRow};
     use time::Duration;
 
     fn at(hour: i64) -> OffsetDateTime {
@@ -655,6 +716,7 @@ mod tests {
         };
         let small = seen(&first, "ws", 10, None);
         let large = seen(&second, "app", 30, Some(&retro));
+        let ticket_item = |sessions: &[&Seen<'_>]| ticket_item(sessions, &[]);
         let got = ticket_item(&[&small, &large]).unwrap();
         assert_eq!((got.project.as_str(), got.difficulty), ("app", 3));
         assert_eq!((got.start, got.end), (at(1), at(9)));
@@ -724,5 +786,133 @@ mod tests {
         fs::write(path(&dirs), "v = 2\n").unwrap();
         assert!(mark(&dirs, "x").is_err());
         assert_eq!(fs::read_to_string(path(&dirs)).unwrap(), "v = 2\n");
+    }
+
+    fn temp_dirs() -> (tempfile::TempDir, Dirs) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+        (tmp, dirs)
+    }
+
+    #[test]
+    fn the_kit_is_known_by_its_files() {
+        let (_tmp, dirs) = temp_dirs();
+        observe(&dirs, &Settings::default()).unwrap();
+        let text = fs::read_to_string(path(&dirs)).unwrap();
+        let hex = text
+            .split_once("kit = \"0.0.0-")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(hex, _)| hex);
+        assert!(
+            hex.is_some_and(|h| h.len() == 12 && h.bytes().all(|b| b.is_ascii_hexdigit())),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_bare_kit_version_is_replaced_without_a_mark() {
+        let (_tmp, dirs) = temp_dirs();
+        fs::create_dir_all(dirs.data_dir()).unwrap();
+        fs::write(path(&dirs), "v = 1\n[seen]\nkit = \"0.0.0\"\n").unwrap();
+        observe(&dirs, &Settings::default()).unwrap();
+        assert_eq!(marks(&dirs).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn the_first_change_on_the_settings_page_is_marked() {
+        let (_tmp, dirs) = temp_dirs();
+        let before = Settings::default();
+        let mut after = before.clone();
+        after.models.build = "opus".into();
+        observe_change(&dirs, &before, &after).unwrap();
+        let names: Vec<String> = marks(&dirs).unwrap().into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["models.build: sonnet -> opus"]);
+    }
+
+    #[test]
+    fn work_on_another_computer_counts_for_its_ticket() {
+        let retro = |session: &str, read: &str| -> RetroRecord {
+            serde_json::from_value(serde_json::json!({
+                "v": 1, "session": session, "read": read, "used": 100, "difficulty": 2.6,
+                "summary": null, "facts": crate::retro::Facts::default(),
+            }))
+            .unwrap()
+        };
+        let here = retro("s", "");
+        let mut there = retro("other", "1970-01-01T11:00:00Z");
+        there.facts.usage = vec![row(Role::Main, 100, 7)];
+        let session = record(5, Some(9), 1);
+        let local = Seen {
+            session: &session,
+            record: Some(&here),
+            project: Some("app".to_owned()),
+            spend: Some(item(0, 30, Some(1)).spend),
+        };
+        let got = ticket_item(&[&local], &[&there]).unwrap();
+        assert_eq!((got.spend.output, got.spend.cost_micros), (130, Some(8)));
+        assert_eq!(got.end, at(11));
+        assert_eq!(got.project, "app");
+    }
+
+    fn row(agent: Role, output: u64, cost: u64) -> UsageRow {
+        UsageRow {
+            model: "claude-opus-5-6".into(),
+            agent,
+            stage: None,
+            tokens: TokenCounts {
+                output,
+                ..TokenCounts::default()
+            },
+            cost_micros: Some(cost),
+        }
+    }
+
+    fn counted_beyond(rows: Vec<UsageRow>, input: u64, output: u64) -> Spend {
+        let mut retro: RetroRecord = serde_json::from_value(serde_json::json!({
+            "v": 1, "session": "s", "read": "", "used": 100, "difficulty": 2.0,
+            "summary": null, "facts": crate::retro::Facts::default(),
+        }))
+        .unwrap();
+        retro.facts.usage = rows;
+        let tokens = crate::usage::Tokens {
+            input,
+            output,
+            cache_creation: 0,
+            cache_read: 0,
+        };
+        let models = [("claude-opus-5-6".to_owned(), tokens)].into();
+        spend_of(Some(&retro), Some(&models)).unwrap()
+    }
+
+    #[test]
+    fn usage_after_the_retro_adds_to_the_recorded_cost() {
+        let mut recorded = row(Role::Main, 1_000_000, 50_000_000);
+        recorded.tokens.input = 10;
+        let got = counted_beyond(vec![recorded], 10, 1_000_001);
+        assert_eq!(got.cost_micros, Some(50_000_020));
+    }
+
+    #[test]
+    fn rows_of_one_model_are_added_before_the_extra_is_priced() {
+        let rows = vec![row(Role::Main, 600, 30_000), row(Role::Sub, 400, 20_000)];
+        let got = counted_beyond(rows, 0, 1100);
+        assert_eq!((got.output, got.cost_micros), (1100, Some(52_000)));
+    }
+
+    #[test]
+    fn a_removed_worktree_counts_for_its_repository() {
+        let (tmp, dirs) = temp_dirs();
+        let repo = tmp.path().join("app");
+        let tree = dirs.data_dir().join("worktrees").join("app").join("kiln-4");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(dirs.data_dir()).unwrap();
+        let list = serde_json::json!({
+            "v": 1, "worktrees": [], "removed": [{"path": tree, "repo": repo}],
+        });
+        fs::write(dirs.data_dir().join("worktrees.json"), list.to_string()).unwrap();
+        assert_eq!(
+            project(&dirs, &tree.join("sub").to_string_lossy()),
+            Some(repo.to_string_lossy().into_owned())
+        );
     }
 }

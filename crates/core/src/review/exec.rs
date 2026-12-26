@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
+use crate::process_trees::Live;
 
 /// Environment variable that names the job file.
 pub const ENV_JOB: &str = "KILN_REVIEW_JOB";
@@ -219,6 +220,8 @@ fn run(job: &Job, out_echo: fn(&[u8]), err_echo: fn(&[u8]), hidden: bool) -> Job
             };
         }
     };
+    let pid = child.id();
+    let live = Live::add(pid, move || kill_pid_tree(pid));
     if let Some(mut stdin) = child.stdin.take() {
         let prompt = fs::read(&job.stdin_file).unwrap_or_default();
         std::thread::spawn(move || {
@@ -239,12 +242,14 @@ fn run(job: &Job, out_echo: fn(&[u8]), err_echo: fn(&[u8]), hidden: bool) -> Job
     let limit = Duration::from_secs(job.timeout_secs.max(1));
     let start = Instant::now();
     let (status, timed_out) = loop {
-        match child.try_wait() {
+        match live.reap(&mut child) {
             Ok(Some(s)) => break (Some(s), false),
             Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
             Ok(None) => {
-                kill_tree(&mut child);
-                let _ = child.wait();
+                live.end(|| {
+                    kill_tree(&mut child);
+                    let _ = child.wait();
+                });
                 break (None, true);
             }
             Err(_) => break (None, false),
@@ -336,6 +341,28 @@ mod tests {
         assert!(!r.timed_out);
         let out = fs::read_to_string(&job.stdout_file).unwrap();
         assert!(out.contains("hello prompt"), "{out:?}");
+    }
+
+    #[test]
+    fn ending_all_kills_a_check_and_its_child() {
+        use crate::process_trees::{self, tests as trees};
+
+        let d = tempfile::tempdir().unwrap();
+        let mut job = echo_job(d.path(), 0);
+        (job.program, job.args) = trees::beating(d.path());
+        let pid_file = d.path().join("pid");
+        job.pid_file = Some(pid_file.clone());
+        let (r, pid) = std::thread::scope(|scope| {
+            let running = scope.spawn(|| run_job(&job));
+            trees::wait_for_beat(d.path());
+            let pid = fs::read_to_string(&pid_file).unwrap().parse().unwrap();
+            assert!(trees::holds(pid));
+            process_trees::end_all();
+            (running.join().unwrap(), pid)
+        });
+        assert!(!r.timed_out, "{r:?}");
+        assert!(trees::beat_has_stopped(d.path()));
+        assert!(!trees::holds(pid));
     }
 
     #[test]

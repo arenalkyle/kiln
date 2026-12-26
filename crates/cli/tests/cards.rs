@@ -173,7 +173,16 @@ fn result_cards_toggle_list_filters_result_and_attach() {
     hook_line(&e, r#"{"hook_event_name":"SessionEnd","reason":"other"}"#);
 
     let prefs = json(&kiln(&e, &["ticket", "prefs", "KILN-1", "--json"]));
-    assert_eq!(prefs["result_cards"], false);
+    assert_eq!(prefs["result_cards"], true);
+    let off = [
+        "ticket",
+        "prefs",
+        "kiln-1",
+        "--result-cards",
+        "off",
+        "--json",
+    ];
+    assert_eq!(json(&kiln(&e, &off))["result_cards"], false);
     assert_eq!(prefs["id"], "kiln-1");
     let all = json(&kiln(&e, &["cards", "list", "--all", "--json"]));
     assert_eq!(all["cards"].as_array().unwrap().len(), 1);
@@ -210,7 +219,15 @@ fn result_cards_toggle_list_filters_result_and_attach() {
         &e,
         &["cards", "list", "--kind", "decision", "--json"],
     ));
-    assert_eq!(decisions["cards"].as_array().unwrap().len(), 1);
+    assert!(decisions["cards"].as_array().unwrap().is_empty());
+    let passed = json(&kiln(
+        &e,
+        &["cards", "list", "--all", "--kind", "decision", "--json"],
+    ));
+    let passed = passed["cards"].as_array().unwrap();
+    assert_eq!(passed.len(), 1);
+    assert_eq!(passed[0]["meta"]["type"], "drift");
+    assert_eq!(passed[0]["resolved"]["option"], "passed");
     let none = json(&kiln(
         &e,
         &["cards", "list", "--ticket", "kiln-2", "--json"],

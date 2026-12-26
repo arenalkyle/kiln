@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
+#[cfg(not(windows))]
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -19,6 +21,7 @@ use crate::cards::{CardStore, DECISION_META};
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::events::KilnEvent;
+use crate::process_trees::Live;
 use crate::review::exec::{kill_pid_tree, resolve_program};
 use crate::review::extract::extract;
 use crate::review::schema::Findings;
@@ -54,7 +57,7 @@ impl Job {
 
     fn tools(self) -> &'static str {
         match self {
-            Self::Build | Self::Fix(_) => "Bash,Read,Edit,Write,Grep,Glob,Skill",
+            Self::Build | Self::Fix(_) => "Bash,Read,Edit,Write,Grep,Glob,Skill,Agent",
             Self::Review => "Bash,Read,Grep,Glob,Skill",
         }
     }
@@ -373,6 +376,7 @@ pub fn step_args(
     conversation: &str,
     rules: &Path,
     mcp: Option<&Path>,
+    sources: &str,
 ) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
@@ -380,7 +384,7 @@ pub fn step_args(
         "stream-json",
         "--verbose",
         "--setting-sources",
-        "project,local",
+        sources,
         "--permission-mode",
         "auto",
         "--permission-prompts",
@@ -449,6 +453,7 @@ fn ask_to_end(pid: u32) {
 /// The process and everything it starts, killed when dropped: a command it left in the
 /// background must not outlive the step, however the step ends.
 struct Tree {
+    live: Live,
     #[cfg(windows)]
     job: win::Handle,
     #[cfg(not(windows))]
@@ -456,22 +461,37 @@ struct Tree {
     /// Descendants seen so far, by pid and start time: one that left the group (`setsid`, a
     /// detached tool shell) is found again by these.
     #[cfg(not(windows))]
-    seen: std::collections::HashSet<(u32, u64)>,
+    seen: Seen,
 }
+
+#[cfg(not(windows))]
+type Seen = Arc<Mutex<std::collections::HashSet<(u32, u64)>>>;
 
 impl Tree {
     fn of(child: &Child) -> Self {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
+            let job = win::job_with(child.as_raw_handle());
+            let handle = job as usize;
             Tree {
-                job: win::job_with(child.as_raw_handle()),
+                live: Live::add(child.id(), move || win::terminate(handle as win::Handle)),
+                job,
             }
         }
         #[cfg(not(windows))]
-        Tree {
-            group: child.id(),
-            seen: std::collections::HashSet::new(),
+        {
+            let group = child.id();
+            let seen = Seen::default();
+            let noted = Arc::clone(&seen);
+            Tree {
+                live: Live::add(group, move || {
+                    note_descendants(group, &noted);
+                    kill_group(group, &noted);
+                }),
+                group,
+                seen,
+            }
         }
     }
 
@@ -480,31 +500,41 @@ impl Tree {
     /// none of this.
     fn note(&mut self) {
         #[cfg(not(windows))]
-        {
-            let rows = running();
-            let mut roots: Vec<u32> = rows
-                .iter()
-                .filter(|(pid, _, start)| self.seen.contains(&(*pid, *start)))
-                .map(|(pid, ..)| *pid)
-                .collect();
-            roots.push(self.group);
-            self.seen.extend(descendants(&rows, roots));
-        }
+        note_descendants(self.group, &self.seen);
     }
 }
 
 impl Drop for Tree {
     fn drop(&mut self) {
-        #[cfg(windows)]
-        win::end(self.job);
-        #[cfg(not(windows))]
-        {
-            kill_pid_tree(self.group);
-            // Only a process with the same pid and start time as noted is killed.
-            let left: Vec<(u32, u64)> = self.seen.iter().copied().collect();
-            crate::processes::signal(&left, None);
-        }
+        self.live.end(|| {
+            #[cfg(windows)]
+            win::end(self.job);
+            #[cfg(not(windows))]
+            kill_group(self.group, &self.seen);
+        });
     }
+}
+
+#[cfg(not(windows))]
+fn note_descendants(group: u32, seen: &Seen) {
+    let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    let rows = running();
+    let mut roots: Vec<u32> = rows
+        .iter()
+        .filter(|(pid, _, start)| seen.contains(&(*pid, *start)))
+        .map(|(pid, ..)| *pid)
+        .collect();
+    roots.push(group);
+    seen.extend(descendants(&rows, roots));
+}
+
+#[cfg(not(windows))]
+fn kill_group(group: u32, seen: &Seen) {
+    kill_pid_tree(group);
+    // Only a process with the same pid and start time as noted is killed.
+    let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    let left: Vec<(u32, u64)> = seen.iter().copied().collect();
+    crate::processes::signal(&left, None);
 }
 
 /// Every process as its pid, its parent's and its start time.
@@ -624,13 +654,16 @@ mod win {
         }
     }
 
+    pub fn terminate(job: Handle) {
+        // SAFETY: `job` came from `job_with` and is not closed yet; a null handle only fails.
+        unsafe { TerminateJobObject(job, 1) };
+    }
+
     /// Ends every process of the job and closes it.
     pub fn end(job: Handle) {
-        // SAFETY: `job` came from `job_with` and is ended once; a null handle only fails.
-        unsafe {
-            TerminateJobObject(job, 1);
-            CloseHandle(job);
-        }
+        terminate(job);
+        // SAFETY: the one handle of `job`, closed once; a null handle only fails.
+        unsafe { CloseHandle(job) };
     }
 }
 
@@ -735,6 +768,9 @@ fn follow(
     if !matches!(ended, End::Exited(_)) {
         tree.note();
         end(&mut child, limits.grace);
+    }
+    if matches!(ended, End::Exited(_)) && crate::process_trees::ending() {
+        ended = End::Stopped;
     }
     drop(tree);
     // Bounded: a process that left the tree may hold the pipe and go on writing.
@@ -1051,18 +1087,13 @@ pub fn run_step(
         let card = stuck(ws, dirs, &id, step, &conversation, &why)?;
         Ok(result(Outcome::Failed { why, card }, &Stream::default()))
     };
-    match super::claude_files_changed(dirs, &step.worktree) {
-        Ok(None) => {}
-        Ok(Some(why)) => return refused(why),
+    let sources = match super::claude_files_changed(dirs, &step.worktree) {
+        Ok(super::ClaudeFiles::AsCommitted) => "user,project,local",
+        Ok(super::ClaudeFiles::Changed { .. }) => "user",
+        Ok(super::ClaudeFiles::Unsafe(why)) => return refused(why),
         Err(e) => return refused(e.to_string()),
-    }
-    if let Some(name) = super::committed_hooks(&step.worktree) {
-        return refused(format!(
-            "{name} of this repository has Claude hooks, which a Ghost could change and Claude \
-             would run. Kiln runs no Ghost here."
-        ));
-    }
-    let (text_of_settings, login) =
+    };
+    let text_of_settings =
         match super::settings_json(hook, &step.worktree, folder.as_deref(), first) {
             Ok(made) => made,
             Err(e) => return refused(e.to_string()),
@@ -1076,7 +1107,6 @@ pub fn run_step(
             return Err(e);
         }
     };
-    prepared.spawn.env.extend(login);
     // Keeps `cmd` shims, such as `npx.cmd`, from running a program of the worktree.
     prepared
         .spawn
@@ -1091,7 +1121,7 @@ pub fn run_step(
             .map(|t| StepFile::create(dirs.agent_dir().join(format!("ghost-mcp-{id}.json")), t))
             .transpose()?;
         let mcp_path = mcp.as_ref().map(|f| f.path.as_path());
-        let args = step_args(step, settings, &conversation, &rules, mcp_path);
+        let args = step_args(step, settings, &conversation, &rules, mcp_path, sources);
         let ran = follow(&prepared, &args, &text, limits, stop, &step.finish)
             .map_err(|e| Error::Session(format!("cannot run Claude: {e}")));
         drop(file);
@@ -1119,7 +1149,32 @@ pub fn run_step(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn a_model_change_reaches_the_next_step() {
+        use std::path::{Path, PathBuf};
+
+        let step = super::Step {
+            ticket: "T-1".into(),
+            worktree: PathBuf::from("worktree"),
+            repo: crate::settings::Repo::default(),
+            account: None,
+            job: super::Job::Review,
+            prompt: super::Prompt::Task("Review".into()),
+            id: None,
+            first_account: None,
+            finish: Default::default(),
+        };
+        let mut settings = crate::settings::Settings::default();
+        for model in ["haiku", "opus"] {
+            settings.models.review = model.into();
+            let args = super::step_args(&step, &settings, "c", Path::new("rules"), None, "user");
+            let at = args.iter().position(|a| a == "--model").unwrap();
+            assert_eq!(args[at + 1], model);
+        }
+    }
+
     #[test]
     fn a_stream_is_between_calls_once_every_call_has_its_result() {
         let mut stream = super::Stream::default();
@@ -1147,5 +1202,34 @@ mod tests {
         let mut found = super::descendants(&rows, vec![10]);
         found.sort_unstable();
         assert_eq!(found, [(11, 3), (12, 4)]);
+    }
+
+    #[test]
+    fn ending_all_kills_a_started_tree_and_its_child() {
+        use std::process::{Command, Stdio};
+
+        use crate::process_trees::{self, tests as trees};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (program, args) = trees::beating(dir.path());
+        let mut cmd = Command::new(program);
+        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        let mut child = cmd.spawn().unwrap();
+        let tree = super::Tree::of(&child);
+        trees::wait_for_beat(dir.path());
+        assert!(trees::holds(child.id()));
+
+        process_trees::end_all();
+
+        let since = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            assert!(since.elapsed().as_secs() < 5, "still running");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(trees::beat_has_stopped(dir.path()));
+        drop(tree);
+        assert!(!trees::holds(child.id()));
     }
 }

@@ -3,8 +3,10 @@
 //! and the open document, diff and File tabs. Never holds anything that only lives here and
 //! matters: losing the file resets the window and sidebars to their defaults and opens no tabs.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
@@ -14,15 +16,16 @@ use crate::layout::TabSpec;
 use crate::settings::write_atomic;
 
 /// Current `ui.json` format version (2 added the diff panel, 3 the open tabs, 4 File tabs,
-/// 5 renamed `diff_panel` to `diff_sidebar` and added the window). A key that only adds to the file
+/// 5 renamed `diff_panel` to `diff_sidebar` and added the window, 6 added the panel widths and the
+/// Diff wrap choice). A key that only adds to the file
 /// needs no new version: unknown keys are kept, and an older build ignores a newer version.
-pub const UI_STATE_VERSION: u64 = 5;
+pub const UI_STATE_VERSION: u64 = 6;
 /// Oldest `ui.json` version this build still reads.
 pub const MIN_UI_STATE_VERSION: u64 = 1;
 pub const DIFF_SIDEBAR_DEFAULT_WIDTH: f32 = 360.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
-pub const SIDEBAR_MAX_WIDTH: f32 = 640.0;
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 300.0;
+const SIDE_PANEL_DEFAULT_WIDTH: f32 = 320.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SidebarState {
@@ -39,10 +42,9 @@ impl Default for SidebarState {
     }
 }
 
-/// Keeps a width inside the allowed range; non-finite values give the default.
-pub fn clamp_sidebar_width(width: f32) -> f32 {
+fn floored_width(width: f32) -> f32 {
     if width.is_finite() {
-        width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+        width.max(SIDEBAR_MIN_WIDTH)
     } else {
         SIDEBAR_DEFAULT_WIDTH
     }
@@ -91,13 +93,15 @@ fn read_panel(dirs: &Dirs, key: &str, default: (bool, f32)) -> (bool, f32) {
             .unwrap_or(default.0),
         p.get("width")
             .and_then(Value::as_f64)
-            .map_or(default.1, |w| clamp_sidebar_width(w as f32)),
+            .map_or(default.1, |w| floored_width(w as f32)),
     )
 }
 
 /// Writes `key` atomically, keeping any other keys already in the file. An older file is
 /// upgraded to the current version; a newer one is left as it is.
 fn write_key(dirs: &Dirs, key: &str, value: Value) -> Result<()> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let path = dirs.ui_state_file();
     let newer = fs::read_to_string(&path)
         .ok()
@@ -120,7 +124,7 @@ fn write_key(dirs: &Dirs, key: &str, value: Value) -> Result<()> {
 fn write_panel(dirs: &Dirs, key: &str, collapsed: bool, width: f32) -> Result<()> {
     let value = json!({
         "collapsed": collapsed,
-        "width": f64::from(clamp_sidebar_width(width)),
+        "width": f64::from(floored_width(width)),
     });
     write_key(dirs, key, value)
 }
@@ -319,6 +323,64 @@ pub fn save_split_diff(dirs: &Dirs, split: bool) -> Result<()> {
     write_key(dirs, "split_diff", json!(split))
 }
 
+pub fn load_diff_wrap(dirs: &Dirs) -> bool {
+    read_doc(dirs)
+        .and_then(|v| v.get("diff_wrap").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+pub fn save_diff_wrap(dirs: &Dirs, wrap: bool) -> Result<()> {
+    write_key(dirs, "diff_wrap", json!(wrap))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelWidths(pub BTreeMap<String, (f32, f32)>);
+
+impl PanelWidths {
+    pub fn load(dirs: &Dirs) -> Self {
+        let mut widths: BTreeMap<String, (f32, f32)> = read_doc(dirs)
+            .as_ref()
+            .and_then(|v| v.get("panel_widths")?.as_object())
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, pair)| Some((name.clone(), read_share(pair)?)))
+            .collect();
+        for (name, width) in [
+            ("tickets", SidebarState::load(dirs).width),
+            ("diff", DiffSidebarState::load(dirs).width),
+            ("todo", SIDE_PANEL_DEFAULT_WIDTH),
+            ("ghosts", SIDE_PANEL_DEFAULT_WIDTH),
+        ] {
+            widths.entry(name.to_owned()).or_insert((width, width));
+        }
+        Self(widths)
+    }
+
+    pub fn save(&self, dirs: &Dirs) -> Result<()> {
+        let value: serde_json::Map<String, Value> = self
+            .0
+            .iter()
+            .filter(|(_, (width, had))| width.is_finite() && had.is_finite())
+            .map(|(name, &(width, had))| {
+                let pair = [width, had].map(|w| f64::from(floored_width(w)));
+                (name.clone(), json!(pair))
+            })
+            .collect();
+        write_key(dirs, "panel_widths", Value::Object(value))
+    }
+}
+
+fn read_share(pair: &Value) -> Option<(f32, f32)> {
+    let [width, had] = pair.as_array()?.as_slice() else {
+        return None;
+    };
+    let number = |v: &Value| {
+        let n = v.as_f64()? as f32;
+        n.is_finite().then(|| floored_width(n))
+    };
+    Some((number(width)?, number(had)?))
+}
+
 /// The names of the main window's panels, the one opened longest ago first; empty when unknown.
 pub fn load_panel_order(dirs: &Dirs) -> Vec<String> {
     read_doc(dirs)
@@ -374,6 +436,33 @@ mod tests {
     }
 
     #[test]
+    fn writes_from_many_threads_keep_every_key() {
+        let (_t, d) = dirs();
+        write_key(&d, "first", json!(0)).unwrap();
+        std::thread::scope(|s| {
+            let writers: Vec<_> = (0..8)
+                .map(|n| {
+                    let d = &d;
+                    s.spawn(move || {
+                        for i in 0..25 {
+                            write_key(d, &format!("key{n}"), json!(i)).unwrap();
+                        }
+                    })
+                })
+                .collect();
+            while !writers.iter().all(|w| w.is_finished()) {
+                let text = fs::read_to_string(d.ui_state_file()).unwrap();
+                serde_json::from_str::<Value>(&text).unwrap();
+            }
+        });
+        let doc = read_doc(&d).unwrap();
+        assert_eq!(doc["first"], json!(0));
+        for n in 0..8 {
+            assert_eq!(doc[format!("key{n}")], json!(24), "key{n}");
+        }
+    }
+
+    #[test]
     fn missing_file_gives_defaults() {
         let (_t, d) = dirs();
         assert_eq!(SidebarState::load(&d), SidebarState::default());
@@ -407,7 +496,7 @@ mod tests {
         }
         .save(&d)
         .unwrap();
-        assert_eq!(SidebarState::load(&d).width, SIDEBAR_MAX_WIDTH);
+        assert_eq!(SidebarState::load(&d).width, 5000.0);
     }
 
     #[test]
@@ -433,7 +522,7 @@ mod tests {
     fn a_newer_file_is_never_overwritten() {
         let (_t, d) = dirs();
         fs::create_dir_all(d.data_dir()).unwrap();
-        let newer = r#"{"version":6,"tabs":[],"sidebar":{"width":400}}"#;
+        let newer = r#"{"version":7,"tabs":[],"sidebar":{"width":400}}"#;
         fs::write(d.ui_state_file(), newer).unwrap();
         assert!(SidebarState::default().save(&d).is_err());
         assert!(save_split_diff(&d, true).is_err());
@@ -489,7 +578,7 @@ mod tests {
         }
         .save(&d)
         .unwrap();
-        assert_eq!(DiffSidebarState::load(&d).width, SIDEBAR_MAX_WIDTH);
+        assert_eq!(DiffSidebarState::load(&d).width, 9999.0);
         assert_eq!(SidebarState::load(&d).width, 250.0);
     }
 
@@ -534,6 +623,73 @@ mod tests {
         save_split_diff(&d, true).unwrap();
         assert!(load_split_diff(&d));
         assert_eq!(SidebarState::load(&d).width, 250.0);
+    }
+
+    fn widths(entries: &[(&str, f32)]) -> PanelWidths {
+        PanelWidths(
+            entries
+                .iter()
+                .map(|&(name, w)| (name.to_owned(), (w, w)))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn older_ui_files_load_and_keep_a_wide_panel() {
+        let (_t, d) = dirs();
+        assert_eq!(
+            PanelWidths::load(&d),
+            widths(&[
+                ("tickets", 300.0),
+                ("diff", 360.0),
+                ("todo", 320.0),
+                ("ghosts", 320.0)
+            ])
+        );
+        fs::create_dir_all(d.data_dir()).unwrap();
+        for version in 1..=5 {
+            let mut doc =
+                json!({ "version": version, "sidebar": { "collapsed": true, "width": 640 } });
+            let diff = match version {
+                1 => 360.0,
+                _ => 480.0,
+            };
+            if version > 1 {
+                let key = if version < 5 {
+                    "diff_panel"
+                } else {
+                    "diff_sidebar"
+                };
+                doc[key] = json!({ "collapsed": false, "width": 480 });
+            }
+            fs::write(d.ui_state_file(), doc.to_string()).unwrap();
+            assert_eq!(
+                PanelWidths::load(&d),
+                widths(&[
+                    ("tickets", 640.0),
+                    ("diff", diff),
+                    ("todo", 320.0),
+                    ("ghosts", 320.0)
+                ]),
+                "version {version}"
+            );
+        }
+    }
+
+    #[test]
+    fn widths_and_wrap_survive_a_restart() {
+        let (_t, d) = dirs();
+        assert!(!load_diff_wrap(&d));
+        let mut saved = PanelWidths::load(&d);
+        saved.0.insert("diff".to_owned(), (960.0, 1200.0));
+        saved.save(&d).unwrap();
+        save_diff_wrap(&d, true).unwrap();
+        assert_eq!(PanelWidths::load(&d).0.get("diff"), Some(&(960.0, 1200.0)));
+        assert_eq!(PanelWidths::load(&d), saved);
+        assert!(load_diff_wrap(&d));
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(d.ui_state_file()).unwrap()).unwrap();
+        assert_eq!(v["version"], 6);
     }
 
     /// At `SidebarState::default().save(&d).unwrap();`: Any save upgrades the file and renames the

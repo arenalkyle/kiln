@@ -1,26 +1,32 @@
 //! `kiln ghost` and `kiln stage` (ADR-0021).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use clap::{Subcommand, ValueEnum};
-use kiln_core::Dirs;
 use kiln_core::events::{KilnEvent, append_line, kiln_line};
 use kiln_core::ghost::director::{
-    Action, Director, Programs, load_state, read_ghost_log, request_stop, take_back_stop,
+    Action, Director, Programs, State, directed, load_runs, load_state_of, read_ghost_log,
+    request_start, request_stop, start_pending, take_back_stop, take_start_requests,
 };
+use kiln_core::ghost::pr_of;
 use kiln_core::github::GhCli;
-use kiln_core::session::default_hook_path;
+use kiln_core::index::Index;
+use kiln_core::session::{default_hook_path, workspace_key_of};
 use kiln_core::settings::Settings;
+use kiln_core::ticket::{Ticket, is_agent_ready};
+use kiln_core::{Dirs, Workspace};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use crate::tickets::resolve_workspace;
 
 const TICK: Duration = Duration::from_secs(1);
+const HAND_OVER: Duration = Duration::from_secs(5);
 
 #[derive(Subcommand)]
 pub enum GhostCmd {
@@ -87,23 +93,35 @@ fn print_rows(rows: &[Value], json: bool, keys: &[&str]) {
 pub fn run(workspace: Option<PathBuf>, dirs: &Dirs, command: GhostCmd) -> Result<()> {
     match command {
         GhostCmd::List { json } => {
-            let rows: Vec<Value> = load_state(dirs)?
-                .runs
+            let mut by_workspace = BTreeMap::<String, State>::new();
+            for run in load_runs(dirs)? {
+                let state = by_workspace.entry(run.workspace.clone()).or_default();
+                state.runs.insert(run.ticket.clone(), run);
+            }
+            let rows: Vec<Value> = by_workspace
                 .values()
-                .map(|r| {
-                    json!({
-                        "ticket": r.ticket,
-                        "stage": r.stage().name(),
-                        "label": r.stage().label(),
-                        "running": r.running,
-                        "stopped": r.stopped,
-                        "cards": r.cards,
-                        "pr": r.pr,
-                        "tokens": r.tokens,
+                .flat_map(|state| {
+                    state.runs.values().map(move |r| {
+                        json!({
+                            "workspace": shown(&r.workspace),
+                            "ticket": r.ticket,
+                            "stage": r.stage().name(),
+                            "label": r.stage().label(),
+                            "running": r.running,
+                            "stopped": r.stopped,
+                            "cards": r.cards,
+                            "pr": pr_of(state, r).map(|(_, url)| url),
+                            "tokens": r.tokens,
+                        })
                     })
                 })
                 .collect();
-            print_rows(&rows, json, &["ticket", "label", "pr"]);
+            let keys: &[&str] = if by_workspace.len() > 1 {
+                &["ticket", "label", "pr", "workspace"]
+            } else {
+                &["ticket", "label", "pr"]
+            };
+            print_rows(&rows, json, keys);
         }
         GhostCmd::Start { ticket, json } => {
             if session().is_some() {
@@ -115,13 +133,11 @@ pub fn run(workspace: Option<PathBuf>, dirs: &Dirs, command: GhostCmd) -> Result
             if session().is_some() {
                 bail!("only the user stops Ghosts, not an agent in a Session");
             }
-            if let Some(t) = &ticket
-                && !load_state(dirs)?.runs.contains_key(t)
-            {
-                bail!("there is no Ghost run for {t:?}");
-            }
             let what = ticket.as_deref().unwrap_or("*");
-            request_stop(dirs, what)?;
+            match &ticket {
+                Some(t) => stop_one(workspace, dirs, t)?,
+                None => request_stop(dirs, None, what)?,
+            }
             if json {
                 println!("{}", json!({ "stop": what }));
             } else {
@@ -139,12 +155,51 @@ pub fn run(workspace: Option<PathBuf>, dirs: &Dirs, command: GhostCmd) -> Result
     Ok(())
 }
 
+fn shown(key: &str) -> String {
+    match key.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => key.strip_prefix(r"\\?\").unwrap_or(key).to_owned(),
+    }
+}
+
+fn stop_one(workspace: Option<PathBuf>, dirs: &Dirs, ticket: &str) -> Result<()> {
+    let ws = resolve_workspace(workspace, &Settings::load_from(dirs)?)?;
+    let (own, elsewhere) = load_state_of(dirs, &ws)?;
+    if own.runs.contains_key(ticket) {
+        return Ok(request_stop(dirs, Some(&ws), ticket)?);
+    }
+    let others: Vec<&str> = elsewhere
+        .iter()
+        .filter(|r| r.ticket == ticket)
+        .map(|r| r.workspace.as_str())
+        .collect();
+    match others[..] {
+        [] => bail!("there is no Ghost run for {ticket:?}"),
+        [other] => request_stop(dirs, Some(&Workspace::open(other)?), ticket)?,
+        _ => bail!(
+            "{ticket:?} has Ghost runs in several Workspaces: {}",
+            others
+                .iter()
+                .map(|key| shown(key))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+    Ok(())
+}
+
 fn start(workspace: Option<PathBuf>, dirs: &Dirs, ticket: Option<&str>, json: bool) -> Result<()> {
     let settings = Settings::load_from(dirs)?;
     if !settings.ghosts.on {
         bail!("Ghosts are off: set `on = true` under `[ghosts]` in the settings file");
     }
     let ws = resolve_workspace(workspace, &settings)?;
+    if let Some(key) = directed(dirs) {
+        if key != workspace_key_of(&ws) {
+            bail!("Kiln is directing the Ghosts of {key}");
+        }
+        return hand_over(&ws, dirs, ticket, json);
+    }
     let programs = Programs {
         ws: ws.clone(),
         dirs: dirs.clone(),
@@ -156,7 +211,38 @@ fn start(workspace: Option<PathBuf>, dirs: &Dirs, ticket: Option<&str>, json: bo
         .with_github(Arc::new(GhCli::default()));
     take_back_stop(&ws, dirs, &settings, ticket)?;
     director.restart(ticket)?;
-    drive(&mut director, dirs, &end, json)
+    drive(&mut director, &ws, dirs, &end, json)
+}
+
+fn hand_over(ws: &Workspace, dirs: &Dirs, ticket: Option<&str>, json: bool) -> Result<()> {
+    if let Some(t) = ticket
+        && !load_state_of(dirs, ws)?.0.runs.contains_key(t)
+    {
+        let mut index = Index::open(ws, dirs)?;
+        index.sync()?;
+        let file = Ticket::read(&index.resolve(t)?.path)?;
+        if !is_agent_ready(dirs, ws, &file) {
+            bail!("{t} is not allowed for Ghosts");
+        }
+    }
+    request_start(dirs, ws, ticket)?;
+    let asked = Instant::now();
+    while start_pending(dirs, ws) && asked.elapsed() < HAND_OVER {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let taken = !start_pending(dirs, ws);
+    if json {
+        println!(
+            "{}",
+            json!({ "ticket": ticket, "handed_over": true, "taken": taken })
+        );
+    } else if taken {
+        let what = ticket.unwrap_or("all stopped Ghosts");
+        println!("Kiln is directing the Ghosts; it has taken the start of {what}.");
+    } else {
+        println!("Kiln is directing the Ghosts; it has not taken it yet; it starts when it does.");
+    }
+    Ok(())
 }
 
 /// Set when the terminal or the system asks this process to end. Unix only: there a step's
@@ -174,7 +260,13 @@ fn end_requested() -> Result<Arc<AtomicBool>> {
 }
 
 /// Ticks until nothing is left to do, or ends the running steps when `end` is set.
-fn drive(director: &mut Director, dirs: &Dirs, end: &AtomicBool, json: bool) -> Result<()> {
+fn drive(
+    director: &mut Director,
+    ws: &Workspace,
+    dirs: &Dirs,
+    end: &AtomicBool,
+    json: bool,
+) -> Result<()> {
     let mut shown = read_ghost_log(dirs).len();
     let mut print_new = || {
         let log = read_ghost_log(dirs);
@@ -191,16 +283,30 @@ fn drive(director: &mut Director, dirs: &Dirs, end: &AtomicBool, json: bool) -> 
         }
         // Read again, so that a change in Settings counts for the next step.
         let settings = Settings::load_from(dirs)?;
+        for wish in take_start_requests(dirs, ws)? {
+            take_back_stop(ws, dirs, &settings, wish.as_deref())?;
+            director.restart(wish.as_deref())?;
+        }
         let actions = director.tick(&settings)?;
         print_new();
-        let pr_only = actions
-            .iter()
-            .all(|a| matches!(a, Action::OpenPr(_) | Action::Watch(_)));
-        if !director.busy() && pr_only && !director.waiting(&settings) {
+        if finished(director, ws, dirs, &settings, &actions) {
             return Ok(());
         }
         std::thread::sleep(TICK);
     }
+}
+
+fn finished(
+    director: &Director,
+    ws: &Workspace,
+    dirs: &Dirs,
+    settings: &Settings,
+    actions: &[Action],
+) -> bool {
+    let pr_only = actions
+        .iter()
+        .all(|a| matches!(a, Action::OpenPr(_) | Action::Watch(_)));
+    !director.busy() && pr_only && !director.waiting(settings) && !start_pending(dirs, ws)
 }
 
 #[cfg(test)]
@@ -213,7 +319,7 @@ mod tests {
     use kiln_core::ghost::run::{Outcome, Step, StepResult};
     use kiln_core::session::SessionId;
     use kiln_core::settings::Repo;
-    use kiln_core::ticket::{AGENT_READY_LABEL, Ticket, allow_agent_ready, create_ticket};
+    use kiln_core::ticket::{AGENT_READY_LABEL, allow_agent_ready, create_ticket};
 
     use super::*;
 
@@ -252,11 +358,16 @@ mod tests {
     }
 
     #[test]
-    fn being_asked_to_end_stops_the_running_step_and_keeps_the_run() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = Workspace::init(tmp.path().join("ws"), "kiln").unwrap();
-        let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
-        let repo = tmp.path().join("app");
+    fn a_workspace_key_is_shown_without_its_windows_prefix() {
+        assert_eq!(shown(r"\\?\C:\work\ws"), r"C:\work\ws");
+        assert_eq!(shown(r"\\?\UNC\host\ws"), r"\\host\ws");
+        assert_eq!(shown("/home/a/ws"), "/home/a/ws");
+    }
+
+    fn allowed_ticket(tmp: &Path) -> (Workspace, Dirs, String) {
+        let ws = Workspace::init(tmp.join("ws"), "kiln").unwrap();
+        let dirs = Dirs::new(tmp.join("config"), tmp.join("data"));
+        let repo = tmp.join("app");
         std::fs::create_dir_all(&repo).unwrap();
         for args in [
             &["init", "-q"][..],
@@ -288,13 +399,62 @@ mod tests {
         ticket.labels = vec![AGENT_READY_LABEL.into()];
         ticket.save(&path).unwrap();
         allow_agent_ready(&dirs, &ws, &ticket).unwrap();
+        let id = ticket.id.to_string();
+        (ws, dirs, id)
+    }
+
+    fn idle_director(ws: &Workspace, dirs: &Dirs) -> Director {
+        let runner = Arc::new(Interrupted(Arc::default()));
+        Director::new(ws.clone(), dirs.clone(), runner).unwrap()
+    }
+
+    #[test]
+    fn start_beside_a_director_hands_the_wish_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, dirs, id) = allowed_ticket(tmp.path());
+        let _director = idle_director(&ws, &dirs);
+        let root = Some(ws.root().to_path_buf());
+        start(root, &dirs, Some(&id), true).unwrap();
+        assert_eq!(take_start_requests(&dirs, &ws).unwrap(), [Some(id)]);
+    }
+
+    #[test]
+    fn start_beside_a_director_of_another_workspace_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, dirs, id) = allowed_ticket(tmp.path());
+        let other = Workspace::init(tmp.path().join("other"), "kiln").unwrap();
+        let _director = idle_director(&other, &dirs);
+        let root = Some(ws.root().to_path_buf());
+        let error = start(root, &dirs, Some(&id), true).unwrap_err().to_string();
+        assert!(error.contains("is directing the Ghosts of"), "{error}");
+        assert!(error.contains(&workspace_key_of(&other)), "{error}");
+        assert!(!start_pending(&dirs, &ws) && !start_pending(&dirs, &other));
+    }
+
+    #[test]
+    fn a_director_with_a_wish_left_is_not_finished() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path().join("ws"), "kiln").unwrap();
+        let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+        let settings = Settings::default();
+        let director = idle_director(&ws, &dirs);
+        request_start(&dirs, &ws, None).unwrap();
+        assert!(!finished(&director, &ws, &dirs, &settings, &[]));
+        take_start_requests(&dirs, &ws).unwrap();
+        assert!(finished(&director, &ws, &dirs, &settings, &[]));
+    }
+
+    #[test]
+    fn being_asked_to_end_stops_the_running_step_and_keeps_the_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, dirs, id) = allowed_ticket(tmp.path());
 
         let end = Arc::new(AtomicBool::new(false));
         let runner = Arc::new(Interrupted(Arc::clone(&end)));
-        let mut director = Director::new(ws, dirs.clone(), runner).unwrap();
-        assert!(drive(&mut director, &dirs, &end, true).is_err());
+        let mut director = Director::new(ws.clone(), dirs.clone(), runner).unwrap();
+        assert!(drive(&mut director, &ws, &dirs, &end, true).is_err());
         assert!(!director.busy());
-        let run = load_state(&dirs).unwrap().runs[&ticket.id.to_string()].clone();
+        let run = load_state_of(&dirs, &ws).unwrap().0.runs[&id].clone();
         assert!(!run.running && !run.stopped && !run.failed, "{run:?}");
 
         let stop = GhostCmd::Stop {

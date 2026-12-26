@@ -54,6 +54,10 @@ pub fn agent_child() -> ! {
         .filter(|a| !a.starts_with("--"))
         .cloned();
     let hold = args.iter().any(|a| a == "--smoke-hold");
+    let stay = args.iter().position(|a| a == "--smoke-stay").and_then(|i| {
+        let scenario = args.get(i + 1)?.parse::<u32>().ok()?;
+        Some((scenario, args.get(i + 2)?.clone()))
+    });
     if let Some(dir) = args
         .iter()
         .position(|a| a == "--smoke-ticker")
@@ -145,9 +149,11 @@ pub fn agent_child() -> ! {
     } else {
         payloads.push(format!(r#"{{{base},"hook_event_name":"Stop"}}"#));
     }
-    payloads.push(format!(
-        r#"{{{base},"hook_event_name":"SessionEnd","reason":"other"}}"#
-    ));
+    if stay.is_none() {
+        payloads.push(format!(
+            r#"{{{base},"hook_event_name":"SessionEnd","reason":"other"}}"#
+        ));
+    }
     let mut code = 0;
     for (n, payload) in payloads.iter().enumerate() {
         if hold && n > 0 {
@@ -175,6 +181,15 @@ pub fn agent_child() -> ! {
         }
         if n > 0 && !text.is_empty() {
             code = 4;
+        }
+    }
+    if let Some((scenario, marker)) = stay
+        && code == 0
+    {
+        fs::write(marker, "").unwrap_or_else(|e| fail(&e.to_string()));
+        let started = std::time::Instant::now();
+        while kiln_core::proc::is_alive(scenario) && started.elapsed() < SCENARIO_TIMEOUT {
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
     std::process::exit(code);

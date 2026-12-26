@@ -30,6 +30,7 @@ use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::app::{AppView, ScreenKind};
 
+mod account_shells;
 mod accounts;
 mod background;
 mod bar;
@@ -38,6 +39,7 @@ mod cards;
 mod checks;
 mod clipboard;
 mod closing;
+mod diff_wrap;
 mod drop;
 mod files;
 mod find;
@@ -69,6 +71,7 @@ mod ticket_repo;
 mod ticket_usage;
 mod timeline;
 mod todo;
+mod top_bar;
 mod waiting;
 mod warnings;
 

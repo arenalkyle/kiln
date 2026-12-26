@@ -15,7 +15,7 @@ use crate::session::{SessionId, workspace_key_of};
 use crate::settings::{self, MergeRule, Repo, Settings};
 use crate::ticket::{State as TicketState, Ticket, is_agent_ready_with};
 
-use super::director::Director;
+use super::director::{Director, read_hook_change};
 use super::pr::{PROTECTED, default_branch, fetch_branch, listed, push, run_git, tip};
 use super::stage::{Run, Todo};
 use super::take;
@@ -107,7 +107,7 @@ pub fn verdict(f: MergeFacts) -> Verdict {
     }
 }
 
-fn repo_of(settings: &Settings, run: &Run) -> Repo {
+pub(super) fn repo_of(settings: &Settings, run: &Run) -> Repo {
     settings
         .repos
         .iter()
@@ -257,7 +257,7 @@ impl Director {
                 }
                 match gh.view(&pr) {
                     Ok(now) if now.state == PrState::Merged => {
-                        self.after_merge(settings, ticket, &now.base)
+                        self.after_merge(settings, ticket, &now)
                     }
                     _ => self.save(ticket, "asked GitHub to merge"),
                 }
@@ -361,9 +361,25 @@ impl Director {
         if pushes {
             push(&work.repo, &work.branch, &commit, &run.head)?;
         }
+        let unmerged = Worktrees::new(self.dirs())
+            .list()?
+            .into_iter()
+            .find(|w| w.branch == target && w.repo == work.repo);
+        let start = unmerged
+            .as_ref()
+            .map_or(&base, |w| w.start.as_ref().unwrap_or(&w.base))
+            .clone();
+        let below = unmerged.and_then(|w| {
+            self.state()
+                .runs
+                .values()
+                .filter(|r| r.worktree == w.path && r.ticket != ticket && !r.merged)
+                .min_by_key(|r| r.with.is_some())
+                .map(|r| r.ticket.clone())
+        });
         if let Some(run) = self.run_mut(ticket) {
             let own = std::mem::replace(&mut run.base, base);
-            run.below = None;
+            run.below = below;
             run.target.clone_from(&target);
             run.settled = false;
             if conflict {
@@ -388,8 +404,32 @@ impl Director {
                 run.asked_at = now;
             }
         }
+        self.restart_chain(ticket, &start)?;
         self.save(ticket, "moved onto the new base")?;
         Ok(true)
+    }
+
+    fn restart_chain(&mut self, ticket: &str, start: &str) -> Result<()> {
+        let dirs = self.dirs().clone();
+        let trees = Worktrees::new(&dirs);
+        let mut ids = vec![ticket.to_owned()];
+        let mut next = 0;
+        while let Some(id) = ids.get(next).cloned() {
+            let above: Vec<String> = self
+                .state()
+                .runs
+                .values()
+                .filter(|r| r.below.as_ref() == Some(&id) && !ids.contains(&r.ticket))
+                .map(|r| r.ticket.clone())
+                .collect();
+            ids.extend(above);
+            if let Some(run) = self.run_mut(&id) {
+                trees.set_start(&run.worktree, start)?;
+                read_hook_change(&dirs, run);
+            }
+            next += 1;
+        }
+        Ok(())
     }
 
     /// The pull request is merged into `base`.
@@ -397,13 +437,36 @@ impl Director {
         &mut self,
         settings: &Settings,
         ticket: &str,
-        base: &str,
+        view: &PrView,
     ) -> Result<()> {
         let Some(run) = self.state().runs.get(ticket).cloned() else {
             return Ok(());
         };
         self.refresh_card(&run);
-        if base != run.target && run.below.is_some() {
+        let within = |args: &[&str]| run_git(&run.repo, args).is_ok();
+        let known = within(&["cat-file", "-e", &format!("{}^{{commit}}", view.head)]);
+        let late: Vec<String> = self
+            .state()
+            .runs
+            .values()
+            .filter(|r| {
+                r.with.as_deref() == Some(ticket)
+                    && r.group.is_some()
+                    && !r.reviewed.is_empty()
+                    && known
+                    && !within(&["merge-base", "--is-ancestor", &r.reviewed, &view.head])
+            })
+            .map(|r| r.ticket.clone())
+            .collect();
+        for id in &late {
+            if let Some(own) = self.run_mut(id) {
+                own.with = None;
+                own.todo = Todo::OpenPr;
+                own.settled = false;
+            }
+            self.save(id, "not in what was merged")?;
+        }
+        if view.base != run.target && run.below.is_some() {
             if let Some(run) = self.run_mut(ticket) {
                 run.with = run.below.take();
             }
@@ -474,9 +537,14 @@ impl Director {
     /// Removes the worktree and the remote branch, unless another run or an open pull request
     /// still uses them.
     fn clean_up(&self, run: &Run) -> Result<()> {
-        let shared = self.state().runs.values().any(|r| {
-            r.ticket != run.ticket && r.worktree == run.worktree && !r.merged && !r.failed
-        });
+        let others = self
+            .state()
+            .runs
+            .values()
+            .filter(|r| r.ticket != run.ticket);
+        let shared = others
+            .chain(self.elsewhere())
+            .any(|r| r.worktree == run.worktree && !r.merged && !r.failed);
         if shared {
             return Ok(());
         }

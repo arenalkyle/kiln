@@ -101,6 +101,8 @@ impl Tree {
     /// The left edge of every box: a parent is centred over its children, and no two branches
     /// share a column.
     fn columns(&self) -> Vec<f32> {
+        #[cfg(test)]
+        tests::COLUMNS_CALLS.set(tests::COLUMNS_CALLS.get() + 1);
         let count = self.ids.len();
         let mut wide = vec![BOX_WIDTH; count];
         let row = |wide: &[f32], children: &[usize]| {
@@ -291,6 +293,59 @@ pub fn place(graph: &Graph, root: &TicketId, grown: impl Fn(&TicketId) -> f32) -
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Slot {
+    pub level: usize,
+    pub x: f32,
+    pub y: f32,
+    pub height: f32,
+}
+
+pub fn blocker_path(boxes: &[Slot], from: usize, to: usize) -> Vec<(f32, f32)> {
+    let (from, to) = (boxes[from], boxes[to]);
+    let lane = ROW_GAP / 4.0;
+    let row = |level: usize| boxes.iter().filter(move |b| b.level == level);
+    if from.level == to.level {
+        let under = row(from.level).fold(0.0_f32, |low, b| low.max(b.y + b.height)) + lane;
+        let (a, b) = (from.x + BOX_WIDTH * 0.75, to.x + BOX_WIDTH * 0.25);
+        return vec![
+            (a, from.y + from.height),
+            (a, under),
+            (b, under),
+            (b, to.y + to.height),
+        ];
+    }
+    let blocker_below = from.level > to.level;
+    let (upper, lower, out, into) = if blocker_below {
+        (to, from, 0.25, 0.75)
+    } else {
+        (from, to, 0.75, 0.25)
+    };
+    let end = lower.x + BOX_WIDTH * into;
+    let mut at = upper.x + BOX_WIDTH * out;
+    let mut path = vec![(at, upper.y + upper.height)];
+    for level in upper.level + 1..lower.level {
+        let Some(top) = row(level).map(|b| b.y).reduce(f32::min) else {
+            continue;
+        };
+        let free = |x: f32| row(level).all(|b| x < b.x || x > b.x + BOX_WIDTH);
+        let next = row(level)
+            .flat_map(|b| [b.x - COLUMN_GAP / 2.0, b.x + BOX_WIDTH + COLUMN_GAP / 2.0])
+            .chain([end])
+            .filter(|&x| free(x))
+            .min_by(|a, b| (a - end).abs().total_cmp(&(b - end).abs()))
+            .unwrap_or(end);
+        path.extend([(at, top - lane), (next, top - lane)]);
+        at = next;
+    }
+    path.extend([(at, lower.y - lane), (end, lower.y - lane), (end, lower.y)]);
+    path.dedup();
+    if blocker_below {
+        path.reverse();
+    }
+    path
+}
+
 impl Placement {
     /// The box an arrow key leads to from box `from`: left and right along the row, up to the
     /// parent, down to the first sub-Ticket.
@@ -310,11 +365,15 @@ impl Placement {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::cell::Cell;
 
     use super::*;
     use crate::graph::Sources;
     use crate::ticket::Ticket;
+
+    thread_local! {
+        pub(super) static COLUMNS_CALLS: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn id(n: usize) -> TicketId {
         TicketId::parse(&format!("kiln-{}", n + 1)).unwrap()
@@ -438,18 +497,65 @@ mod tests {
     }
 
     #[test]
-    fn two_hundred_tickets_are_placed_within_one_frame() {
+    fn a_blocker_line_runs_between_the_boxes() {
+        let slot = |level, x, y, height| Slot {
+            level,
+            x,
+            y,
+            height,
+        };
+        let boxes = [
+            slot(0, 132.0, 0.0, 68.0),
+            slot(1, 0.0, 116.0, 68.0),
+            slot(1, 264.0, 116.0, 68.0),
+            slot(2, 0.0, 232.0, 68.0),
+        ];
+        assert_eq!(
+            blocker_path(&boxes, 0, 3),
+            [
+                (312.0, 68.0),
+                (312.0, 104.0),
+                (-12.0, 104.0),
+                (-12.0, 220.0),
+                (60.0, 220.0),
+                (60.0, 232.0),
+            ]
+        );
+        assert_eq!(
+            blocker_path(&boxes, 3, 0),
+            [
+                (180.0, 232.0),
+                (180.0, 220.0),
+                (252.0, 220.0),
+                (252.0, 104.0),
+                (192.0, 104.0),
+                (192.0, 68.0),
+            ]
+        );
+        let row = [
+            slot(1, 0.0, 116.0, 68.0),
+            slot(1, 264.0, 116.0, 250.0),
+            slot(1, 528.0, 116.0, 68.0),
+        ];
+        assert_eq!(
+            blocker_path(&row, 0, 2),
+            [
+                (180.0, 184.0),
+                (180.0, 378.0),
+                (588.0, 378.0),
+                (588.0, 184.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn two_hundred_tickets_are_placed_in_a_bounded_number_of_passes() {
         let parents: Vec<usize> = (0..199).map(|n| n / 5).collect();
         let blocks: Vec<(usize, usize)> = (1..40).map(|n| (n * 3, n * 5)).collect();
         let graph = graph(&parents, &blocks);
-        let fastest = (0..5)
-            .map(|_| {
-                let started = Instant::now();
-                assert_eq!(place(&graph, &id(0), |_| 0.0).boxes.len(), 200);
-                started.elapsed()
-            })
-            .min()
-            .unwrap();
-        assert!(fastest < Duration::from_millis(16), "{fastest:?}");
+        COLUMNS_CALLS.set(0);
+        assert_eq!(place(&graph, &id(0), |_| 0.0).boxes.len(), 200);
+        let calls = COLUMNS_CALLS.get();
+        assert!(calls <= 18, "{calls}");
     }
 }

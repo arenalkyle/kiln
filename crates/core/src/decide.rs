@@ -82,7 +82,7 @@ pub struct Checked {
 ///
 /// At `let out = clean(text, text.len().max(1));`: The cap is the byte length, so `clean` removes
 /// but never cuts.
-fn line(name: &str, text: &str, broken: &mut Vec<String>) -> String {
+pub(crate) fn line(name: &str, text: &str, broken: &mut Vec<String>) -> String {
     let out = clean(text, text.len().max(1));
     if out.is_empty() {
         broken.push(format!("{name} is missing"));
@@ -105,7 +105,7 @@ fn max_words(name: &str, text: &str, max: usize, broken: &mut Vec<String>) {
     }
 }
 
-fn max_chars(name: &str, text: &str, max: usize, broken: &mut Vec<String>) {
+pub(crate) fn max_chars(name: &str, text: &str, max: usize, broken: &mut Vec<String>) {
     let n = text.chars().count();
     if n > max {
         broken.push(format!("{name} has {n} characters, at most {max}"));
@@ -143,7 +143,7 @@ fn split_line(spec: &str) -> (&str, Option<u32>) {
 }
 
 /// Without the Windows verbatim prefix `canonicalize` adds.
-fn plain(path: &Path) -> String {
+pub(crate) fn plain(path: &Path) -> String {
     let text = path.to_string_lossy();
     match text.strip_prefix(r"\\?\UNC\") {
         Some(rest) => format!(r"\\{rest}"),
@@ -152,7 +152,11 @@ fn plain(path: &Path) -> String {
 }
 
 /// `text` (relative to `base`) as a file under one of `roots`.
-fn inside(text: &str, base: &Path, roots: &[PathBuf]) -> std::result::Result<PathBuf, String> {
+pub(crate) fn inside(
+    text: &str,
+    base: &Path,
+    roots: &[PathBuf],
+) -> std::result::Result<PathBuf, String> {
     let path = fs::canonicalize(base.join(text)).map_err(|_| "does not exist".to_owned())?;
     if !roots.iter().any(|r| path.starts_with(r)) {
         return Err("is outside the Session's repository and the Workspace".to_owned());
@@ -167,7 +171,7 @@ fn inside(text: &str, base: &Path, roots: &[PathBuf]) -> std::result::Result<Pat
     Ok(path)
 }
 
-fn check_image(path: &Path) -> std::result::Result<(), String> {
+pub(crate) fn check_image(path: &Path) -> std::result::Result<(), String> {
     let read = || -> std::io::Result<(u64, Vec<u8>)> {
         let file = fs::File::open(path)?;
         let len = file.metadata()?.len();
@@ -352,7 +356,7 @@ pub enum Outcome {
 ///
 /// At `let repo = repo_info(cwd)?.map_or_else(|| …`: A Session outside git has its own folder
 /// instead of a repository.
-fn roots(session: &SessionRecord) -> Result<Vec<PathBuf>> {
+pub(crate) fn roots(session: &SessionRecord) -> Result<Vec<PathBuf>> {
     let cwd = Path::new(&session.cwd);
     let repo = repo_info(cwd)?.map_or_else(|| cwd.to_path_buf(), |r| r.toplevel);
     Ok([repo, PathBuf::from(&session.workspace)]

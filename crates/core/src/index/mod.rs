@@ -159,13 +159,14 @@ pub fn index_path(ws: &Workspace, dirs: &Dirs) -> PathBuf {
         .join(format!("{}.sqlite", workspace_hash(ws)))
 }
 
-struct FileStat {
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct FileStat {
     name: String,
     mtime_ns: i64,
     size: i64,
 }
 
-fn scan(dir: &Path) -> Result<Vec<FileStat>> {
+pub(crate) fn scan(dir: &Path) -> Result<Vec<FileStat>> {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),

@@ -15,6 +15,34 @@ use crate::cards_model::{CardView, is_save};
 use crate::selectable;
 use crate::tokens::{HIT_TARGET, space, text};
 
+pub(super) fn show_session<V: 'static>(
+    v: &CardView,
+    cx: &mut Context<V>,
+    on: CardHandler<V>,
+) -> Option<Button> {
+    let session = v.session.clone().filter(|_| v.show_session)?;
+    Some(
+        Button::new(SharedString::from(format!("card-show-session-{}", v.id)))
+            .small()
+            .h(HIT_TARGET)
+            .label("Show Session")
+            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                cx.stop_propagation();
+                on(this, CardCmd::ShowSession(session.clone()), w, cx);
+            })),
+    )
+}
+
+const SEND_KEY: &str = if cfg!(target_os = "macos") {
+    "Cmd+Enter"
+} else {
+    "Ctrl+Enter"
+};
+
+fn key_hint(key: &'static str) -> Div {
+    div().text_size(text::CAPTION).opacity(0.7).child(key)
+}
+
 /// Adds to `card` what answers it.
 ///
 /// At `let leads = match &v.primary`: One primary action per card: the recommended one, which Enter
@@ -50,23 +78,22 @@ pub(super) fn render_answer<V: 'static>(
             card = card.child(
                 div()
                     .on_action(cx.listener(move |_, _: &InputEscape, w, cx| w.focus(&back, cx)))
-                    .child(Input::new(input).small()),
+                    .child(
+                        Input::new(input).small().suffix(
+                            div()
+                                .text_size(text::CAPTION)
+                                .text_color(muted)
+                                .child(SEND_KEY),
+                        ),
+                    ),
             );
         }
-        let chosen = v
-            .rows
-            .iter()
-            .find(|r| v.chosen.as_deref() == Some(r.key.as_str()));
-        let effect = match chosen {
-            Some(r) => r.effect.clone(),
-            None => Some("Nothing is chosen yet.".to_owned()),
-        };
-        if let Some(effect) = effect {
+        if v.chosen.is_none() {
             card = card.child(
                 div()
                     .text_size(text::CAPTION)
                     .text_color(muted)
-                    .child(selectable::text("card-effect", effect)),
+                    .child(selectable::text("card-effect", "Nothing is chosen yet.")),
             );
         }
     }
@@ -103,7 +130,8 @@ pub(super) fn render_answer<V: 'static>(
         row = row.child(
             act("primary", label, CardCmd::Send(id.clone()), cx)
                 .primary()
-                .disabled(none),
+                .disabled(none)
+                .child(key_hint("Enter")),
         );
         if v.agent {
             let cmd = CardCmd::Other(id.clone());
@@ -114,7 +142,11 @@ pub(super) fn render_answer<V: 'static>(
             );
         }
         let later = if v.put_aside { "Bring back" } else { "Later" };
-        row = row.child(act("later", later.into(), CardCmd::Later(id.clone()), cx).ghost());
+        row = row.child(
+            act("later", later.into(), CardCmd::Later(id.clone()), cx)
+                .ghost()
+                .child(key_hint("L")),
+        );
     } else if proposal.is_some() {
         let later = if v.put_aside { "Bring back" } else { "Later" };
         row = row.child(act("later", later.into(), CardCmd::Later(id.clone()), cx).ghost());
@@ -173,17 +205,7 @@ pub(super) fn render_answer<V: 'static>(
             row.child(b)
         };
     }
-    if v.show_session
-        && let Some(session) = v.session.clone()
-    {
-        let show = Button::new(SharedString::from(format!("card-show-session-{}", v.id)))
-            .small()
-            .h(HIT_TARGET)
-            .label("Show Session")
-            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                cx.stop_propagation();
-                on(this, CardCmd::ShowSession(session.clone()), w, cx);
-            }));
+    if let Some(show) = show_session(v, cx, on) {
         card = card.child(div().flex().child(show));
     }
     if v.can_open {

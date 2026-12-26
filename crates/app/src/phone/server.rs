@@ -271,7 +271,7 @@ fn file_response(content_type: &'static str, bytes: &[u8]) -> Response {
 /// Everything a paired phone can ask for; only reached with its token.
 fn paired(request: &Request, hub: &Hub, phone: &Device) -> Response {
     match (request.method.as_str(), request.path.as_str()) {
-        ("GET", "/api/events") => match (Place::take(&hub.streams), request.token()) {
+        ("GET", "/api/events") => match (Place::take(&hub.streams, &phone.id), request.token()) {
             (Some(place), Some(token)) => {
                 let mut response = Response::new("200 OK", "");
                 response.events = Some((place, token.to_string()));

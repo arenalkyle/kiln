@@ -127,6 +127,137 @@ fn a_label_written_into_the_file_allows_nothing() {
     assert_eq!(e.cards().len(), 1);
 }
 
+fn open_cards(e: &Env, id: &str) -> usize {
+    e.cards()
+        .iter()
+        .filter(|c| c.meta["type"] == "agent_ready" && c.ticket.as_deref() == Some(id))
+        .filter(|c| c.resolved.is_none())
+        .count()
+}
+
+#[test]
+fn an_agent_moving_a_ticket_in_raises_one_card() {
+    let e = env();
+    e.ok(None, &["create", "one", "--label", "agent-ready"]);
+    e.ok(None, &["create", "two"]);
+    let into = ["update", "kiln-2", "--parent", "kiln-1"];
+    e.ok(Some(SESSION), &into);
+    e.ok(Some(SESSION), &into);
+    assert_eq!(open_cards(&e, "kiln-2"), 1);
+    assert!(!e.ready("kiln-2"));
+    assert!(e.ticket("kiln-2").labels.is_empty());
+    e.ok(None, &["update", "kiln-2", "--title", "other"]);
+    e.ok(None, &into);
+    assert!(!e.ready("kiln-2"), "the parent did not change");
+}
+
+#[test]
+fn the_user_moving_a_ticket_in_covers_it_at_once() {
+    let e = env();
+    e.ok(None, &["create", "one", "--label", "agent-ready"]);
+    e.ok(None, &["create", "two"]);
+    let labels = e.ticket("kiln-2").labels;
+    e.ok(None, &["update", "kiln-2", "--parent", "kiln-1"]);
+    assert!(e.ready("kiln-2"));
+    assert_eq!(e.ticket("kiln-2").labels, labels);
+    assert!(e.cards().is_empty());
+    let shown = e.ok(None, &["show", "kiln-2"]);
+    assert!(shown.contains("allowed by kiln-1"), "{shown}");
+    let json: Value = serde_json::from_str(&e.ok(None, &["show", "kiln-2", "--json"])).unwrap();
+    assert_eq!(json["allowed_by"], "kiln-1");
+    assert_eq!(json["agent_ready"], true);
+    assert!(e.ok(None, &["show", "kiln-1"]).contains("ghost:    yes"));
+}
+
+#[test]
+fn a_ticket_moved_out_and_back_by_an_agent_asks_again() {
+    for leaves in [None, Some(SESSION)] {
+        let e = env();
+        e.ok(None, &["create", "one", "--label", "agent-ready"]);
+        e.ok(None, &["create", "two"]);
+        e.ok(None, &["update", "kiln-2", "--parent", "kiln-1"]);
+        e.ok(Some(SESSION), &["create", "below", "--parent", "kiln-2"]);
+        assert!(e.ready("kiln-2.1"));
+        e.ok(leaves, &["update", "kiln-2", "--parent", "none"]);
+        e.ok(Some(SESSION), &["update", "kiln-2", "--parent", "kiln-1"]);
+        assert!(!e.ready("kiln-2"));
+        assert!(!e.ready("kiln-2.1"));
+        assert_eq!(open_cards(&e, "kiln-2"), 1);
+    }
+}
+
+fn with_a_moved_in_ticket() -> Env {
+    let e = env();
+    e.ok(None, &["create", "one", "--label", "agent-ready"]);
+    e.ok(None, &["create", "two"]);
+    e.ok(Some(SESSION), &["create", "below", "--parent", "kiln-2"]);
+    e
+}
+
+fn asks(e: &Env, id: &str) {
+    assert!(!e.ready(id), "{id} must not start");
+    assert_eq!(open_cards(e, id), 1, "{id}");
+}
+
+#[test]
+fn a_ticket_that_left_below_a_moved_in_one_asks_when_an_agent_moves_it_back() {
+    let e = with_a_moved_in_ticket();
+    e.ok(None, &["update", "kiln-2", "--parent", "kiln-1"]);
+    e.ok(None, &["update", "kiln-2.1", "--parent", "none"]);
+    assert!(!e.ready("kiln-2.1"));
+    e.ok(Some(SESSION), &["update", "kiln-2.1", "--parent", "kiln-2"]);
+    asks(&e, "kiln-2.1");
+    e.ok(None, &["update", "kiln-2.1", "--parent", "none"]);
+    e.ok(None, &["update", "kiln-2.1", "--parent", "kiln-2"]);
+    assert!(e.ready("kiln-2.1"), "the user's own move");
+}
+
+#[test]
+fn a_ticket_made_later_that_an_agent_moves_out_and_back_asks() {
+    let e = with_a_moved_in_ticket();
+    e.ok(None, &["update", "kiln-2", "--parent", "kiln-1"]);
+    e.ok(Some(SESSION), &["create", "later", "--parent", "kiln-2"]);
+    assert!(e.ready("kiln-2.2"), "newly made below");
+    e.ok(Some(SESSION), &["update", "kiln-2.2", "--parent", "none"]);
+    e.ok(Some(SESSION), &["update", "kiln-2.2", "--parent", "kiln-2"]);
+    asks(&e, "kiln-2.2");
+}
+
+#[test]
+fn a_ticket_outside_when_the_user_moved_its_parent_in_asks() {
+    for out in ["none", "kiln-1"] {
+        let e = with_a_moved_in_ticket();
+        e.ok(Some(SESSION), &["update", "kiln-2.1", "--parent", out]);
+        e.ok(None, &["update", "kiln-2", "--parent", "kiln-1"]);
+        e.ok(Some(SESSION), &["update", "kiln-2.1", "--parent", "kiln-2"]);
+        asks(&e, "kiln-2.1");
+        e.ok(Some(SESSION), &["create", "new", "--parent", "kiln-2"]);
+        assert!(e.ready("kiln-2.2"), "newly made below");
+    }
+}
+
+#[test]
+fn a_ticket_an_agent_takes_from_under_a_switched_off_one_asks() {
+    for own_yes in [true, false] {
+        let e = env();
+        e.ok(None, &["create", "one", "--label", "agent-ready"]);
+        e.ok(None, &["create", "two", "--parent", "kiln-1"]);
+        e.ok(None, &["create", "three", "--parent", "kiln-1"]);
+        if own_yes {
+            e.ok(None, &["update", "kiln-1.2", "--add-label", "agent-ready"]);
+        }
+        let off = e.ticket("kiln-1.1");
+        kiln_core::ticket::switch_agent_ready(&e.dirs, &e.ws, &off, false).unwrap();
+        e.ok(None, &["update", "kiln-1.2", "--parent", "kiln-1.1"]);
+        assert!(!e.ready("kiln-1.2"));
+        e.ok(Some(SESSION), &["update", "kiln-1.2", "--parent", "kiln-1"]);
+        asks(&e, "kiln-1.2");
+        e.ok(None, &["update", "kiln-1.2", "--parent", "kiln-1.1"]);
+        e.ok(None, &["update", "kiln-1.2", "--parent", "kiln-1"]);
+        assert!(e.ready("kiln-1.2"), "the user's own move");
+    }
+}
+
 #[test]
 fn show_names_the_repo_and_the_parent_it_came_from() {
     let e = env();

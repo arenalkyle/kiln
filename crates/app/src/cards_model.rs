@@ -2,16 +2,19 @@
 //! is condensed, and what a card says about itself. The card component and the 8.2 Ticker
 //! render [`CardView`]s built here.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use kiln_core::cards::{
     ANSWERED_FROM, Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, Label, Mock, OTHER,
+    PASSED, counts,
 };
 use kiln_core::decide::REPLACED;
 use kiln_core::drift::short_id;
 use kiln_core::github::Checks;
 use kiln_core::pr_card::{self, PrFacts, Seen};
 use kiln_core::proposals;
+
+use crate::result_view::{ResultView, result_view};
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, Verdict};
 use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::session::short_id as id_end;
@@ -114,8 +117,8 @@ impl CardFilter {
     }
 }
 
-/// What the card panel shows: the views a status bar chip or the Catch up button can open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// What the card panel shows: the views a status bar chip can open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelTarget {
     /// Sessions at a permission prompt or a question.
     NeedsYou,
@@ -124,9 +127,6 @@ pub enum PanelTarget {
     Sessions,
     /// Tickets that wait on you.
     Tickets,
-    /// "Since you last looked".
-    #[default]
-    CatchUp,
     /// What the retro read and what repeats.
     Retro,
 }
@@ -162,9 +162,18 @@ pub struct PanelState {
     pub armed: Option<(String, Seen)>,
     /// Merge's keys pressed on a card and not released since.
     pub held: BTreeSet<&'static str>,
+    pub parts_open: HashMap<String, usize>,
 }
 
 impl PanelState {
+    pub fn toggle_part(&mut self, card: &str, index: usize) {
+        if self.parts_open.get(card) == Some(&index) {
+            self.parts_open.remove(card);
+        } else {
+            self.parts_open.insert(card.to_owned(), index);
+        }
+    }
+
     pub fn toggle_expanded(&mut self, id: &str) {
         if !self.expanded.remove(id) {
             self.expanded.insert(id.to_owned());
@@ -235,7 +244,7 @@ pub fn is_put_aside(card: &Card) -> bool {
 
 /// Open cards by kind, as `(decisions, infos)`. Put-aside cards are not counted.
 pub fn open_counts(cards: &[Card]) -> (usize, usize) {
-    let open = cards.iter().filter(|c| c.is_open() && !c.put_aside);
+    let open = cards.iter().filter(|c| counts(c) && !c.put_aside);
     open.fold((0, 0), |(d, i), c| match c.kind {
         CardKind::Decision => (d + 1, i),
         CardKind::Info => (d, i + 1),
@@ -253,19 +262,14 @@ pub fn relative_time(created: OffsetDateTime, now: OffsetDateTime) -> String {
     }
 }
 
-/// "Session 3 \u{b7} kiln-1": the number of the Session's terminal while it is open, else the end
-/// of its ID, then the Ticket or External ID. Either part is left out when the card has none.
+/// "Session 3": the number of the Session's terminal while it is open, else the end of its ID.
+/// Empty when the card has no Session.
 pub fn who_line(card: &Card, number: Option<u32>) -> String {
     let session = number.map(|n| n.to_string()).or_else(|| {
         let s = card.session.as_ref()?;
         Some(id_end(s.as_str()).to_owned())
     });
-    let parts = [session.map(|s| format!("Session {s}")), card.ticket.clone()];
-    parts
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ")
+    session.map(|s| format!("Session {s}")).unwrap_or_default()
 }
 
 /// Names the Session in the header and in a title that named it by its ID the same way: the
@@ -318,6 +322,46 @@ pub fn outgoing(
     }
 }
 
+pub fn effective_choice(rows: &[OptionRow], stored: Option<&str>) -> Option<String> {
+    stored
+        .filter(|key| rows.iter().any(|r| r.key == *key))
+        .map(str::to_owned)
+}
+
+pub fn stepped(rows: &[OptionRow], current: Option<&str>, by: i32) -> Option<String> {
+    let at = current.and_then(|key| rows.iter().position(|r| r.key == key));
+    let to = match at {
+        Some(at) => at.saturating_add_signed(by as isize).min(rows.len() - 1),
+        None => rows.iter().position(|r| r.recommended).unwrap_or(0),
+    };
+    rows.get(to).map(|r| r.key.clone())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    Send,
+    FromBox,
+    Other,
+    Decline,
+}
+
+pub fn answer_for(
+    agent: bool,
+    how: How,
+    chosen: Option<&str>,
+    text: &str,
+) -> Option<(String, Option<String>)> {
+    match how {
+        How::Other => outgoing(agent, None, text, true),
+        How::Decline if agent => Some((
+            DECLINE.to_owned(),
+            outgoing(agent, Some(OTHER), text, false)?.1,
+        )),
+        How::Decline => None,
+        How::Send | How::FromBox => outgoing(agent, chosen, text, how == How::FromBox),
+    }
+}
+
 /// The answer a resolved card shows: the option's label and the note, and the phone it came from.
 fn answer_given(card: &Card) -> Option<String> {
     let said = answer_said(card)?;
@@ -330,6 +374,16 @@ fn answer_given(card: &Card) -> Option<String> {
 fn answer_said(card: &Card) -> Option<String> {
     let r = card.resolved.as_ref()?;
     let note = r.text.as_deref();
+    if r.option_key == PASSED {
+        let why = match card.meta["passed_reason"].as_str() {
+            Some("ticket_closed") => "Ticket closed",
+            _ => "Session ended",
+        };
+        return Some(match note {
+            Some(answer) => format!("Passed: {answer}. {why}"),
+            None => format!("Passed. {why}"),
+        });
+    }
     if pr_card::is_pr(card) {
         return Some(match note {
             Some(pr_card::MERGED) => "Merged".to_owned(),
@@ -475,8 +529,9 @@ pub struct CardView {
     /// An open pull request card.
     pub pr: Option<PrLines>,
     pub title: String,
-    /// Session and Ticket, at the top left (see [`who_line`]).
+    /// The Session, at the top left (see [`who_line`]).
     pub who: String,
+    pub ticket: Option<String>,
     /// The age, at the top right.
     pub age: String,
     pub urgent: bool,
@@ -521,6 +576,10 @@ pub struct CardView {
     pub terminal: Option<(u32, TerminalId)>,
     /// The draft of a Skill, hook or proposed Script, and what a saved one can take back.
     pub proposal: Option<ProposalView>,
+    pub result: Option<ResultView>,
+    pub part_open: Option<usize>,
+    pub wide: bool,
+    pub grown: Option<usize>,
 }
 
 /// One block of a draft as its box shows it.
@@ -645,6 +704,12 @@ pub struct OptionRow {
     pub gets: Option<String>,
     pub effect: Option<String>,
     pub recommended: bool,
+}
+
+impl OptionRow {
+    pub fn tag(&self) -> Option<&'static str> {
+        self.recommended.then_some("default")
+    }
 }
 
 impl From<&CardOption> for OptionRow {
@@ -853,6 +918,7 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         chatting: false,
         title: card.title.clone(),
         who: who_line(card, None),
+        ticket: card.ticket.clone(),
         age: relative_time(card.created, now),
         urgent: card.urgent && card.is_open(),
         answer: card.answer.clone().filter(|_| !folded),
@@ -870,8 +936,12 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
             .filter(|_| !folded)
             .map(str::to_owned),
         body,
-        expandable: expandable && !folded,
+        expandable: expandable && !folded && card.result.is_none(),
         expanded: show_full,
+        result: card.result.is_some().then(|| result_view(card, now)),
+        part_open: None,
+        wide: false,
+        grown: None,
         options: if card.is_open() {
             card.options
                 .iter()
@@ -895,6 +965,11 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
     }
 }
 
+pub fn shows_session(view: &CardView, listed: &HashSet<String>) -> bool {
+    (view.facts.is_some() || view.result.is_some())
+        && view.session.as_ref().is_some_and(|s| listed.contains(s))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -913,6 +988,34 @@ mod tests {
         c.created = at(secs);
         c.ticket = ticket.map(str::to_owned);
         c
+    }
+
+    #[test]
+    fn a_result_card_shows_its_session_however_it_was_raised() {
+        let session = SessionId::generate();
+        let listed = HashSet::from([session.as_str().to_owned()]);
+        let mut c = card(CardKind::Info, "r", 0, None);
+        c.session = Some(session);
+        let plain = card_view(&c, false, at(1));
+        assert!(!shows_session(&plain, &listed));
+        c.result = Some(Default::default());
+        for ticket in [None, Some("KLN-1".to_owned())] {
+            c.ticket = ticket;
+            let handed_in = card_view(&c, false, at(1));
+            assert!(shows_session(&handed_in, &listed));
+            assert!(!shows_session(&handed_in, &HashSet::new()));
+        }
+    }
+
+    #[test]
+    fn one_part_is_unfolded_at_a_time() {
+        let mut state = PanelState::default();
+        state.toggle_part("c", 0);
+        assert_eq!(state.parts_open.get("c"), Some(&0));
+        state.toggle_part("c", 1);
+        assert_eq!(state.parts_open.get("c"), Some(&1));
+        state.toggle_part("c", 1);
+        assert_eq!(state.parts_open.get("c"), None);
     }
 
     #[test]
@@ -1147,18 +1250,39 @@ mod tests {
     }
 
     #[test]
+    fn an_unfinished_tree_card_is_not_counted() {
+        use kiln_core::result_record::{ResultRecord, TreeState};
+
+        let mut c = card(CardKind::Info, "t", 0, Some("ux-1"));
+        c.result = Some(ResultRecord {
+            tree: Some(TreeState {
+                total: 4,
+                finished: 1,
+                ..TreeState::default()
+            }),
+            ..ResultRecord::default()
+        });
+        assert_eq!(open_counts(std::slice::from_ref(&c)), (0, 0));
+        if let Some(tree) = c.result.as_mut().and_then(|r| r.tree.as_mut()) {
+            tree.ended = true;
+        }
+        assert_eq!(open_counts(std::slice::from_ref(&c)), (0, 1));
+    }
+
+    #[test]
     fn the_header_names_the_session_and_ticket_and_the_age_stands_apart() {
         let mut c = card(CardKind::Decision, "x", 0, Some("kiln-3"));
         c.session = Some(SessionId::parse("0000aaaaaaaa00000001").unwrap());
         c.title = "Is Session 0000aaaaaaaa now working on kiln-2?".into();
         let v = card_view(&c, false, at(5 * 60 + 3));
-        assert_eq!(v.who, "Session 000001 \u{b7} kiln-3");
+        assert_eq!(v.who, "Session 000001");
+        assert_eq!(v.ticket.as_deref(), Some("kiln-3"));
         assert_eq!(v.age, "5m ago");
         let ended = with_session(v.clone(), &c, None);
-        assert_eq!(ended.who, "Session 000001 \u{b7} kiln-3");
+        assert_eq!(ended.who, "Session 000001");
         assert_eq!(ended.title, "Is Session 000001 now working on kiln-2?");
         let v = with_session(v, &c, Some((3, TerminalId(7))));
-        assert_eq!(v.who, "Session 3 \u{b7} kiln-3");
+        assert_eq!(v.who, "Session 3");
         assert_eq!(v.title, "Is Session 3 now working on kiln-2?");
         c.ticket = None;
         c.session = None;
@@ -1358,6 +1482,67 @@ mod tests {
         assert_eq!(send(false, None, "x", true), None);
     }
 
+    fn rows(keys: &[&str], recommended: &str) -> Vec<OptionRow> {
+        keys.iter()
+            .map(|k| {
+                OptionRow::from(&CardOption {
+                    key: (*k).into(),
+                    label: (*k).into(),
+                    recommended: *k == recommended,
+                    ..Default::default()
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_default_is_marked_and_not_chosen() {
+        let mut c = card(CardKind::Decision, "d", 0, None);
+        c.options = ["1", "2"]
+            .map(|k| CardOption {
+                key: k.into(),
+                label: k.into(),
+                recommended: k == "2",
+                ..Default::default()
+            })
+            .to_vec();
+        let v = card_view(&c, false, at(0));
+        let tags: Vec<_> = v.rows.iter().map(OptionRow::tag).collect();
+        assert_eq!(tags, [None, Some("default")]);
+        assert_eq!(v.chosen, None);
+        assert_eq!(effective_choice(&v.rows, None), None);
+        assert_eq!(effective_choice(&v.rows, Some("9")), None);
+        assert_eq!(effective_choice(&v.rows, Some("1")).as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn arrows_move_the_choice_and_stop_at_the_ends() {
+        let three = rows(&["1", "2", "3"], "2");
+        let to = |from, by| stepped(&three, from, by);
+        assert_eq!(to(Some("2"), 1).as_deref(), Some("3"));
+        assert_eq!(to(Some("3"), 1).as_deref(), Some("3"));
+        assert_eq!(to(Some("1"), -1).as_deref(), Some("1"));
+        assert_eq!(to(None, 1).as_deref(), Some("2"));
+        let none = rows(&["1", "2", "3"], "");
+        assert_eq!(stepped(&none, None, 1).as_deref(), Some("1"));
+        assert_eq!(stepped(&[], None, 1), None);
+    }
+
+    #[test]
+    fn the_other_answers_are_as_before() {
+        let owned = |k: &str, t: Option<&str>| Some((k.to_owned(), t.map(str::to_owned)));
+        assert_eq!(
+            answer_for(true, How::Other, None, " rather not "),
+            owned("other", Some("rather not"))
+        );
+        assert_eq!(
+            answer_for(true, How::Decline, None, ""),
+            owned("decline", None)
+        );
+        assert_eq!(answer_for(true, How::Send, Some("2"), ""), owned("2", None));
+        assert_eq!(answer_for(false, How::Decline, None, ""), None);
+    }
+
     #[test]
     fn put_aside_cards_leave_the_count_and_an_answered_card_stays_folded() {
         let mut aside = card(CardKind::Decision, "aside", 0, None);
@@ -1489,5 +1674,27 @@ mod tests {
         let cards = [old.clone(), other, new];
         assert_eq!(successor(&old, &cards).map(|c| c.id.as_str()), Some("new"));
         assert!(successor(&cards[1], &cards).is_none());
+    }
+
+    #[test]
+    fn a_passed_card_shows_the_answer_and_why() {
+        let mut c = card(CardKind::Decision, "p", 0, None);
+        c.meta = serde_json::json!({"passed_reason": "session_ended"});
+        c.resolved = Some(Resolution {
+            option_key: "passed".into(),
+            text: Some("yes".into()),
+            at: at(1),
+        });
+        assert_eq!(
+            answer_given(&c).as_deref(),
+            Some("Passed: yes. Session ended")
+        );
+        c.meta = serde_json::json!({"type": "drift", "passed_reason": "ticket_closed"});
+        c.resolved = Some(Resolution {
+            option_key: "passed".into(),
+            text: None,
+            at: at(1),
+        });
+        assert_eq!(answer_given(&c).as_deref(), Some("Passed. Ticket closed"));
     }
 }

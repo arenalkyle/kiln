@@ -28,6 +28,8 @@ pub struct Worktree {
     pub branch: String,
     /// The commit `base` named when the worktree was made.
     pub base: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
     pub ticket: String,
     /// `git worktree add` has not finished: the folder may be partial.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -40,6 +42,16 @@ pub struct Worktree {
 struct List {
     v: u64,
     worktrees: Vec<Worktree>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<Removed>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Removed {
+    path: PathBuf,
+    repo: PathBuf,
     #[serde(flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -183,6 +195,7 @@ impl Worktrees {
                 return Ok(List {
                     v: WORKTREES_VERSION,
                     worktrees: Vec::new(),
+                    removed: Vec::new(),
                     extra: serde_json::Map::new(),
                 });
             }
@@ -222,12 +235,59 @@ impl Worktrees {
             .join(component(ticket))
     }
 
+    pub(crate) fn place(
+        &self,
+        repo: &Path,
+        name: &str,
+        ticket: &str,
+        branch: String,
+        suffix: &str,
+        held: &[PathBuf],
+    ) -> Result<(PathBuf, String)> {
+        let info = repo_info(repo)?.ok_or_else(|| refused(repo, "is not a git repository"))?;
+        let main = info.main_checkout();
+        let path = self.path_for(name, ticket);
+        let own = self.path_for(name, &format!("{ticket}-{suffix}"));
+        let known = self.list()?;
+        let holds = |tree: &Path| held.iter().any(|h| same(h, tree));
+        let taken = holds(&path)
+            || known
+                .iter()
+                .any(|w| w.branch == branch && same(&w.repo, &main) && holds(&w.path));
+        Ok(if taken || known.iter().any(|w| same(&w.path, &own)) {
+            (own, format!("{branch}-{suffix}"))
+        } else {
+            (path, branch)
+        })
+    }
+
     /// A worktree of `repo` on `branch`, started at `base`. A branch that exists is checked out
     /// as it is. The worktree Kiln already has for this Ticket and branch is returned again.
     pub fn add(
         &self,
         repo: &Path,
         name: &str,
+        ticket: &str,
+        branch: &str,
+        base: &str,
+    ) -> Result<Worktree> {
+        self.add_at(self.path_for(name, ticket), repo, ticket, branch, base)
+    }
+
+    pub(crate) fn set_start(&self, path: &Path, start: &str) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut list = self.load()?;
+        if let Some(found) = list.worktrees.iter_mut().find(|w| same(&w.path, path)) {
+            found.start = Some(start.to_owned());
+            self.save(&list)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add_at(
+        &self,
+        path: PathBuf,
+        repo: &Path,
         ticket: &str,
         branch: &str,
         base: &str,
@@ -240,7 +300,6 @@ impl Worktrees {
         let base_id = commit_of(&main, base)
             .ok_or_else(|| refused(repo, &format!("has no commit {base:?}")))?;
         text(&main, &["check-ref-format", "--branch", branch])?;
-        let path = self.path_for(name, ticket);
 
         let _lock = self.lock()?;
         let mut list = self.load()?;
@@ -286,6 +345,11 @@ impl Worktrees {
                 base_id.as_ref(),
             ]);
         }
+        let start = list
+            .worktrees
+            .iter()
+            .find(|w| w.branch == base && same(&w.repo, &main))
+            .map(|w| w.start.as_ref().unwrap_or(&w.base).clone());
         // A branch that exists started where it left `base`, not at what `base` is now.
         let base_id = exists
             .then(|| text(&main, &["merge-base", &base_id, branch]).ok())
@@ -297,6 +361,7 @@ impl Worktrees {
             path: path.clone(),
             branch: branch.to_owned(),
             base: base_id.clone(),
+            start,
             ticket: ticket.to_owned(),
             unfinished: true,
             extra: serde_json::Map::new(),
@@ -345,7 +410,18 @@ impl Worktrees {
             drop_missing(&known)?;
         }
         list.worktrees.remove(i);
+        list.removed.retain(|r| !same(&r.path, &known.path));
+        list.removed.push(Removed {
+            path: known.path,
+            repo: known.repo,
+            extra: serde_json::Map::new(),
+        });
         self.save(&list)
+    }
+
+    pub fn removed_repo(&self, cwd: &Path) -> Result<Option<PathBuf>> {
+        let holds = |r: &Removed| cwd.ancestors().any(|folder| same(folder, &r.path));
+        Ok(self.load()?.removed.into_iter().find(holds).map(|r| r.repo))
     }
 }
 

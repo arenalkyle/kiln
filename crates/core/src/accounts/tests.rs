@@ -154,3 +154,90 @@ fn a_further_account_does_not_inherit_a_login_from_the_environment() {
     let first = auth("claude", &["status"], None);
     assert_eq!(first.get_envs().count(), 0);
 }
+
+fn profile(display: Option<&str>, full: Option<&str>, email: Option<&str>) -> Profile {
+    Profile {
+        display_name: display.map(str::to_owned),
+        full_name: full.map(str::to_owned),
+        email: email.map(str::to_owned),
+    }
+}
+
+fn with_work(name: &str) -> Settings {
+    Settings {
+        accounts: vec![Account {
+            id: "work".into(),
+            name: name.into(),
+            ..Account::default()
+        }],
+        ..Settings::default()
+    }
+}
+
+fn names(settings: &Settings, status: Option<&str>, work: &Profile) -> Vec<String> {
+    account_names(settings, &|id| id.and(status).map(str::to_owned), &|id| {
+        id.map(|_| work.clone()).unwrap_or_default()
+    })
+    .into_iter()
+    .map(|a| a.name)
+    .collect()
+}
+
+#[test]
+fn each_step_of_the_name_order_is_used_in_turn() {
+    let settings = with_work("");
+    for (known, want) in [
+        (profile(Some("Dee"), Some("Dee Day"), Some("d@x")), "Dee"),
+        (profile(None, Some("Dee Day"), Some("d@x")), "Dee Day"),
+        (profile(None, None, Some("d@x")), "d@x"),
+        (Profile::default(), "Account 2"),
+    ] {
+        assert_eq!(names(&settings, None, &known), ["Main account", want]);
+    }
+}
+
+#[test]
+fn a_blank_or_email_nickname_counts_as_missing() {
+    let known = profile(Some("Ada"), None, Some("a@x.com"));
+    for nickname in ["A@X.com", "   "] {
+        assert_eq!(
+            names(&with_work(nickname), None, &known)[1],
+            "Ada",
+            "{nickname:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stale_claude_json_is_ignored() {
+    let known = profile(Some("Old"), None, Some("old@x"));
+    assert_eq!(names(&with_work(""), Some("new@x"), &known)[1], "new@x");
+    assert_eq!(names(&with_work(""), None, &known)[1], "Old");
+}
+
+#[test]
+fn two_equal_names_show_their_emails() {
+    let shown: Vec<String> = account_names(&with_work(""), &|_| None, &|id| {
+        let email = if id.is_none() { "a@x" } else { "b@x" };
+        profile(Some("Ada"), None, Some(email))
+    })
+    .into_iter()
+    .map(|a| a.name)
+    .collect();
+    assert_eq!(shown, ["a@x", "b@x"]);
+}
+
+#[test]
+fn a_missing_broken_or_blank_profile_reads_as_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join(".claude.json");
+    assert_eq!(read_profile(&file), Profile::default());
+    fs::write(&file, "{").unwrap();
+    assert_eq!(read_profile(&file), Profile::default());
+    fs::write(
+        &file,
+        r#"{"oauthAccount":{"displayName":" ","emailAddress":"a@x"}}"#,
+    )
+    .unwrap();
+    assert_eq!(read_profile(&file), profile(None, None, Some("a@x")));
+}

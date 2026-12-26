@@ -1,0 +1,6 @@
+# 035: When a result card appears, settles and counts
+**Status:** decided
+**Decision:** A Session that ends gets a card when the agent handed in a result, files changed, or a Ticket was worked on. One switch in Settings, `result_cards`, on by default, turns the automatic cards off; a Ticket's own stored off still wins; a handed-in result always shows. `scratch_result_cards` is no longer read. An unrelated second Ticket gets its own card, with the Session's cost once, on the first, and "shared" on the others. A Ghost tree's card is made at its first finished part and joins under the lock of cards.jsonl. It counts in the inbox once: at the first failed part, or when the tree is done or stopped. Passed takes only questions an agent asked with `kiln decide` and drift cards. Pull requests, findings, and skill, hook and script proposals stay. A Session that Kiln can still restore has not ended for this.
+**Why:** Without the restore rule, closing Kiln at night would pass every open question by morning. Decided by: delegated to the planner (owner, 2026-12-25: "you decide the questions for the rest. UX in mind.").
+**Rejected:** Cards off by default as today, which hides what the owner asked for.
+**Affects:** SPEC.md R-C2 to R-C6; result.rs, cards.rs.

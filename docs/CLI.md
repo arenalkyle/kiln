@@ -30,7 +30,7 @@
 | `session card <session> [--json]` | What the live card of the Session says: the last prompt, why, the open call, plan, permission, changed files, checks, warnings, the final message, the phase clock and the context fill (`docs/FORMATS.md`, "Session card"). Unknown parts are left out. |
 | `session result <session> [--json]` | The agent's final message of a Session (what a result card shows): the last main-agent `Stop` payload's `last_assistant_message`, else the transcript's last assistant text. Exit 1 when there is none. |
 | `session attach <session> [--json]` | Appends that message and a facts line to the Session's Ticket's Working Doc as `## Result: Session <short id> (<date time>)` (to `results.md` beside an HTML or URL Working Doc; see `docs/FORMATS.md`, "Working Doc"). Needs an ended, non-Scratch Session. Resolves the Session's open result card with `attach`. Attaching twice writes once. |
-| `ticket prefs <ID> [--result-cards on\|off] [--json]` | Shows or sets the Ticket's (or External ticket's) preferences, kept in `ticket_prefs.json`: `--result-cards` turns the session result Info card on or off (default off). |
+| `ticket prefs <ID> [--result-cards on\|off] [--json]` | Shows or sets the Ticket's (or External ticket's) preferences, kept in `ticket_prefs.json`: `--result-cards` turns the session result Info card on or off (default on). |
 | `review <session> [--json]` / `review --ticket <ID> [--repo path] [--json]` | Runs the configured reviewer (Settings `reviewer_cli`) over the Session's or Ticket's diff, blocking until it ends or `review_timeout_secs` passes, and raises Decision cards for the findings (see `docs/FORMATS.md`, "Reviews"). One review per Ticket at a time. `--json`: `{review, status, exit, findings, cards:[{id,kind,title}], error, dir}`. Exit 1 when no reviewer is set, the diff is empty, or the review fails. |
 | `cards list [--open\|--all] [--kind decision\|info] [--ticket <ID>] [--json]` | This Workspace's cards, oldest first: open ones (the default, `--open`) or all, optionally of one kind or about one Ticket or External ID (case-insensitive). Reads new Session events first, so drift and result cards are up to date. |
 | `cards show <card> [--json]` | One card (ID or unique prefix). |
@@ -40,7 +40,7 @@
 | `diff --ticket <ID> [--json]` | The whole-Ticket diff: from the earliest start snapshot to the latest end snapshot among the Ticket's Sessions, one entry per repository. |
 | `timeline <ticket> [--session <id>] [--json]` | What happened on a Ticket over all Sessions bound to it now, oldest first: Sessions started and ended, prompts, edits, check runs, commits and decisions (see Timeline in `docs/FORMATS.md`). `<ticket>` is a Ticket ID, a unique prefix or an External ticket ID. `--session` keeps one Session, and works without a Ticket. |
 | `activity <session> [--by-file] [--json]` | What a Session read, edited, created, searched and ran, from its event log (see File activity in `docs/FORMATS.md`). Chronological by default; `--by-file` groups by file with read and edit counts, most recently touched first. A file the diff shows as added is `created`. |
-| `usage [--ticket <id> \| --session <id> \| --account <account>] [--json]` | With more than one account there is a part per account, headed by its name; `--account` takes `first` (your own login), or a name or ID from Settings, and prints that part alone. The limits and cost estimate Claude Code reports, and token usage of this Workspace's Sessions from their transcripts: totals and per Session for today (UTC), the current 5-hour window and the last 7 days. The first line is the Ticker's usage text. Reads new transcript lines and statusline snapshots first and keeps `usage.json` (docs/FORMATS.md, "Usage file"). Kiln computes no prices of its own. |
+| `usage [--ticket <id> \| --session <id> \| --account <account>] [--json]` | With more than one account there is a part per account, headed by its name; `--account` takes `first` (your own login), a name or ID from Settings, or the name shown, and prints that part alone. The name shown is the nickname from Settings (unless it is the account's email), else the display name, full name or email of the account's `.claude.json`, else `Main account` or `Account N`; two equal names show their emails. The limits and cost estimate Claude Code reports, and token usage of this Workspace's Sessions from their transcripts: totals and per Session for today (UTC), the current 5-hour window and the last 7 days. The first line is the Ticker's usage text. Reads new transcript lines and statusline snapshots first and keeps `usage.json` (docs/FORMATS.md, "Usage file"). Kiln computes no prices of its own. |
 | `retro run [<session>] [--facts] [--json]` | The retro (ADR-0024). Without a Session: reads the waiting ones one at a time, oldest first, with one `claude -p` call each on the `retro` model, until the 5-hour limit is over 80% or a call fails. With one (ID or unique prefix): reads that ended Session now, whatever it used and however full the limit is. Both need `[retro] on`. `--facts` prints the facts (of the Session, or `[{session, facts}]` for the waiting ones) as JSON, calls nothing and works with the retro off. `--json`: a record, or `{read: [record], waiting, stopped}`. |
 | `retro show <session\|ticket> [--json]` | A Session's record (docs/FORMATS.md, "Retro record"), or the records of a Ticket and its sub-Tickets added up: `{ticket, sessions, tokens, cost_micros, difficulty, findings, Retro}`, where `difficulty` is the mean weighted by tokens used. No model is asked. |
 | `retro list [--json]` | Every record and what the retro itself used. `--json`: `{sessions: [record], Retro: {calls, tokens, cost_micros}}`. |
@@ -50,13 +50,14 @@
 | `cards put-aside <card> [--undo] [--json]` | Marks an open card for later (`--undo` takes it back). It stays open. |
 | `cards resolve <card> <option> [--text "..."] [--json]` | Agent Decision cards also take `other` (needs `--text`) and `decline`, `--text` (at most 1,000 characters) adds a note, the answer is queued for the Session, and the Session that raised the card cannot resolve it (`KILN_SESSION`). Picks one of an open card's option keys and carries it out (Skill and hook proposals: `save_project` and `save_all` take `--text` as a new name, and stop before asking when the name is taken, listing what is there; Script cards: `save` prints the whole command to stderr and asks `[y/N]` on an interactive terminal, failing without one, `dismiss` keeps it from coming back; drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; a Ghost approval card: `yes` or `no`, and `yes` fails in a Session; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
 
-| `catchup [--since <RFC 3339> \| --end-of-day] [--mark-viewed] [--summarize] [--json]` | Facts of everything since the brief was last viewed, grouped by theme, decisions and failures first (see Catch-up). `--mark-viewed` records the view afterwards; it cannot be combined with `--since`. |
 
 ## Repository and agent-ready
 
-`show` prints `repo` with the Ticket it comes from when a parent names it (`--json`: `repo`, `repo_from`, `repo_path`, `agent_ready`), and says why when Settings does not know the value. `repo` is set in the Ticket detail or in the file; there is no flag for it.
+`show` prints `repo` with the Ticket it comes from when a parent names it (`--json`: `repo`, `repo_from`, `repo_path`, `agent_ready`, `allowed_by`), and says why when Settings does not know the value. `repo` is set in the Ticket detail or in the file; there is no flag for it.
 
 `agent-ready` is the user's to set. Outside a Session, `create --label agent-ready` and `update --add-label agent-ready` allow a Ghost to work on the Ticket. In a Session (`KILN_SESSION` set) the label is not added; a card asks "Let a Ghost work on <ID>?" instead and stderr says so. The rest of the command still happens. The approval covers the repository and folder the Ticket meant when it was given: a change of its `repo`, of a parent's, or of the folder in Settings ends it, a change of the body does not. The card names both, and its `yes` is refused once they differ. Removing the label takes the approval back. A label written into the file allows nothing (`show` prints `ghost: not allowed by you`).
+
+A yes on a parent Ticket covers the Tickets below it, with or without the label: those whose ID continues the parent's (`kiln-7.2.1` below `kiln-7`), also added later, and others that were below it when the yes was given, with the Tickets added below those later. A Ticket whose ID does not continue the parent's loses that cover when it leaves the tree and, moved back by an agent, asks again; so does a Ticket whose ID continues that of a moved-in one but was not below it (it left, or was outside when you moved that one in). A Ticket an agent moves out from under a switched-off one, with what is below it, asks until you move it with `update --parent` or say yes. They need the same repository and folder. `show` names the Ticket whose yes counts (`ghost: allowed by kiln-1`, `--json` `allowed_by`, the Ticket itself for its own yes, `null` when not allowed). Outside a Session, `update --parent` into such a tree covers the moved Ticket and what is below it; in a Session it raises the card instead. Removing the parent's label ends the cover. A sub-Ticket the user switched off in the app is not covered, nor is anything below it (`ghost: not allowed by you` where it has the label, `allowed_by` `null`), until the user allows that sub-Ticket again: its switch, its card's `yes`, or `update --add-label agent-ready` outside a Session. `update --remove-label agent-ready` does not switch a covered Ticket off.
 
 ## Decide
 
@@ -132,10 +133,11 @@ kiln stage implementing
 ```
 
 - `start` directs the Ghosts in this process until nothing is left to start or run; runs that wait for a card, or for a pull request, stay saved. It needs `[ghosts] on`. Only one director works on a data folder. With a Ticket it lets that Ticket's stopped run go on, or its failed one start over; without, every stopped run.
-- `stop` asks the director to end that Ticket's step, or every step, and to start no more. The worktree stays. `start` takes the request back. With a Ticket that has no Ghost run it fails.
+- `start` beside a director of the same Workspace (the app, or another `start`) hands it the wish instead, waits up to 5 s for it to be taken and exits 0; a Ticket with no run must be allowed for Ghosts, else it fails with "<id> is not allowed for Ghosts". `--json` then prints `{"ticket","handed_over":true,"taken"}`, `ticket` being `null` for all stopped Ghosts. It fails while the director works on another Workspace, naming it.
+- `stop` asks the director to end that Ticket's step, or every step, and to start no more. The worktree stays. `start` takes the request back. With a Ticket it stops the run of the current Workspace, else that of the one other Workspace that has a run of it; it fails when several others do, naming them, and when none has a run. Without a Ticket it stops everything in every Workspace.
 - Ctrl-C on `start` ends the running steps; their runs go on at the next `start`.
 - `start` and `stop` are refused where `KILN_SESSION` is set.
-- `list --json` is an array of `{"ticket", "stage", "label", "running", "stopped", "cards", "pr", "tokens"}`; `log --json` of `{"ts", "ticket", "stage", "note"}`; `stop --json` is `{"stop"}`. `start --json` prints log arrays as they grow.
+- `list` shows the runs of every Workspace, with a `workspace` column when they come from more than one. `list --json` is an array of `{"workspace", "ticket", "stage", "label", "running", "stopped", "cards", "pr", "tokens"}`, where `pr` is the pull request that holds the Ticket's commits, also when it was opened for another Ticket of a shared branch; `log --json` of `{"ts", "ticket", "stage", "note"}`; `stop --json` is `{"stop"}`. `start --json` prints log arrays as they grow, or the object above beside a director.
 - `stage` is the builder's: it says that the Ghost changes code now. It needs `KILN_SESSION`.
 
 ## Todo
@@ -151,33 +153,6 @@ The user's todo list, `todo.md` in the Workspace (`docs/FORMATS.md`, "Todo list"
 | `todo move <n> --high\|--medium\|--low [--json]` | Moves item `n` to the end of that priority. |
 
 Every change prints the list as it is afterwards.
-
-## Catch-up
-
-Without `--summarize` no agent is involved: the same data gives the same output. The window starts at the last view (else 7 days ago, `first_view: true`), and includes its first second. Open Decision cards are included whatever their age (`new: false` when older). Like other reads, it first brings Sessions up to date, which may raise cards.
-
-| `category` | `kind` |
-| --- | --- |
-| `decision` | `decision_open` |
-| `failure` | `session_failed` (non-zero exit, `stale`, or failed to start), `review_failed` |
-| `done` | `session_finished`, `ticket_closed` |
-| `info` | `decision_resolved`, `session_running`, `ticket_created`, `ticket_comments`, `info_card` (not yet dismissed) |
-
-Every fact of one Ticket goes under one theme (`themes[].kind`): `label` (the Ticket's label carried by the most Tickets in the brief), else `area` (the first two folders of the files its facts touch most), else `family` (a parent Ticket and its children, named by the parent's title), else `other`. Themes with the most urgent, then newest, fact come first; facts inside a theme are ordered the same way.
-
-`--end-of-day` is the wrap-up of the day: the last 24 hours, not tied to the last view, and it never moves the view mark (it cannot be combined with `--since` or `--mark-viewed`).
-
-`--summarize` groups the facts into at most 7 cards, one per theme; with more than 7 themes the least urgent ones share a last card, "Everything else". One call of the summary command writes a short text per card (Settings `summary_command`, see `docs/FORMATS.md`, "Catch-up summaries"). With `--json` it adds `"cards":[{"title","tickets","facts": <count>,"summary": <string or null>}]` and `"summary_error": <string or null>`; a failed summary never hides the facts and does not change the exit code. Without `--summarize` no agent is run.
-
-A Session whose terminal Kiln closed (by hand, or by quitting) is `session_finished`, not `session_failed`.
-
-`--json`:
-
-```json
-{"since":"2026-12-21T10:00:00Z","first_view":false,"counts":{"decision":1,"failure":0,"done":0,"info":0},"themes":[{"kind":"label","name":"core","tickets":["kiln-1"],"facts":[{"category":"decision","kind":"decision_open","at":"2026-12-21T11:00:00Z","new":true,"title":"...","detail":null,"ticket":"kiln-1","session":null,"card":"01a2...","files":[],"files_total":0,"added":0,"removed":0}]}]}
-```
-
-`detail` is at most 2,000 characters (a card's body, a result card's message, a close reason, the newest 5 comments); `files` lists at most 50 paths. Changed files come from a Session's start and end snapshots.
 
 ## JSON schema
 
@@ -364,6 +339,23 @@ Every entry has `ts`, `session`, `terminal` (or `null`) and `kind`, plus by `kin
 
 `session result --json` prints `{"session": "<id>", "text": "final message | null", "source": "stop_payload | transcript | null", "facts": "Duration 5m 03s, 1 file changed (+2 -0), exit 0"}`. `session attach --json` prints `{"path": "/ws/tickets/kiln-3/doc.md", "created": false, "redirected": false, "already": false}` (`redirected`: the Working Doc is HTML or a URL, so `path` is `results.md`; `already`: the section was there). `ticket prefs --json` prints `{"id": "kiln-3", "result_cards": true}`; exit 2 when the ID is neither a Ticket nor an External ticket stub. Result cards are `kind: "info"` cards with `meta.type` `session_result` (docs/FORMATS.md, "Cards").
 
+`kiln result --file <FILE|-> [--check] [--json]` hands in what a Session did. It works only inside a Session (`KILN_SESSION`). The file, or stdin with `-`, is one JSON object; only `headline` is required and other keys are refused. Every text is one line.
+
+| Key | Value and limit |
+| --- | --- |
+| `headline` | at most 80 characters |
+| `outcome` | `done` (also when left out), `partial` or `failed` |
+| `ticket` | a Ticket of the Workspace; the Session's when left out |
+| `added`, `removed`, `changed` | at most 8 items each, 120 characters an item |
+| `notes` | at most 5 items, 200 characters each |
+| `numbers` | at most 3 of `{"label", "before", "after"}`: label 24 characters, `before` (optional) and `after` 16 |
+| `pictures` | `{"path", "caption"}` or `{"before", "after", "caption"}`; caption at most 80 characters |
+| `parts` | at most 20, each with these keys (no `parts`) and a `ticket` or a `label` of at most 80 characters |
+
+Pictures are PNG or JPEG files of at most 5 MB each, at most 12 files and 20 MB per card, inside the repository or the Workspace; relative paths start at the current folder. They are copied to `<Workspace>/.kiln/cards/<card id>/`.
+
+`--check` writes nothing and prints `the result is valid` (`--json`: `{"valid":true}`). A hand-in prints `handed in: card <id>` per card (`--json`: `{"cards": [<card>]}`, as `cards show --json`). The card sits at the lowest Ticket that contains the work, and unrelated Tickets get one card each. Handing in again for the same Ticket updates its open card: it replaces the content when only this Session is on it, else it merges (docs/FORMATS.md, "Session result cards"). A refused result prints `error: the result was not handed in:` and one `- rule` line each on stderr, writes nothing and exits with code 2; other errors exit 1.
+
 ## Cards
 
 `cards list --json` prints `{"cards": [<card>, ...]}`; `cards show --json` and `cards resolve --json` print one `<card>` (as resolved, for `resolve`):
@@ -383,7 +375,7 @@ Every entry has `ts`, `session`, `terminal` (or `null`) and `kind`, plus by `kin
 }
 ```
 
-`resolved` is `{"option": "...", "at": "...", "text": "note or null"}`.
+`resolved` is `{"option": "...", "at": "...", "text": "note or null"}`. `option` can be `passed`: the Session ended or the Ticket is done before the question was answered, and `text` is the card's `answer`.
 
 Cards raised by `kiln decide` fill `answer`, `urgent` and `evidence`, and their options add `gives`, `gets`, `effect` and `recommended` (see `docs/FORMATS.md`, "Cards").
 
@@ -395,9 +387,9 @@ For an open Script card, `cards show` prints every step in full (each line prefi
 
 ## Usage
 
-`usage mark "<name>"` notes a change that should save tokens, dated now, in local app data (docs/FORMATS.md, "Savings marks"). Kiln sets the others itself: when trimming, a model of a job or the Kit version changes, and when a proposal is saved.
+`usage mark "<name>"` notes a change that should save tokens, dated now, in local app data (docs/FORMATS.md, "Savings marks"). Kiln sets the others itself: when trimming, a model of a job or the Kit version changes, and when a proposal or a Script card is saved.
 
-`usage savings --json` compares, for each mark, what finished work used before and after it: `{"prices_date": "...", "changes": [{"at": "...", "name": "...", "groups": [{"project": "<folder>", "difficulty": 2, "tickets": <pair>, "sessions": <pair>}]}]}`, newest mark first. `<pair>` is `{"before": <side>, "after": <side>}` and `<side>` is `{"count": 7, "mean": {"output": 0, "stored": 0, "reread": 0, "cost_micros": 0} | null}`: the mean of one Ticket or Session. `stored` is new context (input and cache writes), `reread` what was read again from the cache, `cost_micros` millionths of a dollar at list prices of `prices_date`, `null` when a model has no price. `mean` is `null` on both sides while either has fewer than 5 ("not enough yet" in text). Only the same project (the repository of the Session's folder) and difficulty (the retro's, as a whole number) are compared. A Ticket counts when it is Done, in the project that took most of its tokens. Work running at the mark, work without a difficulty and work whose folder is gone are left out. The work differs, so this is a hint, not a measurement.
+`usage savings --json` compares, for each mark, what finished work used before and after it: `{"prices_date": "...", "changes": [{"at": "...", "name": "...", "groups": [{"project": "<folder>", "difficulty": 2, "tickets": <pair>, "sessions": <pair>}]}]}`, newest mark first. `<pair>` is `{"before": <side>, "after": <side>}` and `<side>` is `{"count": 7, "mean": {"output": 0, "stored": 0, "reread": 0, "cost_micros": 0} | null}`: the mean of one Ticket or Session. `stored` is new context (input and cache writes), `reread` what was read again from the cache, `cost_micros` millionths of a dollar at list prices of `prices_date`, `null` when a model has no price. `mean` is `null` on both sides while either has fewer than 5 ("not enough yet" in text). Only the same project (the repository of the Session's folder) and difficulty (the retro's, as a whole number) are compared. A removed Ghost worktree counts for its repository. A Ticket counts when it is Done, in the project that took most of its tokens on this computer. Retro records of other computers count for their Ticket, not as Sessions. Work running at the mark, work without a difficulty and work whose folder is gone are left out. The work differs, so this is a hint, not a measurement.
 
 `usage --ticket <id> --json` prints `{"ticket": "kiln-12", "total": <tokens> | null, "models": {"<model>": <tokens>}, "sessions": 3, "unrecorded": 1}`: everything the Claude Sessions bound to the Ticket (or External ticket) ever used (docs/FORMATS.md, "Usage record"), with transcripts read now for what no record has yet. `sessions` counts them all, `unrecorded` those nothing is known about; `total` is `null` when there is no known Session. `usage --session <id> --json` prints `{"session": "<id>", "ticket": "kiln-12" | null, "total": <tokens> | null, "models": {...} | null}`. Neither writes anything, and neither has cost or limits. `<tokens>` is as below.
 

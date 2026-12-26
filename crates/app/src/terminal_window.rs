@@ -26,7 +26,6 @@ use kiln_core::windows::{MAIN_WINDOW, WindowId};
 use crate::activity_feed::ActivityFeed;
 use crate::app::DIVIDER_STRETCH;
 use crate::browser_panel::BrowserPanel;
-use crate::cards_model::PanelTarget;
 use crate::cards_panel::CardsPanel;
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
@@ -39,8 +38,8 @@ use crate::search_panel::{OpenSearch, SearchEvent, SearchPanel};
 use crate::session_bar::{Launch, SessionBar, side_of};
 use crate::terminal_area::{
     AreaEvent, ClosePane, CloseTab, DetachTab, DimmedPanes, FocusDown, FocusLeft, FocusRight,
-    FocusSessionBar, FocusUp, GoToSession, MaximisePane, NewTab, NextTab, PaneBounds, PrevTab,
-    RedockTab, SplitDown, SplitRight, TerminalArea, drag_source,
+    FocusSessionBar, FocusUp, GoToSession, MaximisePane, NewTab, NextTab, OpenStartBox, PaneBounds,
+    PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, drag_source,
 };
 use crate::terminal_header::{PLACE_LINE, PlaceLine, place_line};
 use crate::terminal_view::TerminalView;
@@ -217,13 +216,6 @@ impl TerminalWindow {
     /// The Ticker strip of this window.
     pub fn ticker(&self) -> &Entity<Ticker> {
         &self.ticker
-    }
-
-    /// The Catch up button: the card panel on "Since you last looked".
-    pub fn toggle_catch_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cards_panel.update(cx, |p, pcx| {
-            p.toggle(PanelTarget::CatchUp, None, window, pcx)
-        });
     }
 
     /// The card panel of this window.
@@ -546,13 +538,16 @@ impl TerminalWindow {
     }
 
     /// The status bar and the card panel: `(bar, under_button)`. A panel opened from a chip is
-    /// part of the bar and grows up out of that chip; one opened by the Catch up button is
-    /// returned separately, to hang from the top under the button.
+    /// part of the bar and grows up out of that chip; one opened without a chip is returned
+    /// separately, to hang from the top.
     fn render_status(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
+        let width = self
+            .cards_panel
+            .update(cx, |p, pcx| p.settle_width(window, pcx));
         let panel = self.cards_panel.read(cx);
         let (open, origin) = (panel.is_open(cx), panel.origin());
         let wipe = grow(
@@ -586,7 +581,7 @@ impl TerminalWindow {
             }
             (Some(wipe), Some(chip)) => {
                 let place = div().absolute().bottom_full();
-                let place = match self.ticker.read(cx).anchor(chip) {
+                let place = match self.ticker.read(cx).anchor(chip, width) {
                     Some(x) => place.left(px(x)),
                     None => place.right(space::SM),
                 };
@@ -1134,6 +1129,9 @@ impl Render for TerminalWindow {
             .on_action(cx.listener(|this, _: &FocusSessionBar, _, cx| {
                 this.with_area(cx, |_, w, acx| acx.emit(AreaEvent::FocusSessionBar(w)));
             }))
+            .on_action(cx.listener(|this, _: &OpenStartBox, _, cx| {
+                this.with_area(cx, |_, w, acx| acx.emit(AreaEvent::OpenStartBox(w)));
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.drag_move(ev, cx)))
             .on_mouse_up(
                 MouseButton::Left,
@@ -1201,6 +1199,10 @@ impl Render for TerminalWindow {
                     .child(panel),
             ));
         }
+        let viewer = self
+            .cards_panel
+            .update(cx, |p, pcx| p.render_viewer(window, pcx));
+        col = col.children(viewer.map(|v| deferred(v).with_priority(1)));
         match &self.bar {
             Some(bar) => {
                 let right = side_of(&self.area, cx) == Side::Right;

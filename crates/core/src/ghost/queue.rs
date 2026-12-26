@@ -1,6 +1,6 @@
 //! What Ghosts may start on: Tickets the user allowed, that nothing blocks and whose repository
 //! is known. A Ticket with sub-Tickets is not a unit of work itself; its sub-Tickets are, each
-//! with the user's own approval.
+//! covered by a yes above it or with one of its own.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -9,10 +9,10 @@ use time::OffsetDateTime;
 
 use crate::dirs::Dirs;
 use crate::error::Result;
-use crate::index::{Index, IndexedTicket};
+use crate::index::{Index, IndexedTicket, ListQuery};
 use crate::settings::Settings;
 use crate::ticket::{
-    Priority, State, Ticket, is_agent_ready_label, is_agent_ready_with, resolve_repo,
+    Priority, State, Ticket, allowed_by, is_agent_ready_label, is_agent_ready_with, resolve_repo,
 };
 use crate::workspace::Workspace;
 
@@ -129,20 +129,14 @@ pub fn read(
             queue.blocked.insert(ticket.clone());
         }
     }
-    let mut open = index.ready()?;
-    for run in known.values().filter(|r| carries(settings, r)) {
-        let Some(parent) = index.resolve(&run.ticket).ok().and_then(|t| t.parent) else {
-            continue;
-        };
-        for child in index.children(&parent)? {
-            if child.state == State::NotStarted && !open.iter().any(|t| t.id == child.id) {
-                open.push(child);
-            }
-        }
-    }
+    let open = index.list(&ListQuery {
+        state: Some(State::NotStarted),
+        ..ListQuery::default()
+    })?;
     for found in open {
         let id = found.id.to_string();
-        if known.contains_key(&id) || !found.labels.iter().any(|l| is_agent_ready_label(l)) {
+        let labelled = found.labels.iter().any(|l| is_agent_ready_label(l));
+        if known.contains_key(&id) || !labelled && found.parent.is_none() {
             continue;
         }
         if !index.children(&found.id)?.is_empty() {
@@ -151,7 +145,7 @@ pub fn read(
         let Ok(file) = Ticket::read(&found.path) else {
             continue;
         };
-        if !is_agent_ready_with(dirs, ws, &file, &settings.repos) {
+        if allowed_by(dirs, ws, &index, &file, &settings.repos).is_none() {
             continue;
         }
         let Some((value, _)) = index.repo_of(&found.id)? else {

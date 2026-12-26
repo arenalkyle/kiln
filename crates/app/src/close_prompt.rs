@@ -15,6 +15,7 @@ use kiln_core::terminal::TerminalId;
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 use kiln_core::work::Work;
 
+use crate::background;
 use crate::motion::wipe_in;
 use crate::session_bar::Launch;
 use crate::terminal_area::{AreaEvent, TerminalArea};
@@ -277,7 +278,7 @@ impl TerminalArea {
                 {
                     self.quit_confirmed = true;
                 }
-                cx.quit();
+                cx.defer(background::quit_now);
             }
         }
     }
@@ -457,6 +458,17 @@ pub fn banner(
     cx: &App,
 ) -> Option<AnyElement> {
     let state = area.read(cx);
+    if state.ghosts_ending() && pane.is_none() && window == MAIN_WINDOW {
+        let line = div()
+            .flex_none()
+            .px(space::SM)
+            .py(space::XS)
+            .border_b_1()
+            .border_color(cx.theme().warning)
+            .text_size(text::SMALL)
+            .child("Ending Ghosts...");
+        return Some(line.into_any_element());
+    }
     let message = state.close_prompt_text(window, pane)?;
     let prompt = state.closing.as_ref()?;
     let theme = cx.theme().clone();

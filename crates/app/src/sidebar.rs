@@ -31,7 +31,7 @@ use kiln_core::settings::{Repo, Settings};
 use kiln_core::ticket::{
     AGENT_READY_LABEL, Priority, State, Ticket, TicketId, allow_agent_ready, create_ticket_with,
     edit_ticket, forget_unlabelled, ghost_state, is_agent_ready_label, now_utc, resolve_repo,
-    revoke_agent_ready,
+    switch_agent_ready,
 };
 use kiln_core::windows::MAIN_WINDOW;
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
@@ -106,6 +106,7 @@ struct Detail {
     result_cards: bool,
     /// The user let a Ghost work on the Ticket (the label alone does not); `None` until read.
     agent_ready: Option<bool>,
+    allowed_by: Option<TicketId>,
     /// The `repo` that counts, and the Ticket that names it.
     repo: Option<(String, TicketId)>,
     /// `[[repos]]` and the pinned folders of Settings, once read.
@@ -115,6 +116,10 @@ struct Detail {
     /// The usage line is grown into its counts.
     usage_open: bool,
     timeline: Entity<TimelineView>,
+}
+
+fn allowed_by_line(by: &TicketId) -> String {
+    format!("Allowed by {by}")
 }
 
 /// The Working Doc of `ticket` if its file exists (or it is a link).
@@ -216,7 +221,10 @@ impl TicketsSidebar {
                 | AreaEvent::ShowCard(_)
                 | AreaEvent::ShowSessionCard(_)
                 | AreaEvent::FocusSessionBar(_)
-                | AreaEvent::Folders(_) => {}
+                | AreaEvent::OpenStartBox(_)
+                | AreaEvent::Folders(_)
+                | AreaEvent::StatusBarText(_)
+                | AreaEvent::BarChoice(_) => {}
             },
         ));
         subs.push(cx.on_app_quit(|this: &mut Self, _| {
@@ -630,6 +638,7 @@ impl TicketsSidebar {
                     result_cards: kiln_core::ticket_prefs::TicketPrefs::load(&self.dirs)
                         .result_cards(&self.ws, &tid_text),
                     agent_ready: None,
+                    allowed_by: None,
                     repo: None,
                     places: None,
                     picking_repo: false,
@@ -876,13 +885,7 @@ impl TicketsSidebar {
                 }
                 Ok(())
             },
-            move |dirs, ws, t| {
-                if on {
-                    allow_agent_ready(dirs, ws, t)
-                } else {
-                    revoke_agent_ready(dirs, ws, &t.id.to_string())
-                }
-            },
+            move |dirs, ws, t| switch_agent_ready(dirs, ws, t, on),
             |_, _| {},
         );
     }
@@ -893,6 +896,15 @@ impl TicketsSidebar {
         self.detail
             .as_ref()
             .is_some_and(|d| d.agent_ready == Some(true))
+    }
+
+    #[cfg(test)]
+    pub fn allowed_by_line(&self) -> Option<String> {
+        self.detail
+            .as_ref()?
+            .allowed_by
+            .as_ref()
+            .map(allowed_by_line)
     }
 
     /// Sets the open Ticket's own `repo`; `None` leaves it to the parents.
@@ -934,6 +946,7 @@ impl TicketsSidebar {
                 }
                 if let Some(d) = &mut this.detail {
                     d.agent_ready = Some(state.allowed);
+                    d.allowed_by = state.by.filter(|by| *by != d.id);
                     d.repo = state.repo;
                     cx.notify();
                 }
@@ -1777,14 +1790,25 @@ impl TicketsSidebar {
                 .flex()
                 .flex_col()
                 .child(
-                    div().min_h(HIT_TARGET).flex().items_center().child(
-                        Switch::new("agent-ready")
-                            .label("agent-ready: a Ghost may work on this")
-                            .checked(d.agent_ready == Some(true))
-                            .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                this.set_agent_ready(*on, cx);
-                            })),
-                    ),
+                    div()
+                        .min_h(HIT_TARGET)
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .child(
+                            Switch::new("agent-ready")
+                                .label("agent-ready: a Ghost may work on this")
+                                .checked(d.agent_ready == Some(true))
+                                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                    this.set_agent_ready(*on, cx);
+                                })),
+                        )
+                        .children(d.allowed_by.as_ref().map(|by| {
+                            div()
+                                .text_size(text::SMALL)
+                                .text_color(theme.muted_foreground)
+                                .child(allowed_by_line(by))
+                        })),
                 )
                 .children((labelled && d.agent_ready == Some(false)).then(|| {
                     div()

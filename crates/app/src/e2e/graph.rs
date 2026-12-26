@@ -6,6 +6,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use gpui::{
+    Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
+    ScrollEvent, point, px,
+};
 use gpui_component::{Theme, ThemeMode};
 use kiln_core::Workspace;
 use kiln_core::cards::CardStore;
@@ -14,8 +18,11 @@ use kiln_core::pr_card::{self, PrFacts};
 use kiln_core::session::workspace_key_of;
 use kiln_core::ticket::{State, Ticket, TicketId};
 use kiln_core::ui_state::load_open_tabs;
+use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
+use super::sessions::send;
+use crate::graph_view::GraphView;
 
 #[test]
 fn the_tree_lists_folds_and_grows() {
@@ -116,6 +123,118 @@ fn write_tickets(ws: &Workspace, tickets: &[(String, Option<String>, State, Opti
 }
 
 #[test]
+fn an_unchanged_tree_is_not_rebuilt() {
+    let mut h = Harness::new("graph-builds");
+    let ws = h.open_workspace();
+    h.enable_tickets();
+    let ticket = |id: &str, parent: &str| {
+        let parent = (!parent.is_empty()).then(|| parent.to_owned());
+        (id.to_owned(), parent, State::NotStarted, None)
+    };
+    write_tickets(&ws, &[ticket("kiln-1", ""), ticket("kiln-1.1", "kiln-1")]);
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.set_ghosts_open(true, window, cx)));
+    h.cx.run_until_parked();
+    let panel = view
+        .read_with(&h.cx, |v, _| v.ghosts_panel().cloned())
+        .expect("the Ghosts panel");
+    h.update(|_, cx| panel.update(cx, |p, cx| p.set_tree(true, cx)));
+    let tree = panel.read_with(&h.cx, |p, _| p.tree().clone());
+    let expected = ["kiln-1 0 Not started", "kiln-1.1 1 Not started"];
+    h.wait_for("the tree", |h| {
+        tree.read_with(&h.cx, |t, cx| t.lines(cx)) == expected
+    });
+    h.settle();
+
+    let builds = |h: &Harness| tree.read_with(&h.cx, |t, _| t.builds);
+    let before = builds(&h);
+    let area = h.area();
+    h.cx.update(|cx| area.update(cx, |_, cx| cx.notify()));
+    h.settle();
+    assert_eq!(builds(&h), before);
+    let parent = TicketId::parse("kiln-1").expect("a Ticket ID");
+    h.update(|_, cx| tree.update(cx, |t, cx| t.fold(&parent, cx)));
+    h.settle();
+    assert_eq!(builds(&h), before + 1);
+    h.finish();
+}
+
+#[test]
+fn a_tree_shown_again_folds_what_finished_while_hidden() {
+    let mut h = Harness::new("graph-shown-again");
+    let ws = h.open_workspace();
+    h.enable_tickets();
+    let write = |done: bool| {
+        let state = if done { State::Done } else { State::NotStarted };
+        let ticket = |id: &str, parent: &str, state| {
+            let parent = (!parent.is_empty()).then(|| parent.to_owned());
+            (id.to_owned(), parent, state, None)
+        };
+        write_tickets(
+            &ws,
+            &[
+                ticket("kiln-1", "", State::NotStarted),
+                ticket("kiln-1.1", "kiln-1", state),
+                ticket("kiln-1.1.1", "kiln-1.1", state),
+                ticket("kiln-1.2", "kiln-1", State::NotStarted),
+            ],
+        );
+    };
+    write(false);
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.set_ghosts_open(true, window, cx)));
+    h.cx.run_until_parked();
+    let panel = view
+        .read_with(&h.cx, |v, _| v.ghosts_panel().cloned())
+        .expect("the Ghosts panel");
+    h.update(|_, cx| panel.update(cx, |p, cx| p.set_tree(true, cx)));
+    let tree = panel.read_with(&h.cx, |p, _| p.tree().clone());
+    let drawn = |h: &Harness| tree.read_with(&h.cx, |t, _| t.drawn_lines());
+    h.wait_for("the tree", |h| drawn(h).len() == 4);
+
+    h.update(|_, cx| panel.update(cx, |p, cx| p.set_tree(false, cx)));
+    h.settle();
+    h.settle();
+    h.cx.advance_clock(Duration::from_secs(10));
+    h.settle();
+    write(true);
+    h.update(|_, cx| panel.update(cx, |p, cx| p.set_tree(true, cx)));
+    h.wait_for("the new read", |h| {
+        drawn(h).iter().any(|l| l == "kiln-1.1 1 Done")
+    });
+    h.settle();
+    assert_eq!(
+        drawn(&h),
+        [
+            "kiln-1 0 Not started",
+            "kiln-1.1 1 Done",
+            "kiln-1.2 1 Not started"
+        ]
+    );
+
+    let facts = PrFacts {
+        repo: "one".into(),
+        number: 7,
+        title: "Part".into(),
+        base: "main".into(),
+        head: "abc".into(),
+        ..PrFacts::default()
+    };
+    pr_card::raise(
+        &CardStore::new(h.dirs.cards_file()),
+        &workspace_key_of(&ws),
+        &facts,
+        (None, "kiln-1.2"),
+        "",
+    )
+    .expect("a pull request card");
+    h.wait_for("the card in the drawn rows", |h| {
+        drawn(h).last().map(String::as_str) == Some("kiln-1.2 1 Waiting for your review")
+    });
+    h.finish();
+}
+
+#[test]
 fn a_parent_opens_as_a_graph_tab() {
     let mut h = Harness::new("graph-tab");
     let ws = h.open_workspace();
@@ -167,7 +286,7 @@ fn a_parent_opens_as_a_graph_tab() {
     h.press("down");
     let focused = |h: &mut Harness| {
         let graph = graph.clone();
-        h.update(|window, cx| graph.read(cx).focused_box(window))
+        h.update(|window, cx| graph.read(cx).focused_box(window, cx))
     };
     assert_eq!(
         focused(&mut h).as_deref(),
@@ -269,7 +388,7 @@ fn two_hundred_tickets_are_one_graph() {
     h.cx.advance_clock(Duration::from_secs(1));
     h.settle();
     let focused = h
-        .update(|window, cx| graph.read(cx).focused_box(window))
+        .update(|window, cx| graph.read(cx).focused_box(window, cx))
         .expect("a box still has the keyboard");
     let after = drawn(&h);
     assert!(after.contains(&focused), "{focused} is drawn");
@@ -317,5 +436,249 @@ fn a_read_that_finds_nothing_new_draws_nothing() {
         h.settle();
         graph.read_with(&h.cx, |g, cx| g.reading_order(cx)) == ["kiln-1 Done"]
     });
+    h.finish();
+}
+
+fn open_graph(h: &mut Harness) -> (Workspace, Entity<GraphView>) {
+    let ws = h.open_workspace();
+    h.enable_tickets();
+    let ticket = |id: &str, parent: &str| {
+        let parent = (!parent.is_empty()).then(|| parent.to_owned());
+        (id.to_owned(), parent, State::NotStarted, None)
+    };
+    write_tickets(
+        &ws,
+        &[
+            ticket("kiln-1", ""),
+            ticket("kiln-1.1", "kiln-1"),
+            ticket("kiln-1.2", "kiln-1"),
+            ticket("kiln-1.3", "kiln-1"),
+            ticket("kiln-1.1.1", "kiln-1.1"),
+        ],
+    );
+    let graph = graph_tab(h, 5);
+    (ws, graph)
+}
+
+fn graph_tab(h: &mut Harness, boxes: usize) -> Entity<GraphView> {
+    let area = h.area();
+    let tab =
+        h.cx.update(|cx| area.update(cx, |a, cx| a.open_graph_tab("kiln-1", cx)))
+            .expect("a graph tab");
+    let graph = area
+        .read_with(&h.cx, |a, _| a.graph_view(tab).cloned())
+        .expect("graph view");
+    h.wait_for("the graph", |h| {
+        h.settle();
+        graph.read_with(&h.cx, |g, cx| g.reading_order(cx).len()) == boxes
+    });
+    rest(h);
+    graph
+}
+
+fn rest(h: &mut Harness) {
+    for _ in 0..4 {
+        h.cx.advance_clock(Duration::from_secs(1));
+        h.settle();
+    }
+}
+
+fn id(s: &str) -> TicketId {
+    TicketId::parse(s).expect("a Ticket ID")
+}
+
+fn focused_box(h: &mut Harness, graph: &Entity<GraphView>) -> Option<String> {
+    let graph = graph.clone();
+    h.update(|window, cx| graph.read(cx).focused_box(window, cx))
+}
+
+fn spot(h: &Harness, graph: &Entity<GraphView>, ticket: &str) -> (f32, f32, f32) {
+    graph
+        .read_with(&h.cx, |g, _| g.spot(&id(ticket)))
+        .expect("a box")
+}
+
+fn grow_second(h: &mut Harness, graph: &Entity<GraphView>) {
+    for key in ["down", "down", "right"] {
+        h.press(key);
+    }
+    assert_eq!(focused_box(h, graph).as_deref(), Some("kiln-1.2"));
+    h.press("enter");
+    super::settings::release(h, "enter");
+    rest(h);
+    assert!(graph.read_with(&h.cx, |g, cx| g.is_grown(&id("kiln-1.2"), cx)));
+}
+
+#[test]
+fn a_box_hidden_by_zoom_opens_on_the_next_press() {
+    let mut h = Harness::new("graph-hidden");
+    let (_, graph) = open_graph(&mut h);
+    grow_second(&mut h, &graph);
+    h.press("-");
+    assert!(!graph.read_with(&h.cx, |g, cx| g.expanded(&id("kiln-1.2"), cx)));
+    h.press("enter");
+    super::settings::release(&mut h, "enter");
+    rest(&mut h);
+    assert!(graph.read_with(&h.cx, |g, cx| g.is_grown(&id("kiln-1.2"), cx)));
+    assert_eq!(graph.read_with(&h.cx, |g, _| g.zoom()), 1.0);
+    h.finish();
+}
+
+#[test]
+fn grown_details_scale_with_the_zoom() {
+    let mut h = Harness::new("graph-scale");
+    let (_, graph) = open_graph(&mut h);
+    grow_second(&mut h, &graph);
+    let before = spot(&h, &graph, "kiln-1.2").2;
+    assert!(before > 0.0);
+    h.press("+");
+    h.press("+");
+    rest(&mut h);
+    let after = spot(&h, &graph, "kiln-1.2").2;
+    assert!((after - before).abs() <= 3.0, "{before} then {after}");
+    h.finish();
+}
+
+#[test]
+fn arrows_move_from_a_button_inside_a_box() {
+    let mut h = Harness::new("graph-button");
+    let (_, graph) = open_graph(&mut h);
+    grow_second(&mut h, &graph);
+    h.press("tab");
+    rest(&mut h);
+    assert_eq!(focused_box(&mut h, &graph).as_deref(), Some("kiln-1.2"));
+    h.press("right");
+    assert_eq!(focused_box(&mut h, &graph).as_deref(), Some("kiln-1.3"));
+    h.finish();
+}
+
+#[test]
+fn tab_brings_an_offscreen_box_into_view() {
+    let mut h = Harness::new("graph-tabbed");
+    let ws = h.open_workspace();
+    h.enable_tickets();
+    let tickets: Vec<_> = std::iter::once(("kiln-1".to_owned(), None, State::NotStarted, None))
+        .chain((1..200).map(|n| {
+            (
+                format!("kiln-1.{n}"),
+                Some("kiln-1".to_owned()),
+                State::NotStarted,
+                None,
+            )
+        }))
+        .collect();
+    write_tickets(&ws, &tickets);
+    let graph = graph_tab(&mut h, 200);
+    h.press("down");
+    h.press("down");
+    for _ in 0..15 {
+        h.press("tab");
+    }
+    rest(&mut h);
+    assert_eq!(focused_box(&mut h, &graph).as_deref(), Some("kiln-1.16"));
+    assert!(graph.read_with(&h.cx, |g, _| g.shows(&id("kiln-1.16"))));
+    h.finish();
+}
+
+#[test]
+fn a_graph_tab_comes_back_with_its_pull_request_box() {
+    let mut h = Harness::new("graph-restore");
+    let ws = h.open_workspace();
+    h.enable_tickets();
+    let ticket = |id: &str, parent: &str| {
+        let parent = (!parent.is_empty()).then(|| parent.to_owned());
+        (id.to_owned(), parent, State::NotStarted, None)
+    };
+    write_tickets(
+        &ws,
+        &[
+            ticket("kiln-1", ""),
+            ticket("kiln-1.1", "kiln-1"),
+            ticket("kiln-1.1.1", "kiln-1.1"),
+        ],
+    );
+    let facts = PrFacts {
+        repo: "one".into(),
+        number: 7,
+        title: "Part".into(),
+        base: "main".into(),
+        head: "abc".into(),
+        ..PrFacts::default()
+    };
+    let store = CardStore::new(h.dirs.cards_file());
+    pr_card::raise(
+        &store,
+        &workspace_key_of(&ws),
+        &facts,
+        (None, "kiln-1.1"),
+        "",
+    )
+    .expect("a pull request card");
+    let graph = graph_tab(&mut h, 3);
+    h.wait_for("the pull request's box", |h| {
+        h.cx.advance_clock(Duration::from_secs(1));
+        h.settle();
+        spot(h, &graph, "kiln-1.1.1").1 == 264.0
+    });
+    super::restore::restart(&mut h, ws);
+    let area = h.area();
+    h.wait_for("the graph tab", |h| {
+        area.read_with(&h.cx, |a, _| {
+            a.focused_tab().and_then(|t| t.spec.graph).as_deref() == Some("kiln-1")
+        })
+    });
+    h.finish();
+}
+
+#[test]
+fn dragging_and_scrolling_move_the_graph() {
+    let mut h = Harness::new("graph-drag");
+    let (_, graph) = open_graph(&mut h);
+    let area = h.area();
+    let pane = area.read_with(&h.cx, |a, _| {
+        let pane = a.layout().focus();
+        a.pane_bounds().borrow()[&(MAIN_WINDOW, pane)]
+    });
+    let from = point(pane.left() + px(40.0), pane.bottom() - px(60.0));
+    let to = point(from.x + px(50.0), from.y + px(30.0));
+    let pan = |h: &Harness| graph.read_with(&h.cx, |g, _| g.pan());
+    let (x, y) = pan(&h);
+    assert_eq!(y, 24.0);
+    send(
+        &mut h,
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        }),
+    );
+    send(
+        &mut h,
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            ..MouseMoveEvent::default()
+        }),
+    );
+    send(
+        &mut h,
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: to,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        }),
+    );
+    assert_eq!(pan(&h), (x + 50.0, 54.0));
+    send(
+        &mut h,
+        PlatformInput::Scroll(ScrollEvent {
+            position: to,
+            delta: ScrollDelta::Pixels(point(px(40.0), px(25.0))),
+            ..ScrollEvent::default()
+        }),
+    );
+    assert_eq!(pan(&h), (x + 90.0, 79.0));
     h.finish();
 }

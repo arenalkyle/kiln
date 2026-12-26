@@ -15,6 +15,7 @@ use crate::phone::events::BEAT_EVENT;
 use crate::phone::server::{APP_PAGE, PAIR_PAGE, PAIR_SCRIPT, POLICY, asset};
 
 const MARKUP: &str = "<img src=x onerror=\"window.pwned=1\"><b>bold</b>";
+const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 #[derive(Default)]
 struct Fake {
@@ -143,6 +144,8 @@ fn serve(stream: TcpStream, fake: &Mutex<Fake>) -> std::io::Result<()> {
         let body: Value = serde_json::from_slice(&body).unwrap_or_default();
         let answer = if path.ends_with("/c2/answer") && body.get("confirm").is_none() {
             json!({ "confirm": "again", "within": 30 })
+        } else if path == "/api/ghosts/allow" {
+            json!({ "card": "c1" })
         } else {
             json!({ "resolved": true, "note": null })
         };
@@ -189,6 +192,9 @@ fn serve(stream: TcpStream, fake: &Mutex<Fake>) -> std::io::Result<()> {
             respond(&stream, "200 OK", json_type, "", state.as_bytes());
         }
         "/api/events" if full => respond(&stream, "503 Service Unavailable", "text/plain", "", b""),
+        path if path.ends_with("/picture/image") => {
+            respond(&stream, "200 OK", "image/png", "", &from_base64(PIXEL))
+        }
         "/api/events" => {
             fake.lock().unwrap().streams += 1;
             let mut to = &stream;
@@ -374,14 +380,15 @@ fn markup_is_text(page: &mut Page, view: &str) {
     assert_eq!(page.eval("window.pwned === undefined"), true);
 }
 
-#[test]
-fn the_page_in_a_browser() {
+type Paired = (Arc<Browser>, Page, Arc<Mutex<Fake>>, tempfile::TempDir);
+
+fn paired_page() -> Option<Paired> {
     let Some(exe) = browser::find_browser() else {
         eprintln!(
             "skipped: no Chrome, Edge or Chromium (set {})",
             browser::ENV_BROWSER
         );
-        return;
+        return None;
     };
     let fake = Arc::new(Mutex::new(Fake::default()));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -401,7 +408,6 @@ fn the_page_in_a_browser() {
         json!({ "width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": true }),
     );
     page.colours("light");
-    let posts = || fake.lock().unwrap().posts.clone();
 
     // Pairing: the code comes with the address.
     page.send(
@@ -412,6 +418,178 @@ fn the_page_in_a_browser() {
     page.shot("pair");
     page.press("Pair");
     page.wait("location.pathname === '/' && !document.body.classList.contains('stale')");
+    Some((browser, page, fake, tmp))
+}
+
+#[test]
+fn an_urgent_card_never_moves_what_is_typed_in() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    page.eval("state.cards[0].urgent = false; render()");
+    page.eval("document.querySelector('[data-key=card-c1] textarea').focus()");
+    // The box scrolls itself to the middle a moment after it takes the keyboard.
+    std::thread::sleep(Duration::from_millis(600));
+    page.eval(
+        "window.typed = document.activeElement; typed.value = 'abc'; \
+         typed.dispatchEvent(new Event('input')); typed.setSelectionRange(1, 1)",
+    );
+    let top = "typed.getBoundingClientRect().top";
+    let before = page.eval(top).as_f64().unwrap();
+    page.eval(
+        "state.cards.push({ ...state.cards[0], id: 'c3', created: '2026-01-02T10:00:00Z', \
+         urgent: true }); render()",
+    );
+    let keys = page
+        .eval("[...document.querySelectorAll('#needs article')].map(a => a.dataset.key).join()");
+    assert!(keys.as_str().unwrap().starts_with("card-c3"), "{keys}");
+    let after = page.eval(top).as_f64().unwrap();
+    assert!(
+        (after - before).abs() < 1.0,
+        "moved from {before} to {after}"
+    );
+    assert_eq!(page.eval("document.activeElement === typed"), true);
+    assert_eq!(page.eval("typed.value"), "abc");
+    assert_eq!(page.eval("typed.selectionStart"), 1);
+    assert_eq!(
+        page.eval("document.getElementById('said').textContent"),
+        "New urgent card above."
+    );
+    browser.kill();
+}
+
+#[test]
+fn an_urgent_card_never_moves_a_box_scrolled_to() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    fake.lock().unwrap().silent = true;
+    std::thread::sleep(Duration::from_millis(300));
+    page.eval(
+        "state.cards[0].urgent = false; \
+         state.cards.push({ ...state.cards[0], id: 'c0', put_aside: true }); render(); \
+         document.getElementById('aside').open = true",
+    );
+    for (typed_in, arrives) in [("c0", "c3"), ("c1", "c4")] {
+        page.eval(&format!(
+            "document.querySelector('[data-key=card-{typed_in}] textarea').focus()"
+        ));
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(page.eval("scrollY").as_f64().unwrap() > 0.0, "{typed_in}");
+        let top = "document.activeElement.getBoundingClientRect().top";
+        let before = page.eval(top).as_f64().unwrap();
+        page.eval(&format!(
+            "window.typed = document.activeElement; \
+             state.cards.push({{ ...state.cards[0], id: '{arrives}', urgent: true }}); render()"
+        ));
+        assert_eq!(page.eval("document.activeElement === typed"), true);
+        let after = page.eval(top).as_f64().unwrap();
+        assert!(
+            (after - before).abs() < 1.0,
+            "{typed_in} moved from {before} to {after}"
+        );
+    }
+    browser.kill();
+}
+
+#[test]
+fn an_answered_card_falls_below_the_urgent_ones() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    // A silent stream sends the fake's own urgencies no more.
+    fake.lock().unwrap().silent = true;
+    std::thread::sleep(Duration::from_millis(300));
+    page.eval("state.cards[0].urgent = false; state.cards[1].urgent = true; render()");
+    page.eval("document.querySelector('[data-key=card-c1] input[type=radio]').click()");
+    page.press("SQLite");
+    page.wait("document.querySelector('[data-key=done-c1]')");
+    assert_eq!(
+        page.eval(
+            "[...document.querySelectorAll('#needs article')].map(a => a.dataset.key).join()"
+        ),
+        "card-c2,session-s1,done-c1"
+    );
+    browser.kill();
+}
+
+#[test]
+fn busy_streams_never_grey_the_page() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    page.eval(
+        "window.greyed = false; new MutationObserver(() => { \
+         if (document.body.classList.contains('stale')) greyed = true; }) \
+         .observe(document.body, { attributes: true, attributeFilter: ['class'] })",
+    );
+    fake.lock().unwrap().full = true;
+    page.eval("connect()");
+    page.wait("document.getElementById('status').textContent.includes('Live updates are busy')");
+    assert_eq!(page.eval("greyed"), false);
+    browser.kill();
+}
+
+#[test]
+fn a_picture_opens_large_and_closes_by_keyboard() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    page.eval("state.cards[1].evidence.image = true; render()");
+    page.eval("document.querySelector('[data-key=card-c2] details').open = true");
+    let control = "document.querySelector('[data-key=card-c2] figure button')";
+    page.wait(control);
+    assert_eq!(
+        page.eval(&format!("{control}.getAttribute('aria-label')")),
+        "Enlarge Picture of: Show the build time"
+    );
+    page.wait(&format!(
+        "{control}.querySelector('img').naturalWidth === 1"
+    ));
+    page.fits();
+    page.eval(&format!("{control}.click()"));
+    page.wait("document.querySelector('dialog[open].viewer img')");
+    assert_eq!(
+        page.eval(&format!(
+            "document.querySelector('dialog[open].viewer img').getAttribute('src') === \
+             {control}.querySelector('img').getAttribute('src')"
+        )),
+        true
+    );
+    page.fits();
+    page.shot("picture");
+    let size = "document.querySelector('.viewer .size')";
+    page.eval(&format!("{size}.click()"));
+    assert_eq!(
+        page.eval(&format!("{size}.getAttribute('aria-pressed')")),
+        "true"
+    );
+    for kind in ["keyDown", "keyUp"] {
+        page.send(
+            "Input.dispatchKeyEvent",
+            json!({ "type": kind, "key": "Escape", "code": "Escape",
+                    "windowsVirtualKeyCode": 27 }),
+        );
+    }
+    page.wait("!document.querySelector('dialog[open]')");
+    page.wait(&format!("document.activeElement === {control}"));
+    page.eval(&format!("{control}.click()"));
+    page.eval("document.querySelector('.viewer .frame').click()");
+    page.wait("!document.querySelector('dialog[open]')");
+    browser.kill();
+}
+
+#[test]
+fn the_page_in_a_browser() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    let posts = || fake.lock().unwrap().posts.clone();
     assert_eq!(posts()[0].0, "/pair");
     assert_eq!(posts()[0].1["code"], "ABCD2345");
 
@@ -565,5 +743,193 @@ fn the_page_in_a_browser() {
     page.wait("document.getElementById('status').textContent.includes('Live updates are busy')");
     page.wait("!document.body.classList.contains('stale')");
     assert_eq!(posts().len(), 6, "nothing was kept to send later");
+    browser.kill();
+}
+
+fn result_card(body: &str, mock: Value, result: Value) -> Value {
+    let evidence =
+        json!({ "files": [], "diff": true, "image": false, "script": null, "mock": mock });
+    let more = json!({ "kind": "info", "body": body, "evidence": evidence, "result": result });
+    card("c9", "result", "Result", Vec::new(), more)
+}
+
+fn result(headline: &str, more: Value) -> Value {
+    let mut result = json!({
+        "headline": headline, "outcome": "done", "boxes": [], "added": [], "removed": [],
+        "changed": [], "numbers": [], "notes": [], "pictures": [], "quiet_facts": null,
+        "ticket": null, "message": null, "cost_lines": [], "check_lines": [], "tree": null,
+        "parts": [],
+    });
+    for (key, value) in more.as_object().unwrap() {
+        result[key] = value.clone();
+    }
+    result
+}
+
+fn only_card(page: &mut Page, card: &Value) {
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    page.eval(&format!(
+        "state.sessions = []; state.cards = [{card}]; render()"
+    ));
+    page.wait("document.querySelector('#needs article').getAttribute('aria-label') === 'Result'");
+}
+
+fn part(at: usize, label: &str, state: &str) -> Value {
+    json!({ "at": at, "ticket": null, "label": label, "state": state,
+            "headline": format!("{label} done"), "outcome": "done", "added": [], "removed": [],
+            "changed": [], "numbers": [], "notes": [], "pictures": [] })
+}
+
+#[test]
+fn an_unfolded_part_stays_unfolded_when_it_moves() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    let told = result(
+        "Result",
+        json!({ "boxes": ["parts"],
+                "parts": [part(0, "One", "done"), part(1, "Two", "done")] }),
+    );
+    only_card(&mut page, &result_card("", json!(null), told));
+    let of = |name: &str| {
+        format!(
+            "[...document.querySelectorAll('#needs details[name]')]\
+             .find(d => d.querySelector('summary').textContent.includes('{name}'))"
+        )
+    };
+    let (one, two) = (of("One"), of("Two"));
+    page.eval(&format!(
+        "{two}.querySelector('summary').focus(); {two}.querySelector('summary').click()"
+    ));
+    page.wait(&format!("{two}.open"));
+    page.eval(
+        "{ const [a, b] = state.cards[0].result.parts; \
+         state.cards[0].result.parts = [{ ...b, state: 'failed' }, a]; render() }",
+    );
+    page.wait("document.querySelector('#needs details[name] summary').textContent.includes('Two')");
+    assert_eq!(page.eval(&format!("{two}.open")), true);
+    assert_eq!(page.eval(&format!("{one}.open")), false);
+    assert_eq!(
+        page.eval(&format!(
+            "document.activeElement === {two}.querySelector('summary')"
+        )),
+        true
+    );
+    browser.kill();
+}
+
+#[test]
+fn a_replaced_picture_is_asked_for_again() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    let told = result(
+        "Result",
+        json!({ "boxes": ["pictures"], "pictures": [
+            { "caption": "Bar", "slot": "r-0-0-one", "number": 1 },
+            { "caption": "", "before": "r-0-1-before", "after": "r-0-1-after", "numbers": [2, 3] },
+        ] }),
+    );
+    only_card(&mut page, &result_card("", json!(null), told));
+    let sources = "[...document.querySelectorAll('#needs img')]\
+                   .map(i => i.getAttribute('src').split('/').pop()).join()";
+    page.wait(&format!(
+        "{sources} === 'r-0-0-one?v=1,r-0-1-before?v=2,r-0-1-after?v=3'"
+    ));
+    page.eval(
+        "state.cards[0].result.pictures[0].number = 4; \
+         state.cards[0].result.pictures[1].numbers = [2, 5]; render()",
+    );
+    page.wait(&format!(
+        "{sources} === 'r-0-0-one?v=4,r-0-1-before?v=2,r-0-1-after?v=5'"
+    ));
+    browser.kill();
+}
+
+#[test]
+fn a_result_card_reads_as_text_and_opens_one_part_at_a_time() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    let told = result(
+        MARKUP,
+        json!({ "outcome": "partial", "boxes": ["notes", "parts"], "notes": [MARKUP],
+                "parts": [part(0, "One", "failed"), part(1, "Two", "done")] }),
+    );
+    only_card(&mut page, &result_card(MARKUP, json!("New bar"), told));
+    markup_is_text(&mut page, "needs");
+    let text = "document.querySelector('#needs article').innerText";
+    page.wait(&format!("{text}.includes('Partial')"));
+    let part = |i: usize| format!("document.querySelector('[data-keep=\"part-{i}\"]')");
+    let open = |i: usize| format!("{}.querySelector('summary').click()", part(i));
+    page.eval(&open(0));
+    page.wait(&format!("{}.open", part(0)));
+    page.eval(&open(1));
+    page.wait(&format!("{}.open && !{}.open", part(1), part(0)));
+    let details = "document.querySelector('[data-keep=\"evidence\"]')";
+    page.eval(&format!("{details}.querySelector('summary').click()"));
+    page.wait(&format!(
+        "{details}.innerText.includes('The diff is on the computer')"
+    ));
+    page.wait(&format!(
+        "{details}.innerText.includes('New bar') && \
+         {details}.innerText.includes('open it on the computer')"
+    ));
+    assert_eq!(
+        page.eval(&format!("{details}.textContent.includes('true')")),
+        false
+    );
+    page.fits();
+    page.shot("result");
+    browser.kill();
+}
+
+#[test]
+fn an_empty_result_shows_its_last_message_and_facts() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    let told = result(
+        "Result",
+        json!({ "boxes": [], "message": "Done.", "quiet_facts": "3 min" }),
+    );
+    only_card(&mut page, &result_card("Done.", json!(null), told));
+    page.wait(
+        "[...document.querySelectorAll('#needs article > p')].map(p => p.textContent).join('|') \
+         === 'Done.|3 min'",
+    );
+    assert_eq!(
+        page.eval("document.querySelectorAll('#needs h3, #needs ul').length"),
+        0
+    );
+    browser.kill();
+}
+
+#[test]
+fn a_ghost_not_allowed_offers_allow_not_start() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    page.press("Ghosts");
+    page.eval(
+        "state.ghosts = [{ ticket: 'TIX-9', title: 'One', stage: 'testing', label: 'Testing', \
+         running: false, stopped: true, failed: false, tokens: 0, cards: [], pr: null, \
+         allowed: false }]; render()",
+    );
+    let buttons = "[...document.querySelectorAll('#ghosts article button')]\
+                   .map(b => b.textContent).join()";
+    assert_eq!(page.eval(buttons), "Allow…");
+    assert_eq!(
+        page.eval("document.querySelector('#ghosts article button').getAttribute('aria-label')"),
+        "Allow TIX-9"
+    );
+    page.press("Allow…");
+    page.wait("document.querySelector('[data-key=card-c1]').checkVisibility()");
+    let posts = fake.lock().unwrap().posts.clone();
+    assert_eq!(
+        posts.last().unwrap(),
+        &("/api/ghosts/allow".to_owned(), json!({ "ticket": "TIX-9" }))
+    );
     browser.kill();
 }

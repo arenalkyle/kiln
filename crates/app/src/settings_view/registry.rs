@@ -149,11 +149,9 @@ mod tests {
             reviewer_cli,
             reviewer_command,
             review_timeout_secs,
-            summary_command,
             editor_command,
             done_retention_days,
             external_prefixes,
-            scratch_result_cards,
             notifications,
             notify_when_finished,
             claude_scrollback,
@@ -171,6 +169,11 @@ mod tests {
             status_bar_hidden,
             shortcuts,
             panel_sides,
+            top_bar,
+            first_account_name,
+            status_bar_text,
+            result_cards,
+            tree_pages,
             accounts,
             pinned_folders,
             folder_accounts,
@@ -188,6 +191,7 @@ mod tests {
             .iter()
             .flat_map(|s| s.rows)
             .map(|r| r.key)
+            .filter(|key| *key != "agents")
             .collect();
         for key in keys {
             assert_eq!(rows.iter().filter(|r| **r == key).count(), 1, "{key}");

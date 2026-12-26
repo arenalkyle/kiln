@@ -17,7 +17,7 @@
 body {
   margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.4 system-ui, sans-serif;
   padding: env(safe-area-inset-top) 0 calc(72px + env(safe-area-inset-bottom));
-  overflow-wrap: anywhere;
+  overflow-wrap: anywhere; overflow-anchor: none;
 }
 header, main, #said { padding: 0 16px; }
 h1 { font-size: 20px; margin: 12px 0 0; }
@@ -44,8 +44,21 @@ article {
 .pictures { display: flex; gap: 8px; flex-wrap: wrap; }
 .pictures figure { flex: 1 1 140px; margin: 4px 0; }
 .pictures img { max-width: 100%; border: 1px solid var(--border); border-radius: 6px; }
-details summary { min-height: 44px; display: flex; align-items: center; color: var(--muted); }
+.enlarge { display: block; max-width: 100%; padding: 0; background: none; }
+.enlarge img { display: block; margin: auto; }
+.viewer {
+  width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0;
+  padding: calc(12px + env(safe-area-inset-top)) 16px calc(12px + env(safe-area-inset-bottom));
+  background: var(--bg); color: var(--fg);
+}
+.viewer[open] { display: flex; flex-direction: column; gap: 12px; }
+.viewer > button { align-self: flex-end; }
+.viewer .frame { flex: 1; min-height: 0; display: flex; overflow: auto; }
+.viewer .size { flex: none; margin: auto; padding: 0; background: none; }
+.viewer img { display: block; margin: auto; max-width: calc(100vw - 32px); max-height: calc(100dvh - 100px); }
+.viewer .size[aria-pressed="true"] img { max-width: none; max-height: none; }details summary { min-height: 44px; display: flex; align-items: center; color: var(--muted); }
 pre { white-space: pre-wrap; font: 13px ui-monospace, monospace; margin: 4px 0; }
+article ul { margin: 4px 0; padding-left: 20px; }
 .option {
   display: flex; gap: 10px; min-height: 44px; border: 1px solid var(--border); border-radius: 6px;
   padding: 10px; margin: 6px 0;

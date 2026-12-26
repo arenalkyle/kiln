@@ -594,7 +594,7 @@ fn poll(cx: &mut App) {
     .detach();
 }
 
-fn cached(path: &Path, cx: &mut App) -> Option<Picture> {
+pub(crate) fn cached(path: &Path, cx: &mut App) -> Option<Picture> {
     let cache = cx.default_global::<Cache>();
     let start_poll = !std::mem::replace(&mut cache.polling, true);
     let found = cache.entries.get_mut(path).map(|e| {

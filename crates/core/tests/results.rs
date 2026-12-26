@@ -3,22 +3,25 @@
 
 mod common;
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use common::Env;
-use kiln_core::cards::{CardKind, CardStore};
+use kiln_core::cards::{Card, CardKind, CardStore};
 use kiln_core::drift::resolve_card;
 use kiln_core::events::{KilnEvent, append_line, format_ts, kiln_line};
 use kiln_core::index::{Index, SyncOptions};
 use kiln_core::result::{
-    self, FilesFact, ResultSource, TRANSCRIPT_TAIL, extract_from_log, facts_line,
+    self, FilesFact, HandIn, ResultSource, TRANSCRIPT_TAIL, extract_from_log, facts_line,
     last_assistant_text,
 };
-use kiln_core::session::{Binding, workspace_key_of};
-use kiln_core::ticket::create_ticket;
+use kiln_core::result_record::{ResultDraft, ResultFacts};
+use kiln_core::session::{Binding, StartOptions, prepare_session_opts, workspace_key_of};
+use kiln_core::ticket::{TicketId, create_ticket};
 use kiln_core::ticket_prefs::set_result_cards;
-use kiln_core::{Settings, Workspace};
+use kiln_core::{Dirs, Settings, Workspace};
 use serde_json::json;
 use time::OffsetDateTime;
 
@@ -341,6 +344,7 @@ fn a_card_is_raised_only_when_the_toggle_is_on_and_never_twice() {
         Binding::Ticket(id.clone()),
         Some("All **done**.\n\nSecond paragraph."),
     );
+    set_result_cards(&env.dirs, &env.ws, &id, false).unwrap();
     assert!(results(&sync(&env, &mut index)).is_empty());
     assert!(
         CardStore::new(env.dirs.cards_file())
@@ -375,38 +379,29 @@ fn a_card_is_raised_only_when_the_toggle_is_on_and_never_twice() {
     let log = CardStore::new(env.dirs.cards_file()).load().unwrap();
     assert_eq!(log.cards.iter().filter(|c| result::is_result(c)).count(), 1);
 
-    resolve_card(&env.ws, &env.dirs, &c.id, "dismiss").unwrap();
+    dismiss_at_test_time(&env, &c.id);
     assert!(results(&sync(&env, &mut index)).is_empty());
 }
 
-/// At `Settings`: Scratch follows the global Setting.
-///
-/// At `let keys: Vec<&str> = …`: Scratch cards have nothing to attach to.
 #[test]
-fn toggles_are_per_ticket_and_scratch_uses_the_setting() {
+fn the_setting_turns_automatic_cards_off() {
     let (env, mut index, id) = setup();
-    let other = create_ticket(&env.ws, "Second", None)
-        .unwrap()
-        .id
-        .to_string();
-    index.sync().unwrap();
-    set_result_cards(&env.dirs, &env.ws, &id, true).unwrap();
-    run_session(&env, S, Binding::Ticket(other.clone()), Some("a"));
-    run_session(&env, S2, Binding::Scratch, Some("b"));
-    assert!(results(&sync(&env, &mut index)).is_empty());
-
     Settings {
-        scratch_result_cards: true,
+        result_cards: false,
         ..Settings::default()
     }
     .save_to(&env.dirs)
     .unwrap();
+    run_session(&env, S, Binding::Ticket(id.clone()), Some("a"));
+    assert!(results(&sync(&env, &mut index)).is_empty());
+
+    Settings::default().save_to(&env.dirs).unwrap();
     let cards = sync(&env, &mut index);
     let made = results(&cards);
     assert_eq!(made.len(), 1);
-    assert_eq!(made[0].ticket, None);
-    let keys: Vec<&str> = made[0].options.iter().map(|o| o.key.as_str()).collect();
-    assert_eq!(keys, ["dismiss"]);
+    assert_eq!(made[0].ticket.as_deref(), Some(id.as_str()));
+    let labels: Vec<&str> = made[0].options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(labels, ["Attach to Working Doc", "Got it"]);
 }
 
 #[test]
@@ -417,6 +412,7 @@ fn external_tickets_toggle_by_id() {
         url: "https://x.test/UX-7".into(),
     };
     run_session(&env, S, b, Some("done"));
+    set_result_cards(&env.dirs, &env.ws, "UX-7", false).unwrap();
     assert!(results(&sync(&env, &mut index)).is_empty());
     set_result_cards(&env.dirs, &env.ws, "UX-7", true).unwrap();
     assert_eq!(results(&sync(&env, &mut index)).len(), 1);
@@ -536,5 +532,412 @@ fn attach_session_creates_the_doc_and_resolves_the_open_card() {
     assert!(kiln_core::attach::attach_session(&index, &env.dirs, S2).is_err());
 }
 
-#[allow(dead_code)]
-fn _unused(_: &Workspace) {}
+fn dismiss_at_test_time(env: &Env, card: &str) {
+    CardStore::new(env.dirs.cards_file())
+        .append_resolved(card, "dismiss", ts(120))
+        .unwrap();
+}
+
+fn ux() -> (Env, Index) {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = Workspace::init(tmp.path().join("ws"), "ux").unwrap();
+    let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+    let env = Env {
+        _tmp: tmp,
+        ws,
+        dirs,
+    };
+    let make = |parent: Option<&TicketId>| create_ticket(&env.ws, "t", parent).unwrap().id;
+    let one = make(None);
+    let phase = make(Some(&one));
+    make(Some(&one));
+    make(Some(&phase));
+    make(Some(&phase));
+    make(None);
+    let mut index = Index::open(&env.ws, &env.dirs).unwrap();
+    index.sync().unwrap();
+    (env, index)
+}
+
+fn tid(text: &str) -> TicketId {
+    TicketId::parse(text).unwrap()
+}
+
+fn bound(id: &str) -> Binding {
+    Binding::Ticket(id.into())
+}
+
+fn running(env: &Env, id: &str, binding: Binding) {
+    start(env, id, binding);
+    hook(
+        env,
+        id,
+        1,
+        json!({"hook_event_name": "UserPromptSubmit", "prompt": "go"}),
+    );
+}
+
+fn finish(env: &Env, id: &str) {
+    hook(
+        env,
+        id,
+        61,
+        json!({"hook_event_name": "SessionEnd", "reason": "other"}),
+    );
+}
+
+fn hand(env: &Env, index: &mut Index, id: &str, draft: serde_json::Value) -> Vec<Card> {
+    index.sync_sessions(&env.dirs, &[]).unwrap();
+    let session = index
+        .sessions()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id.as_str() == id)
+        .unwrap();
+    let draft: ResultDraft = serde_json::from_value(draft).unwrap();
+    let store = CardStore::new(env.dirs.cards_file());
+    match result::hand_in(
+        &store,
+        &env.ws,
+        index,
+        &session,
+        &draft,
+        env.ws.root(),
+        true,
+    )
+    .unwrap()
+    {
+        HandIn::Written(cards) => cards,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn stored(env: &Env) -> Vec<Card> {
+    CardStore::new(env.dirs.cards_file())
+        .load()
+        .unwrap()
+        .cards
+        .into_iter()
+        .filter(result::is_result)
+        .collect()
+}
+
+fn facts(card: &Card) -> &ResultFacts {
+    &card.result.as_ref().unwrap().facts
+}
+
+fn keys(card: &Card) -> Vec<&str> {
+    card.options.iter().map(|o| o.key.as_str()).collect()
+}
+
+fn usage(env: &Env, id: &str, model: &str) {
+    let dir = env.ws.usage_dir();
+    fs::create_dir_all(&dir).unwrap();
+    let record = json!({"v": 1, "session": id, "ticket": "ux-2",
+        "updated": "2027-01-15T08:00:00.000Z",
+        "models": {model: {"input": 1_000_000, "output": 100_000,
+            "cache_write": 0, "cache_read": 0}}});
+    fs::write(dir.join(format!("{id}.json")), record.to_string()).unwrap();
+}
+
+#[test]
+fn a_card_sits_at_the_lowest_ticket_holding_all_work() {
+    let (_env, index) = ux();
+    let at = |ids: &[&str]| {
+        let ids: Vec<TicketId> = ids.iter().map(|i| tid(i)).collect();
+        result::home(&index, &ids)
+    };
+    assert_eq!(
+        at(&["ux-1.1.1"]),
+        [(Some(tid("ux-1.1.1")), vec![tid("ux-1.1.1")])]
+    );
+    assert_eq!(
+        at(&["ux-1.1.1", "ux-1.1.2"]),
+        [(Some(tid("ux-1.1")), vec![tid("ux-1.1.1"), tid("ux-1.1.2")])]
+    );
+    assert_eq!(
+        at(&["ux-1.1.1", "ux-1.2"]),
+        [(Some(tid("ux-1")), vec![tid("ux-1.1.1"), tid("ux-1.2")])]
+    );
+    assert_eq!(
+        at(&["ux-1.1.1", "ux-2"]),
+        [
+            (Some(tid("ux-1.1.1")), vec![tid("ux-1.1.1")]),
+            (Some(tid("ux-2")), vec![tid("ux-2")])
+        ]
+    );
+    assert_eq!(at(&[]), [(None, vec![])]);
+}
+
+#[test]
+fn scratch_gets_a_card_only_with_changes_or_a_result() {
+    let (env, mut index) = ux();
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("gitconfig");
+    fs::write(
+        &cfg,
+        "[user]\n\tname = Test\n\temail = test@example.test\n[init]\n\tdefaultBranch = main\n\
+         [commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n",
+    )
+    .unwrap();
+    let vars: Vec<(OsString, OsString)> = vec![
+        ("GIT_CONFIG_GLOBAL".into(), cfg.into_os_string()),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+    ];
+    kiln_core::git::set_extra_env(vars.clone());
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        let done = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .envs(vars.iter().map(|(k, v)| (k, v)))
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+    let settings = Settings {
+        agent_command: "agent-x".into(),
+        ..Settings::default()
+    };
+    let mut scratch = |file: Option<&str>| {
+        let id = prepare_session_opts(
+            &env.ws,
+            &env.dirs,
+            &settings,
+            Path::new("kiln-hook"),
+            Binding::Scratch,
+            &repo,
+            &StartOptions::default(),
+        )
+        .unwrap()
+        .id
+        .to_string();
+        let now = OffsetDateTime::now_utc();
+        let prompt = format!(
+            "{{\"v\":1,\"ts\":\"{}\",\"session\":\"{id}\",\"payload\":{}}}\n",
+            format_ts(now),
+            json!({"hook_event_name": "UserPromptSubmit", "prompt": "go"})
+        );
+        append_line(&log(&env, &id), &prompt).unwrap();
+        if let Some(name) = file {
+            fs::write(repo.join(name), "new\n").unwrap();
+        }
+        let exit = KilnEvent::TerminalExited { code: Some(0) };
+        append_line(&log(&env, &id), &kiln_line(&id, now, &exit)).unwrap();
+        index
+            .sync_sessions_and_cards(&env.dirs, &[], &SyncOptions::default())
+            .unwrap();
+    };
+    scratch(None);
+    assert_eq!(stored(&env).len(), 0);
+    scratch(Some("new.txt"));
+    let made = stored(&env);
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].ticket, None);
+    assert_eq!(keys(&made[0]), ["dismiss"]);
+}
+
+#[test]
+fn figures_come_from_the_records() {
+    let (env, mut index) = ux();
+    usage(&env, S, "claude-sonnet-5-6");
+    run_session(&env, S, bound("ux-2"), Some("done"));
+    sync(&env, &mut index);
+    let made = stored(&env);
+    let f = facts(&made[0]);
+    assert_eq!(f.tokens, Some(1_100_000));
+    assert_eq!(f.cost_micros, Some(3_000_000));
+    assert_eq!(f.prices.as_deref(), Some("2026-12-24"));
+    assert_eq!(f.checks, None);
+}
+
+#[test]
+fn an_unpriced_model_leaves_cost_out() {
+    let (env, mut index) = ux();
+    usage(&env, S, "x-1");
+    run_session(&env, S, bound("ux-2"), Some("done"));
+    sync(&env, &mut index);
+    let made = stored(&env);
+    let f = facts(&made[0]);
+    assert_eq!(f.cost_micros, None);
+    assert_eq!(f.prices, None);
+    assert_eq!(f.tokens, Some(1_100_000));
+}
+
+#[test]
+fn unrelated_tickets_share_the_cost_once() {
+    let (env, mut index) = ux();
+    usage(&env, S, "claude-sonnet-5-6");
+    running(&env, S, bound("ux-2"));
+    let cards = hand(
+        &env,
+        &mut index,
+        S,
+        json!({"headline": "Two things", "outcome": "done", "parts": [
+            {"headline": "a", "outcome": "done", "ticket": "ux-1.1"},
+            {"headline": "b", "outcome": "done", "ticket": "ux-2"}]}),
+    );
+    assert_eq!(cards.len(), 2);
+    finish(&env, S);
+    sync(&env, &mut index);
+    let made = stored(&env);
+    assert_eq!(made.len(), 2);
+    assert_eq!(made[0].ticket.as_deref(), Some("ux-1.1"));
+    assert_eq!(made[1].ticket.as_deref(), Some("ux-2"));
+    assert_eq!(facts(&made[0]).cost_micros, Some(3_000_000));
+    assert!(!facts(&made[0]).shared);
+    assert_eq!(facts(&made[1]).cost_micros, None);
+    assert_eq!(facts(&made[1]).tokens, None);
+    assert!(facts(&made[1]).shared);
+}
+
+#[test]
+fn later_work_joins_until_got_it() {
+    let (env, mut index) = ux();
+    run_session(&env, S, bound("ux-2"), Some("one"));
+    sync(&env, &mut index);
+    run_session(&env, S2, bound("ux-2"), Some("two"));
+    sync(&env, &mut index);
+    let made = stored(&env);
+    assert_eq!(made.len(), 1);
+    assert_eq!(facts(&made[0]).sessions, [S, S2]);
+    assert_eq!(made[0].body_md, "two");
+    dismiss_at_test_time(&env, &made[0].id);
+    let third = "0000aaaaaaaa00000003";
+    run_session(&env, third, bound("ux-2"), Some("three"));
+    sync(&env, &mut index);
+    let made = stored(&env);
+    assert_eq!(made.len(), 2);
+    assert_eq!(facts(&made[1]).sessions, [third]);
+}
+
+#[test]
+fn a_stored_off_wins_but_a_hand_in_shows() {
+    let (env, mut index) = ux();
+    set_result_cards(&env.dirs, &env.ws, "ux-2", false).unwrap();
+    run_session(&env, S, bound("ux-2"), Some("done"));
+    sync(&env, &mut index);
+    assert_eq!(stored(&env).len(), 0);
+    running(&env, S2, bound("ux-2"));
+    hand(
+        &env,
+        &mut index,
+        S2,
+        json!({"headline": "Shown", "outcome": "done"}),
+    );
+    assert_eq!(stored(&env).len(), 1);
+}
+
+#[test]
+fn an_automatic_join_keeps_what_was_handed_in() {
+    let (env, mut index) = ux();
+    running(&env, S, bound("ux-2"));
+    hand(
+        &env,
+        &mut index,
+        S,
+        json!({"headline": "Built x", "outcome": "done"}),
+    );
+    finish(&env, S);
+    sync(&env, &mut index);
+    let body = stored(&env)[0].body_md.clone();
+    run_session(&env, S2, bound("ux-2"), Some("Other words"));
+    sync(&env, &mut index);
+    let made = stored(&env);
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].title, "Built x");
+    assert_eq!(made[0].body_md, body);
+    assert_eq!(made[0].meta["handed"], true);
+    let record = made[0].result.as_ref().unwrap();
+    assert_eq!(record.content.headline, "Built x");
+    assert_eq!(record.facts.sessions, [S, S2]);
+}
+
+#[test]
+fn a_deleted_ticket_falls_back() {
+    for (gone, binding, left) in [
+        ("ux-1.2", bound("ux-2"), Some("ux-2")),
+        ("ux-1.2", Binding::Scratch, None),
+    ] {
+        let (env, mut index) = ux();
+        running(&env, S, binding);
+        hand(
+            &env,
+            &mut index,
+            S,
+            json!({"headline": "h", "outcome": "done", "ticket": gone}),
+        );
+        fs::remove_file(env.path(&format!("{gone}.md"))).unwrap();
+        index.sync().unwrap();
+        finish(&env, S);
+        sync(&env, &mut index);
+        let made = stored(&env);
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].ticket.as_deref(), left);
+    }
+}
+
+#[test]
+fn a_resolve_waits_for_the_cards_lock() {
+    let (env, mut index) = ux();
+    fs::write(env.ws.root().join("shot.png"), b"\x89PNG\r\n\x1a\n0000").unwrap();
+    let draft = json!({"headline": "h", "outcome": "done",
+        "pictures": [{"path": "shot.png", "caption": "c"}]});
+    running(&env, S, bound("ux-2"));
+    let first = hand(&env, &mut index, S, draft.clone()).remove(0);
+    let picture = env
+        .ws
+        .root()
+        .join(".kiln/cards")
+        .join(&first.id)
+        .join("1.png");
+    assert!(picture.exists());
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .open(env.dirs.cards_file().with_extension("lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let (ws, dirs, id) = (env.ws.clone(), env.dirs.clone(), first.id.clone());
+    let resolve = std::thread::spawn(move || resolve_card(&ws, &dirs, &id, "dismiss").map(|_| ()));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let waited = !resolve.is_finished() && stored(&env)[0].resolved.is_none();
+    drop(lock);
+    resolve.join().unwrap().unwrap();
+    assert!(waited);
+    let second = hand(&env, &mut index, S, draft).remove(0);
+    assert_ne!(second.id, first.id);
+    assert!(picture.exists());
+}
+
+#[test]
+fn a_replaced_card_gains_attach_after_a_rebind() {
+    let (env, mut index) = ux();
+    running(&env, S, Binding::Scratch);
+    let first = hand(
+        &env,
+        &mut index,
+        S,
+        json!({"headline": "one", "outcome": "done"}),
+    )
+    .remove(0);
+    assert_eq!(keys(&first), ["dismiss"]);
+    let rebound = KilnEvent::SessionRebound {
+        binding: bound("ux-2"),
+    };
+    append_line(&log(&env, S), &kiln_line(S, ts(2), &rebound)).unwrap();
+    let second = hand(
+        &env,
+        &mut index,
+        S,
+        json!({"headline": "two", "outcome": "done"}),
+    )
+    .remove(0);
+    assert_eq!(second.id, first.id);
+    assert_eq!(second.ticket.as_deref(), Some("ux-2"));
+    assert_eq!(keys(&second), ["attach", "dismiss"]);
+    assert_eq!(stored(&env).len(), 1);
+}

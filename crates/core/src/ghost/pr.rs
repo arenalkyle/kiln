@@ -9,13 +9,17 @@ use crate::error::{Error, Result};
 use crate::git::worktree::{Worktree, Worktrees};
 use crate::git::{LONG, git};
 use crate::github::{NewPr, PrRef, PrState};
-use crate::index::{Index, IndexedTicket};
-use crate::settings::{Settings, write_atomic};
+use crate::index::{Index, IndexedTicket, workspace_hash};
+use crate::session::SessionId;
+use crate::settings::{MergeMethod, Settings, write_atomic};
 use crate::ticket::{State as TicketState, Ticket, is_agent_ready_with};
 use crate::trim_rules::failures_and_edges;
+use serde_json::json;
 
-use super::director::Director;
+use super::director::{Director, EVERY, State};
+use super::merge::repo_of;
 use super::stage::{Run, Todo};
+use super::{NO, STOPPED_META, YES, option, raise};
 
 /// Branches Kiln never pushes to, and merges into only where the project's rules allow it.
 pub const PROTECTED: [&str; 4] = ["main", "master", "development", "develop"];
@@ -111,6 +115,16 @@ pub(super) fn listed(director: &Director, run: &Run) -> Result<Worktree> {
         .ok_or_else(|| Error::Git(format!("{} has no worktree of Kiln's", run.ticket)))
 }
 
+fn rebasing(dir: &Path) -> Result<bool> {
+    for name in ["rebase-merge", "rebase-apply"] {
+        let path = run_git(dir, &["rev-parse", "--git-path", name])?;
+        if dir.join(path).exists() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The commit checked out in the worktree, only while that is the Ghost's branch.
 pub(super) fn tip(work: &Worktree) -> Result<String> {
     let head = run_git(&work.path, &["rev-parse", "HEAD"])?;
@@ -127,11 +141,22 @@ pub(super) fn tip(work: &Worktree) -> Result<String> {
     Ok(head)
 }
 
+pub fn pr_of<'a>(state: &'a State, run: &'a Run) -> Option<(u64, &'a str)> {
+    let own = |run: &'a Run| run.pr.as_deref().map(|url| (run.number, url));
+    own(run).or_else(|| own(state.runs.get(run.with.as_ref()?)?))
+}
+
+enum Group {
+    Ready,
+    Waits,
+    Stopped(String),
+}
+
 impl Director {
     /// Whether another sub-Ticket of the run's shared branch is still to be done.
-    fn group_pending(&self, settings: &Settings, run: &Run) -> Result<bool> {
+    fn group_pending(&self, settings: &Settings, run: &Run) -> Result<Group> {
         let Some(group) = &run.group else {
-            return Ok(false);
+            return Ok(Group::Ready);
         };
         let mut index = Index::open(self.ws(), self.dirs())?;
         index.sync()?;
@@ -143,15 +168,18 @@ impl Director {
             }
             match self.state().runs.get(&id) {
                 Some(r) if r.failed || matches!(r.todo, Todo::OpenPr | Todo::Watch) => {}
-                Some(_) => return Ok(true),
+                Some(r) if r.stopped && !r.running && r.cards.is_empty() => {
+                    return Ok(Group::Stopped(id));
+                }
+                Some(_) => return Ok(Group::Waits),
                 None => {
                     if self.coming(settings, &index, run, &child, &mut Vec::new())? {
-                        return Ok(true);
+                        return Ok(Group::Waits);
                     }
                 }
             }
         }
-        Ok(false)
+        Ok(Group::Ready)
     }
 
     /// Whether a sub-Ticket without a run will still come onto the shared branch: Ghosts may work
@@ -166,6 +194,14 @@ impl Director {
     ) -> Result<bool> {
         let id = ticket.id.to_string();
         if above.contains(&id) {
+            return Ok(false);
+        }
+        let stop = self.stop_requests();
+        if ticket.state != TicketState::NotStarted
+            || !index.children(&ticket.id)?.is_empty()
+            || stop.contains(EVERY)
+            || stop.contains(&id)
+        {
             return Ok(false);
         }
         let file = Ticket::read(&ticket.path)?;
@@ -194,6 +230,133 @@ impl Director {
         Ok(free)
     }
 
+    fn ask_about_stopped(&mut self, run: &Run, sibling: &str) -> Result<()> {
+        let Some(stopped) = self.state().runs.get(sibling) else {
+            return Ok(());
+        };
+        let session = stopped
+            .session
+            .as_deref()
+            .and_then(|s| SessionId::parse(s).ok())
+            .unwrap_or_else(SessionId::generate);
+        let parent = run.group.as_deref().unwrap_or_default();
+        let card = raise(
+            self.ws(),
+            self.dirs(),
+            (&session, sibling),
+            format!(
+                "The pull request of {parent} waits for {sibling}, which is stopped. Go on with \
+                 {sibling}?"
+            ),
+            String::new(),
+            json!({ "type": STOPPED_META }),
+            vec![
+                option(
+                    YES,
+                    "Go on",
+                    "The Ghost goes on and the pull request waits for it.",
+                ),
+                option(
+                    NO,
+                    "Open without it",
+                    "Its commits stay on the branch and are reviewed again with the others.",
+                ),
+            ],
+        )?;
+        if let Some(stopped) = self.run_mut(sibling) {
+            stopped.cards = vec![card];
+        }
+        self.save(sibling, "stopped, and the pull request waits for it")
+    }
+
+    fn leave_merged(&mut self, settings: &Settings, run: &Run, work: &Worktree) -> Result<bool> {
+        if run.group.is_none()
+            || run.number != 0
+            || repo_of(settings, run).method != MergeMethod::Squash
+        {
+            return Ok(false);
+        }
+        let target = if run.target.is_empty() {
+            default_branch(&work.repo)?
+        } else {
+            run.target.clone()
+        };
+        let onto = format!("refs/remotes/origin/{target}");
+        let within = |commit: &str, of: &str| {
+            run_git(&work.path, &["merge-base", "--is-ancestor", commit, of]).is_ok()
+        };
+        let Some(gh) = self.github() else {
+            return Ok(false);
+        };
+        let mut merged = Vec::new();
+        for leader in self.state().runs.values() {
+            if leader.group != run.group || !leader.merged || leader.number == 0 {
+                continue;
+            }
+            let pr = PrRef {
+                repo: leader.slug.clone(),
+                number: leader.number,
+            };
+            let view = gh.view(&pr).map_err(|e| Error::Card(e.to_string()))?;
+            if within(&view.head, "HEAD") {
+                merged.push(view.head);
+            }
+        }
+        if merged.is_empty() {
+            return Ok(false);
+        }
+        let base = fetch_branch(&work.repo, &target)?;
+        let Some(head) = merged.into_iter().find(|head| !within(head, &onto)) else {
+            return Ok(false);
+        };
+        if rebasing(&work.path)? {
+            return Err(Error::Git(
+                "a rebase is under way in the worktree".to_owned(),
+            ));
+        }
+        tip(work)?;
+        let args = ["rebase", "--no-autostash", "--onto", &onto, &head];
+        if let Err(e) = run_git(&work.path, &args) {
+            let began = rebasing(&work.path)?;
+            let unmerged = ["diff", "--name-only", "--diff-filter=U"];
+            let conflict = began && !run_git(&work.path, &unmerged)?.is_empty();
+            if began {
+                run_git(&work.path, &["rebase", "--abort"])?;
+            }
+            if !conflict {
+                return Err(e);
+            }
+            self.move_base(run, &base);
+            if let Some(run) = self.run_mut(&run.ticket) {
+                run.fix(format!(
+                    "The pull request of this branch was merged into {target} and the commits \
+                     since conflict with it. Run `git rebase --onto origin/{target} {head}`, \
+                     solve the conflicts and commit."
+                ));
+            }
+            self.save(&run.ticket, "conflicts with what was merged")?;
+            return Ok(true);
+        }
+        self.move_base(run, &base);
+        self.save(&run.ticket, "left the merged commits behind")?;
+        Ok(false)
+    }
+
+    fn move_base(&mut self, run: &Run, base: &str) {
+        let ids: Vec<String> = self
+            .state()
+            .runs
+            .values()
+            .filter(|r| r.group == run.group && !r.merged)
+            .map(|r| r.ticket.clone())
+            .collect();
+        for id in ids {
+            if let Some(run) = self.run_mut(&id) {
+                base.clone_into(&mut run.base);
+            }
+        }
+    }
+
     /// Pushes the reviewed commit and opens the run's pull request, or adds to the one there is.
     pub(super) fn open_pr(&mut self, settings: &Settings, ticket: &str) -> Result<()> {
         let Some(gh) = self.github() else {
@@ -205,10 +368,15 @@ impl Director {
         let Some(run) = self.state().runs.get(ticket).cloned() else {
             return Ok(());
         };
-        if self.group_pending(settings, &run)? {
-            return Ok(());
+        match self.group_pending(settings, &run)? {
+            Group::Ready => {}
+            Group::Waits => return Ok(()),
+            Group::Stopped(sibling) => return self.ask_about_stopped(&run, &sibling),
         }
         let work = listed(self, &run)?;
+        if self.leave_merged(settings, &run, &work)? {
+            return Ok(());
+        }
         let commit = tip(&work)?;
         if run.reviewed != commit {
             if let Some(run) = self.run_mut(ticket) {
@@ -358,7 +526,7 @@ impl Director {
         };
         let view = gh.view(&pr).map_err(|e| Error::Card(e.to_string()))?;
         match view.state {
-            PrState::Merged => return self.after_merge(settings, ticket, &view.base),
+            PrState::Merged => return self.after_merge(settings, ticket, &view),
             PrState::Closed => {
                 self.refresh_card(&run);
                 if let Some(run) = self.run_mut(ticket) {
@@ -422,7 +590,8 @@ impl Director {
             }
             let dir = self.dirs().data_dir().join("output").join("ghost-ci");
             std::fs::create_dir_all(&dir).map_err(|e| Error::io("create", &dir, e))?;
-            let path = dir.join(format!("{ticket}-{n}.txt"));
+            let ws = &workspace_hash(self.ws())[..8];
+            let path = dir.join(format!("{ticket}-{ws}-{n}.txt"));
             write_atomic(&path, log.as_bytes())?;
             let shown = path.display().to_string();
             text.push_str(&failures_and_edges(log, budget, &shown));

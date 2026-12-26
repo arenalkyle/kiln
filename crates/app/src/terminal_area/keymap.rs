@@ -269,12 +269,22 @@ pub const KEYMAP: &[KeyRow] = &[
         bound: || Box::new(FocusSessionBar),
         context: "TerminalArea",
     },
+    KeyRow {
+        name: "open_start_box",
+        group: "Terminals",
+        action: "Open the start box",
+        other: "ctrl-shift-k",
+        mac: "cmd-shift-k",
+        bound: || Box::new(OpenStartBox),
+        context: "TerminalArea",
+    },
 ];
 
 /// Registers the terminal key bindings. Call once at startup.
 pub fn bind_keys(cx: &mut App) {
     crate::file_view::bind_keys(cx);
     crate::close_prompt::bind_keys(cx);
+    crate::start_box::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("tab", crate::terminal_view::SendTab, Some("Terminal")),
         KeyBinding::new(
@@ -424,6 +434,13 @@ mod tests {
         let row = KEYMAP.iter().find(|r| r.action == "Focus the Session bar");
         let row = row.expect("a row");
         assert_eq!((row.other, row.mac), ("ctrl-shift-j", "cmd-shift-j"));
+    }
+
+    #[test]
+    fn the_start_box_key_is_ctrl_shift_k() {
+        let row = KEYMAP.iter().find(|r| r.name == "open_start_box");
+        let row = row.expect("a row");
+        assert_eq!((row.other, row.mac), ("ctrl-shift-k", "cmd-shift-k"));
     }
 
     #[test]

@@ -68,6 +68,51 @@ pub struct KitFor<'a> {
     pub home: Option<&'a Path>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    Yours,
+    Project,
+    Kiln,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentUse {
+    pub name: &'static str,
+    pub whose: Whose,
+    pub path: Option<PathBuf>,
+}
+
+pub fn agents_in_use(of: &KitFor<'_>) -> Vec<AgentUse> {
+    let taken = taken_names(of);
+    FILES
+        .iter()
+        .filter_map(|(file, _)| Some((*file, agent_of(file)?)))
+        .map(|(file, name)| {
+            if let Some((_, whose, path)) = taken.iter().find(|(t, ..)| t == name) {
+                return AgentUse {
+                    name,
+                    whose: *whose,
+                    path: Some(path.clone()),
+                };
+            }
+            let copied = matches!(user_copy(of.root, file, name), Ok(Some(_)));
+            let path = copied.then(|| {
+                let kit = of.root.join(".kiln").join("kit");
+                kit.join("agents").join(format!("{name}.md"))
+            });
+            AgentUse {
+                name,
+                whose: Whose::Kiln,
+                path,
+            }
+        })
+        .collect()
+}
+
+fn agent_of(file: &str) -> Option<&str> {
+    file.strip_prefix("agents/")?.strip_suffix(".md")
+}
+
 fn model_of<'a>(models: &'a Models, agent: &str) -> Option<&'a str> {
     match agent {
         "finder" => Some(&models.search),
@@ -94,7 +139,7 @@ fn with_model(text: &str, model: &str) -> String {
         .collect()
 }
 
-fn agent_names(dir: &Path, depth: usize, out: &mut Vec<String>) {
+fn agent_names(dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>) {
     let Ok(read) = fs::read_dir(dir) else {
         return;
     };
@@ -108,27 +153,34 @@ fn agent_names(dir: &Path, depth: usize, out: &mut Vec<String>) {
             && let Ok(text) = fs::read_to_string(&path)
             && let Some(name) = frontmatter_value(&text, "name")
         {
-            out.push(name);
+            out.push((name, path));
         }
     }
 }
 
 /// The names of the agents the user (in `claude_dir`) and the project around `cwd` have.
-fn taken_names(of: &KitFor<'_>) -> Vec<String> {
-    let mut names = Vec::new();
-    if let Some(dir) = of.claude_dir {
-        agent_names(&dir.join("agents"), AGENT_DEPTH, &mut names);
-    }
+fn taken_names(of: &KitFor<'_>) -> Vec<(String, Whose, PathBuf)> {
+    let mut project = Vec::new();
     for dir in of.cwd.ancestors() {
         if Some(dir) == of.home {
             break;
         }
-        agent_names(&dir.join(".claude").join("agents"), AGENT_DEPTH, &mut names);
+        agent_names(
+            &dir.join(".claude").join("agents"),
+            AGENT_DEPTH,
+            &mut project,
+        );
         if dir.join(".git").exists() {
             break;
         }
     }
-    names
+    let mut yours = Vec::new();
+    if let Some(dir) = of.claude_dir {
+        agent_names(&dir.join("agents"), AGENT_DEPTH, &mut yours);
+    }
+    let project = project.into_iter().map(|(n, p)| (n, Whose::Project, p));
+    let yours = yours.into_iter().map(|(n, p)| (n, Whose::Yours, p));
+    project.chain(yours).collect()
 }
 
 fn check_agent(text: &str, name: &str) -> std::result::Result<(), &'static str> {
@@ -217,6 +269,15 @@ fn raise(dirs: &Dirs, workspace: &str, file: &str, own: &str, copy: &str) -> Res
     store.append_created(&card)
 }
 
+pub(crate) fn built_version() -> String {
+    let all: String = FILES
+        .iter()
+        .flat_map(|(name, text)| [*name, *text])
+        .collect();
+    let hash = crate::proposals::sha(all.as_bytes());
+    format!("{}-{}", env!("CARGO_PKG_VERSION"), &hash[..12])
+}
+
 /// Writes the Kit for a Session and says where it is.
 pub fn write(dirs: &Dirs, settings: &Settings, of: &KitFor<'_>) -> Result<Kit> {
     let taken = taken_names(of);
@@ -226,10 +287,7 @@ pub fn write(dirs: &Dirs, settings: &Settings, of: &KitFor<'_>) -> Result<Kit> {
     let mut copies = Vec::new();
     let mut as_built = true;
     for (file, own) in FILES {
-        let Some(name) = file
-            .strip_prefix("agents/")
-            .and_then(|f| f.strip_suffix(".md"))
-        else {
+        let Some(name) = agent_of(file) else {
             files.push((file, own.to_owned()));
             continue;
         };
@@ -240,7 +298,7 @@ pub fn write(dirs: &Dirs, settings: &Settings, of: &KitFor<'_>) -> Result<Kit> {
         if let Some(copy) = &copy {
             copies.push((file, own, copy.clone()));
         }
-        if taken.iter().any(|t| t == name) {
+        if taken.iter().any(|(t, ..)| t == name) {
             agents.push(name.to_owned());
             as_built = false;
             continue;
@@ -311,6 +369,16 @@ mod tests {
                 home: None,
             };
             write(&self.dirs, settings, &of).unwrap()
+        }
+
+        fn uses(&self) -> Vec<AgentUse> {
+            agents_in_use(&KitFor {
+                root: &self.root,
+                workspace: "ws",
+                claude_dir: Some(&self.claude),
+                cwd: &self.repo,
+                home: None,
+            })
         }
 
         fn put(&self, path: &Path, text: &str) {
@@ -401,6 +469,55 @@ mod tests {
         assert!(!kit.dir.join("agents/finder.md").exists());
         assert!(!kit.dir.join("agents/runner.md").exists());
         assert!(kit.dir.join("agents/builder.md").exists());
+    }
+
+    fn agent(name: &str) -> String {
+        format!("---\nname: {name}\ndescription: d\n---\n")
+    }
+
+    fn used(name: &'static str, whose: Whose, path: Option<PathBuf>) -> AgentUse {
+        AgentUse { name, whose, path }
+    }
+
+    #[test]
+    fn each_agent_says_whose_is_used() {
+        let env = Env::new();
+        let builder = env.claude.join("agents").join("b.md");
+        let reviewer = env.repo.join(".claude").join("agents").join("r.md");
+        env.put(&builder, &agent("builder"));
+        env.put(&reviewer, &agent("reviewer"));
+        assert_eq!(
+            env.uses(),
+            [
+                used("finder", Whose::Kiln, None),
+                used("runner", Whose::Kiln, None),
+                used("builder", Whose::Yours, Some(builder)),
+                used("reviewer", Whose::Project, Some(reviewer)),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_projects_agent_wins_over_yours() {
+        let env = Env::new();
+        let yours = env.claude.join("agents").join("builder.md");
+        let projects = env.repo.join(".claude").join("agents").join("builder.md");
+        env.put(&yours, &agent("builder"));
+        env.put(&projects, &agent("builder"));
+        assert_eq!(
+            env.uses().get(2),
+            Some(&used("builder", Whose::Project, Some(projects)))
+        );
+    }
+
+    #[test]
+    fn a_workspace_copy_is_kilns_with_its_path() {
+        let env = Env::new();
+        env.put(&env.copy_path(), COPY);
+        assert_eq!(
+            env.uses().first(),
+            Some(&used("finder", Whose::Kiln, Some(env.copy_path())))
+        );
     }
 
     #[test]

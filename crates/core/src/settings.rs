@@ -6,6 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,20 @@ fn font_size_in_range<'de, D: serde::Deserializer<'de>>(
 
 /// Default for Settings `trim_output_chars`, and what it may be.
 pub const DEFAULT_TRIM_OUTPUT_CHARS: u32 = 8000;
+pub const DEFAULT_STATUS_BAR_TEXT: u32 = 12;
+pub const STATUS_BAR_TEXT_MIN: u32 = 11;
+pub const STATUS_BAR_TEXT_MAX: u32 = 18;
+
+fn status_text_in_range<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<u32, D::Error> {
+    let size = match toml::Value::deserialize(d)? {
+        toml::Value::Integer(n) => n,
+        _ => return Ok(DEFAULT_STATUS_BAR_TEXT),
+    };
+    Ok(size.clamp(STATUS_BAR_TEXT_MIN.into(), STATUS_BAR_TEXT_MAX.into()) as u32)
+}
+
 pub const TRIM_OUTPUT_CHARS_RANGE: RangeInclusive<u32> = 1000..=1_000_000;
 /// Default for Settings `fresh_suggest_tokens`; the range also holds for each model's value.
 pub const DEFAULT_FRESH_SUGGEST_TOKENS: u64 = 200_000;
@@ -120,6 +135,15 @@ impl Default for PanelSides {
             extra: toml::Table::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TopBar {
+    pub order: Vec<String>,
+    pub hidden: Vec<String>,
+    #[serde(flatten)]
+    pub extra: toml::Table,
 }
 
 /// One of `[[accounts]]`: a further Claude account (ADR-0019).
@@ -210,7 +234,7 @@ impl Default for Models {
             search: "haiku".into(),
             run: "haiku".into(),
             build: "sonnet".into(),
-            review: "sonnet".into(),
+            review: "haiku".into(),
             hard: "opus".into(),
             retro: "haiku".into(),
             extra: toml::Table::new(),
@@ -348,6 +372,15 @@ const RULES: &[Rule] = &[
     ("panel_sides.diff", is::<Side>),
     ("panel_sides.todo", is::<Side>),
     ("panel_sides.ghosts", is::<Side>),
+    ("top_bar", toml::Value::is_table),
+    ("top_bar.order", toml::Value::is_array),
+    ("top_bar.order.[]", is::<String>),
+    ("top_bar.hidden", toml::Value::is_array),
+    ("top_bar.hidden.[]", is::<String>),
+    ("first_account_name", is::<String>),
+    ("status_bar_text", toml::Value::is_integer),
+    ("result_cards", is::<bool>),
+    ("tree_pages", is::<bool>),
     ("accounts", toml::Value::is_array),
     ("accounts.[]", is::<Account>),
     ("pinned_folders", toml::Value::is_array),
@@ -544,18 +577,12 @@ pub struct Settings {
     pub reviewer_command: Option<String>,
     /// A review that runs longer than this is killed and recorded as failed.
     pub review_timeout_secs: u64,
-    /// Command that writes the Catch-up brief's summaries: the prompt on stdin, the answer on
-    /// stdout. Blank means `claude -p` without tools; `off` turns summaries off.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub summary_command: Option<String>,
     /// Command for "Open in external editor" (`{path}` is replaced, else the path is appended).
     /// Blank means the system's default application.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub editor_command: String,
     pub done_retention_days: u32,
     pub external_prefixes: Vec<ExternalPrefix>,
-    /// Raise a result Info card when a Scratch Session ends (off by default).
-    pub scratch_result_cards: bool,
     /// Desktop notifications when a Claude Session needs the user (on by default).
     pub notifications: bool,
     /// Also when a Claude Session finishes its turn; only while `notifications` is on.
@@ -594,6 +621,12 @@ pub struct Settings {
     /// Keys the user changed, by action name.
     pub shortcuts: BTreeMap<String, String>,
     pub panel_sides: PanelSides,
+    pub top_bar: TopBar,
+    pub first_account_name: String,
+    #[serde(deserialize_with = "status_text_in_range")]
+    pub status_bar_text: u32,
+    pub result_cards: bool,
+    pub tree_pages: bool,
     /// Claude accounts besides the one of `~/.claude`.
     pub accounts: Vec<Account>,
     /// Folders kept at the top of the start box.
@@ -632,12 +665,10 @@ impl Default for Settings {
             reviewer_cli: ReviewerCli::None,
             reviewer_command: None,
             review_timeout_secs: DEFAULT_REVIEW_TIMEOUT_SECS,
-            summary_command: None,
             editor_command: String::new(),
             done_retention_days: 30,
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             external_prefixes: Vec::new(),
-            scratch_result_cards: false,
             notifications: true,
             notify_when_finished: true,
             claude_scrollback: true,
@@ -654,6 +685,11 @@ impl Default for Settings {
             status_bar_hidden: Vec::new(),
             shortcuts: BTreeMap::new(),
             panel_sides: PanelSides::default(),
+            top_bar: TopBar::default(),
+            first_account_name: String::new(),
+            status_bar_text: DEFAULT_STATUS_BAR_TEXT,
+            result_cards: true,
+            tree_pages: false,
             accounts: Vec::new(),
             pinned_folders: Vec::new(),
             folder_accounts: BTreeMap::new(),
@@ -785,7 +821,9 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.{}.{call}.tmp", std::process::id()));
     let write = || -> std::io::Result<()> {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(bytes)?;
@@ -970,6 +1008,10 @@ pinned_folders = ["a/b"]
 trim_output = false
 trim_output_chars = 9000
 fresh_suggest_tokens = 150000
+first_account_name = "Home"
+status_bar_text = 14
+result_cards = false
+tree_pages = true
 
 [shortcuts]
 new_shell = "ctrl-alt-t"
@@ -1028,6 +1070,10 @@ port = 4123
 keep_awake = false
 notify_off = ["question"]
 ntfy = "https://example.test/topic"
+
+[top_bar]
+order = ["ghosts", "todo"]
+hidden = ["todo"]
 "##;
 
     fn load_text(text: &str) -> (tempfile::TempDir, PathBuf, Settings) {
@@ -1214,5 +1260,76 @@ ntfy = "https://example.test/topic"
         Settings::default().save_to(&dirs).unwrap();
         assert!(dir.path().join("cfg").join("settings.toml").is_file());
         assert_eq!(Settings::load_from(&dirs).unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn the_new_keys_have_their_defaults() {
+        let s = Settings::default();
+        assert_eq!(s.first_account_name, "");
+        assert!(s.top_bar.order.is_empty() && s.top_bar.hidden.is_empty());
+        assert_eq!(s.status_bar_text, 12);
+        assert!(s.result_cards);
+        assert!(!s.tree_pages);
+        assert_eq!(s.models.review, "haiku");
+        assert_eq!(s.models.build, "sonnet");
+    }
+
+    #[test]
+    fn the_new_keys_make_a_round_trip() {
+        let text = "first_account_name = \"Home\"\nstatus_bar_text = 14\nresult_cards = false\n\
+                    tree_pages = true\n[top_bar]\norder = [\"ghosts\", \"bogus\"]\n\
+                    hidden = [\"todo\"]\nlater = 1\n";
+        let (_dir, path, s) = load_text(text);
+        s.save(&path).unwrap();
+        let again = Settings::load(&path).unwrap();
+        assert_eq!(again, s);
+        assert_eq!(again.first_account_name, "Home");
+        assert_eq!(again.status_bar_text, 14);
+        assert!(!again.result_cards && again.tree_pages);
+        assert_eq!(again.top_bar.order, ["ghosts", "bogus"]);
+        assert_eq!(again.top_bar.hidden, ["todo"]);
+        assert_eq!(again.top_bar.extra["later"].as_integer(), Some(1));
+    }
+
+    #[test]
+    fn status_bar_text_is_clamped() {
+        for (value, clamped) in [(5, 11), (-3, 11), (18, 18), (40, 18)] {
+            let (_dir, _path, s) = load_text(&format!("status_bar_text = {value}\n"));
+            assert_eq!(s.status_bar_text, clamped, "{value}");
+            assert!(s.unusable_keys().is_empty(), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_status_bar_text_that_is_not_a_whole_number_reads_as_12() {
+        let (_dir, path, s) = load_text("status_bar_text = 14.5\n");
+        assert_eq!(s.status_bar_text, 12);
+        assert_eq!(s.unusable_keys(), ["status_bar_text"]);
+        s.save(&path).unwrap();
+        assert_eq!(written(&path)["status_bar_text"].as_float(), Some(14.5));
+    }
+
+    #[test]
+    fn a_written_review_model_is_kept() {
+        let (_dir, _path, s) = load_text("[models]\nreview = \"sonnet\"\n");
+        assert_eq!(s.models.review, "sonnet");
+    }
+
+    #[test]
+    fn an_old_summary_command_loads_and_is_kept() {
+        let (_dir, path, s) = load_text("summary_command = \"claude -p\"\nid_prefix = \"AB\"\n");
+        assert!(s.unusable_keys().is_empty());
+        assert_eq!(s.id_prefix, "AB");
+        let kept = s.extra.get("summary_command").and_then(|v| v.as_str());
+        assert_eq!(kept, Some("claude -p"));
+        s.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("summary_command = \"claude -p\""), "{saved}");
+    }
+
+    #[test]
+    fn the_old_scratch_result_cards_key_leaves_result_cards_on() {
+        let (_dir, _path, s) = load_text("scratch_result_cards = true\n");
+        assert!(s.result_cards);
     }
 }

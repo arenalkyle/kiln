@@ -4,23 +4,29 @@
 //! no path is ever taken from a request.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Entity};
+use kiln_core::Dirs;
 use kiln_core::cards::{
     ANSWER_TEXT_CHARS, ANSWERED_FROM, Card, CardOption, CardStore, DECISION_META, DECLINE, OTHER,
-    visible_cards,
+    counts, visible_cards,
 };
 use kiln_core::events::{append_line, format_ts};
-use kiln_core::ghost::director::{load_state, request_stop};
+use kiln_core::ghost::director::{load_runs, request_stop};
 use kiln_core::ghost::{self, is_permission_request};
 use kiln_core::pr_card::{self, PrFacts, Seen};
-use kiln_core::ticket::{Ticket, is_agent_ready};
+use kiln_core::result_record::{Content, Picture, ResultRecord};
+use kiln_core::ticket::{
+    AGENT_READY_YES, Ticket, ghost_state, is_agent_ready, is_agent_ready_request,
+    request_agent_ready,
+};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::todo::{self, Band, ItemRef, Op};
 use kiln_core::usage::Limit;
+use kiln_core::workspace::KILN_DIR;
 use serde_json::{Value, json};
 
 use crate::cards_model::is_save;
@@ -28,6 +34,7 @@ use crate::phone::Hub;
 use crate::phone::pair::{Device, hex, random};
 use crate::phone::push::Subscription;
 use crate::phone::redact::Roots;
+use crate::result_view::result_view;
 use crate::terminal_area::{Done, PhoneView, TerminalArea};
 
 /// Work for the UI thread.
@@ -40,6 +47,8 @@ pub type Door = Arc<Mutex<Option<flume::Sender<Job>>>>;
 const CONFIRM_FOR: Duration = Duration::from_secs(30);
 /// How many second presses may be waited for at once.
 const CONFIRMS: usize = 32;
+const ACCEPTED: &str = "202 Accepted";
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
 /// How long the app may take to say what it shows, or to write.
 const APP_TIME: Duration = Duration::from_secs(10);
 /// How long Merge and Discard may take, which ask GitHub several times.
@@ -48,6 +57,7 @@ const GITHUB_TIME: Duration = Duration::from_secs(90);
 const TODO_CHARS: usize = ANSWER_TEXT_CHARS;
 /// The largest picture that is sent.
 const PICTURE_BYTES: u64 = 4 * 1024 * 1024;
+const RESULT_PICTURE_BYTES: u64 = 5 * 1024 * 1024;
 
 /// Serves the phone from `area`, the app's terminals and their cards.
 pub fn attach(area: &Entity<TerminalArea>, cx: &mut App) {
@@ -96,6 +106,14 @@ fn unavailable() -> Reply {
     refuse("503 Service Unavailable", "Kiln is not ready.")
 }
 
+fn still_working() -> Reply {
+    refuse(ACCEPTED, "Kiln is still working on it.")
+}
+
+fn busy() -> Reply {
+    refuse("409 Conflict", "This is being done already.")
+}
+
 fn send(hub: &Hub, job: Job) -> Result<(), Reply> {
     let door = hub.door.lock().unwrap_or_else(PoisonError::into_inner);
     let sent = door.as_ref().is_some_and(|d| d.send(job).is_ok());
@@ -138,17 +156,33 @@ fn act<T: Send + 'static>(
         Ok(Ok(value)) => Ok(value),
         Ok(Err(why)) => Err(refuse("409 Conflict", why)),
         // The app's queue turns away a repeat of what it is doing.
-        Err(flume::RecvTimeoutError::Disconnected) => {
-            Err(refuse("409 Conflict", "This is being done already."))
-        }
-        Err(flume::RecvTimeoutError::Timeout) => {
-            Err(refuse("202 Accepted", "Kiln is still working on it."))
-        }
+        Err(flume::RecvTimeoutError::Disconnected) => Err(busy()),
+        Err(flume::RecvTimeoutError::Timeout) => Err(still_working()),
     }
 }
 
+fn logged<T>(
+    dirs: &Dirs,
+    phone: &Device,
+    what: &str,
+    target: &str,
+    more: Value,
+    done: Result<T, Reply>,
+) -> Result<T, Reply> {
+    match &done {
+        Ok(_) => record(dirs, phone, what, target, more),
+        Err(refusal) if refusal.status == ACCEPTED => {
+            let mut more = more;
+            more["pending"] = Value::from(true);
+            record(dirs, phone, what, target, more);
+        }
+        Err(_) => {}
+    }
+    done
+}
+
 /// Puts what a phone did into the event log: `phone.jsonl` in local app data.
-fn record(view: &PhoneView, phone: &Device, what: &str, target: &str, more: Value) {
+fn record(dirs: &Dirs, phone: &Device, what: &str, target: &str, more: Value) {
     let mut line = json!({
         "v": 1,
         "ts": format_ts(OffsetDateTime::now_utc()),
@@ -160,10 +194,7 @@ fn record(view: &PhoneView, phone: &Device, what: &str, target: &str, more: Valu
         line.extend(more.clone());
     }
     // What was done stands whether or not it can be noted.
-    let _ = append_line(
-        &view.dirs.data_dir().join("phone.jsonl"),
-        &format!("{line}\n"),
-    );
+    let _ = append_line(&dirs.data_dir().join("phone.jsonl"), &format!("{line}\n"));
 }
 
 struct Confirm {
@@ -230,6 +261,7 @@ fn offered(card: &Card) -> Vec<&CardOption> {
 fn needs_second(card: &Card, option: &str) -> bool {
     pr_card::is_pr(card) && [pr_card::MERGE, pr_card::DISCARD].contains(&option)
         || is_permission_request(card) && option == ghost::YES
+        || is_agent_ready_request(card) && option == AGENT_READY_YES
 }
 
 /// Who answered the resolved `card`, and what.
@@ -303,24 +335,23 @@ fn answer(hub: &Hub, phone: &Device, id: &str, body: &Value) -> Result<Reply, Re
             a.answer_card_telling(&card_id, &key, text, Some(from), done, cx);
         })
     };
-    let done = match done {
+    let session = card.session.as_ref().map(|s| s.as_str());
+    let more = json!({ "option": option, "session": session });
+    let done = match logged(&view.dirs, phone, "answer", &card.id, more, done) {
         Ok(done) => done,
         // Someone else may have been first.
         Err(refusal) => {
-            return Err(match card_of(&view, id) {
-                Ok(now) if !now.is_open() => answered(&now),
-                _ => refusal,
-            });
+            let until = Instant::now() + APP_TIME;
+            let dropped = refusal.body == busy().body;
+            loop {
+                match card_of(&view, id) {
+                    Ok(now) if !now.is_open() => return Err(answered(&now)),
+                    _ if dropped && Instant::now() < until => std::thread::sleep(LOOK_AGAIN),
+                    _ => return Err(refusal),
+                }
+            }
         }
     };
-    let session = card.session.as_ref().map(|s| s.as_str());
-    record(
-        &view,
-        phone,
-        "answer",
-        &card.id,
-        json!({ "option": option, "session": session }),
-    );
     // A pull request card can stay open, with a note.
     let note = PrFacts::of(&done)
         .filter(|_| done.is_open())
@@ -338,10 +369,11 @@ fn put_aside(hub: &Hub, phone: &Device, id: &str, body: &Value) -> Result<Reply,
         return Err(answered(&card));
     }
     let card_id = card.id.clone();
-    act(hub, APP_TIME, move |a, done, cx| {
+    let done = act(hub, APP_TIME, move |a, done, cx| {
         a.put_card_aside_telling(&card_id, on, done, cx);
-    })?;
-    record(&view, phone, "put aside", &card.id, json!({ "on": on }));
+    });
+    let more = json!({ "on": on });
+    logged(&view.dirs, phone, "put aside", &card.id, more, done)?;
     Ok(ok(&json!({})))
 }
 
@@ -351,13 +383,38 @@ fn stop_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> {
         .get("ticket")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let state = load_state(&view.dirs).map_err(|_| unavailable())?;
-    if !state.runs.contains_key(ticket) {
+    has_run(&view, ticket)?;
+    request_stop(&view.dirs, Some(&view.ws), ticket).map_err(|_| unavailable())?;
+    record(&view.dirs, phone, "stop ghost", ticket, json!({}));
+    Ok(ok(&json!({})))
+}
+
+fn has_run(view: &PhoneView, ticket: &str) -> Result<(), Reply> {
+    let runs = load_runs(&view.dirs).map_err(|_| unavailable())?;
+    runs.iter()
+        .any(|r| r.ticket == ticket && of_workspace(&r.workspace, &view.workspace))
+        .then_some(())
+        .ok_or_else(missing)
+}
+
+fn allow_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> {
+    let view = view(hub)?;
+    let ticket = body
+        .get("ticket")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    has_run(&view, ticket)?;
+    let file = view.ws.tickets_dir().join(format!("{ticket}.md"));
+    if !file.is_file() {
         return Err(missing());
     }
-    request_stop(&view.dirs, ticket).map_err(|_| unavailable())?;
-    record(&view, phone, "stop ghost", ticket, json!({}));
-    Ok(ok(&json!({})))
+    if !view.tickets {
+        return Err(refuse("409 Conflict", "Turn on Tickets in Settings first."));
+    }
+    let read = Ticket::read(&file).map_err(|_| unavailable())?;
+    let card = request_agent_ready(&view.dirs, &view.ws, &read, None).map_err(|_| unavailable())?;
+    record(&view.dirs, phone, "ask to allow", ticket, json!({}));
+    Ok(ok(&json!({ "card": card.id })))
 }
 
 /// What the panel's start does, with no second request, like it. The Ticket must still be
@@ -382,27 +439,32 @@ fn start_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> 
         ));
     }
     let id = ticket.clone();
-    let started = act(hub, APP_TIME, move |a, done, _| done(a.start_ghost(&id)))?;
+    let started = act(hub, APP_TIME, move |a, done, _| done(a.start_ghost(&id)));
     // The director may be in the middle of a step's start, which fetches.
-    match started.recv_timeout(GITHUB_TIME) {
-        Ok(done) => done.map_err(|why| refuse("409 Conflict", why))?,
+    let started = started.and_then(|started| match started.recv_timeout(GITHUB_TIME) {
+        Ok(done) => done.map_err(|why| refuse("409 Conflict", why)),
         Err(flume::RecvTimeoutError::Disconnected) => {
-            return Err(refuse("409 Conflict", "Ghosts are not being directed"));
+            Err(refuse("409 Conflict", "Ghosts are not being directed"))
         }
-        Err(flume::RecvTimeoutError::Timeout) => {
-            return Err(refuse("202 Accepted", "Kiln is still working on it."));
-        }
-    }
-    record(&view, phone, "start ghost", &ticket, json!({}));
+        Err(flume::RecvTimeoutError::Timeout) => Err(still_working()),
+    });
+    logged(
+        &view.dirs,
+        phone,
+        "start ghost",
+        &ticket,
+        json!({}),
+        started,
+    )?;
     Ok(ok(&json!({})))
 }
 
 fn todo_write(hub: &Hub, phone: &Device, what: &str, text: &str, op: Op) -> Result<Reply, Reply> {
     let view = view(hub)?;
-    act(hub, APP_TIME, move |a, done, cx| {
+    let done = act(hub, APP_TIME, move |a, done, cx| {
         a.change_todo(op, done, cx)
-    })?;
-    record(&view, phone, what, text, json!({}));
+    });
+    logged(&view.dirs, phone, what, text, json!({}), done)?;
     Ok(ok(&json!({})))
 }
 
@@ -473,10 +535,10 @@ fn card_json(card: &Card, roots: &Roots) -> Value {
         .map(|o| {
             json!({
                 "key": o.key,
-                "label": o.label,
-                "gives": o.gives,
-                "gets": o.gets,
-                "effect": o.effect,
+                "label": told(&o.label),
+                "gives": o.gives.as_deref().map(told),
+                "gets": o.gets.as_deref().map(told),
+                "effect": o.effect.as_deref().map(told),
                 "recommended": o.recommended,
                 "confirm": needs_second(card, &o.key),
             })
@@ -487,8 +549,8 @@ fn card_json(card: &Card, roots: &Roots) -> Value {
         .files
         .iter()
         .map(|f| match f.line {
-            Some(line) => format!("{}:{line}", short_path(&f.path)),
-            None => short_path(&f.path),
+            Some(line) => told(&format!("{}:{line}", short_path(&f.path))),
+            None => told(&short_path(&f.path)),
         })
         .collect();
     let pr = PrFacts::of(card).map(|f| {
@@ -511,7 +573,9 @@ fn card_json(card: &Card, roots: &Roots) -> Value {
             "after": f.after.is_some(),
         })
     });
-    let script = card.meta["draft"].as_str().map(short_path);
+    let script = card.meta["draft"].as_str().map(|p| told(&short_path(p)));
+    let mock = card.evidence.mock.as_ref().map(|m| told(&m.title));
+    let result = card.result.as_ref().map(|r| result_json(card, r, &told));
     json!({
         "id": card.id,
         "kind": card.kind.as_str(),
@@ -532,8 +596,95 @@ fn card_json(card: &Card, roots: &Roots) -> Value {
             "diff": card.evidence.diff,
             "image": card.evidence.image.is_some(),
             "script": script,
+            "mock": mock,
         },
         "pr": pr,
+        "result": result,
+    })
+}
+
+fn result_json(card: &Card, record: &ResultRecord, told: &dyn Fn(&str) -> String) -> Value {
+    let view = result_view(card, OffsetDateTime::now_utc());
+    let boxes: Vec<String> = view
+        .boxes
+        .iter()
+        .map(|kind| format!("{kind:?}").to_lowercase())
+        .collect();
+    let pairs = |lines: &[(String, String)]| -> Vec<[String; 2]> {
+        lines.iter().map(|(a, b)| [told(a), told(b)]).collect()
+    };
+    let parts: Vec<Value> = view
+        .parts
+        .iter()
+        .filter_map(|row| {
+            let part = record.parts.get(row.at)?;
+            let mut out = content_json(&part.content, row.at + 1, told);
+            out["ticket"] = json!(part.ticket.as_deref().map(told));
+            out["label"] = json!(part.label.as_deref().map(told));
+            out["state"] = json!(part.state);
+            out["at"] = json!(row.at);
+            Some(out)
+        })
+        .collect();
+    let mut out = content_json(&record.content, 0, told);
+    out["headline"] = json!(told(&view.headline));
+    out["boxes"] = json!(boxes);
+    out["ticket"] = json!(view.ticket.as_deref().map(told));
+    out["message"] = json!(view.message.as_deref().map(told));
+    out["quiet_facts"] = json!(view.quiet_facts.as_deref().map(told));
+    out["cost_lines"] = json!(pairs(&view.cost_lines));
+    out["check_lines"] = json!(pairs(&view.check_lines));
+    out["tree"] = json!(record.tree);
+    out["parts"] = json!(parts);
+    out
+}
+
+fn content_json(content: &Content, p: usize, told: &dyn Fn(&str) -> String) -> Value {
+    let lines = |lines: &[String]| -> Vec<String> { lines.iter().map(|l| told(l)).collect() };
+    let numbers: Vec<Value> = content
+        .numbers
+        .iter()
+        .map(|n| {
+            json!({
+                "label": told(&n.label),
+                "before": n.before.as_deref().map(told),
+                "after": told(&n.after),
+            })
+        })
+        .collect();
+    let number =
+        |file: &str| -> Option<u64> { Path::new(file).file_stem()?.to_str()?.parse().ok() };
+    let pictures: Vec<Value> = content
+        .pictures
+        .iter()
+        .enumerate()
+        .map(|(n, picture)| match picture {
+            Picture::One { file, caption } => json!({
+                "caption": told(caption),
+                "slot": format!("r-{p}-{n}-one"),
+                "number": number(file),
+            }),
+            Picture::Pair {
+                before,
+                after,
+                caption,
+            } => json!({
+                "caption": told(caption),
+                "before": format!("r-{p}-{n}-before"),
+                "after": format!("r-{p}-{n}-after"),
+                "numbers": [number(before), number(after)],
+            }),
+        })
+        .collect();
+    json!({
+        "headline": told(&content.headline),
+        "outcome": content.outcome,
+        "added": lines(&content.added),
+        "removed": lines(&content.removed),
+        "changed": lines(&content.changed),
+        "numbers": numbers,
+        "notes": lines(&content.notes),
+        "pictures": pictures,
     })
 }
 
@@ -552,7 +703,7 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
         let open = log
             .cards
             .into_iter()
-            .filter(|c| c.is_open() && c.workspace == view.workspace)
+            .filter(|c| counts(c) && c.workspace == view.workspace)
             .collect();
         let cards: Vec<Value> = visible_cards(open, view.tickets)
             .iter()
@@ -560,14 +711,25 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
             .collect();
         all.push(("cards", Value::from(cards)));
     }
-    if let Ok(state) = load_state(&view.dirs) {
-        let ghosts: Vec<Value> = state
-            .runs
-            .values()
+    if let Ok(runs) = load_runs(&view.dirs) {
+        let ghosts: Vec<Value> = runs
+            .iter()
+            .filter(|r| of_workspace(&r.workspace, &view.workspace))
             .map(|r| {
+                let pr = r.pr.as_deref().map(|pr| {
+                    if pr.starts_with("https://") {
+                        pr.to_owned()
+                    } else {
+                        roots.scrub(pr, &[])
+                    }
+                });
+                let file = view.ws.tickets_dir().join(format!("{}.md", r.ticket));
+                let allowed = Ticket::read(&file)
+                    .is_ok_and(|t| ghost_state(&view.dirs, &view.ws, &t).allowed);
                 json!({
+                    "allowed": allowed,
                     "ticket": r.ticket,
-                    "title": r.title,
+                    "title": roots.scrub(&r.title, &[]),
                     "stage": r.stage().name(),
                     "label": r.stage().label(),
                     "running": r.running,
@@ -575,7 +737,7 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
                     "failed": r.failed,
                     "tokens": r.tokens.values().sum::<u64>(),
                     "cards": r.cards,
-                    "pr": r.pr,
+                    "pr": pr,
                 })
             })
             .collect();
@@ -586,7 +748,8 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
         .iter()
         .map(|w| {
             let asks = roots.scrub(&w.message, &[]);
-            json!({ "session": w.session, "label": w.label, "asks": asks })
+            let label = roots.scrub(&w.label, &[]);
+            json!({ "session": w.session, "label": label, "asks": asks })
         })
         .collect();
     all.push(("sessions", Value::from(waiting)));
@@ -614,6 +777,29 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
     all
 }
 
+/// Whether a Ghost run of the Workspace `run` is one of the `open` one. A run from before runs
+/// named their Workspace counts as one of it.
+fn of_workspace(run: &str, open: &str) -> bool {
+    run.is_empty() || run == open
+}
+
+/// Whether reading `path` would ask another computer or a device: a share or a pipe, but not a
+/// drive written with Windows' long path prefix.
+fn is_network_path(path: &str) -> bool {
+    if path.starts_with(r"\??\UNC\") {
+        return true;
+    }
+    let mut chars = path.chars();
+    let separator = |c: Option<char>| matches!(c, Some('/' | '\\'));
+    if !(separator(chars.next()) && separator(chars.next())) {
+        return false;
+    }
+    !matches!(
+        chars.as_str().as_bytes(),
+        [b'?', b'/' | b'\\', letter, b':', ..] if letter.is_ascii_alphabetic()
+    )
+}
+
 /// The content type of a picture, by how it begins.
 fn picture_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -631,14 +817,17 @@ fn picture_type(bytes: &[u8]) -> Option<&'static str> {
 
 /// The file at `path` when it is a picture of a size to send. An agent names these paths, so
 /// nothing but a picture ever leaves.
-fn read_picture(path: &Path) -> Option<Reply> {
+fn read_picture(path: &Path, limit: u64) -> Option<Reply> {
+    if reaches_network(path) {
+        return None;
+    }
     if !path.is_absolute() || !std::fs::metadata(path).ok()?.is_file() {
         return None;
     }
     let mut body = Vec::new();
     let file = std::fs::File::open(path).ok()?;
-    file.take(PICTURE_BYTES + 1).read_to_end(&mut body).ok()?;
-    if body.len() as u64 > PICTURE_BYTES {
+    file.take(limit + 1).read_to_end(&mut body).ok()?;
+    if body.len() as u64 > limit {
         return None;
     }
     Some(Reply {
@@ -648,16 +837,65 @@ fn read_picture(path: &Path) -> Option<Reply> {
     })
 }
 
+fn reaches_network(path: &Path) -> bool {
+    let network = |p: &Path| is_network_path(&p.to_string_lossy());
+    network(path) || std::fs::read_link(path).is_ok_and(|to| network(&to))
+}
+
+fn result_picture(folder: &Path, record: &ResultRecord, slot: &str) -> Option<PathBuf> {
+    let mut words = slot.strip_prefix("r-")?.split('-');
+    let p: usize = words.next()?.parse().ok()?;
+    let n: usize = words.next()?.parse().ok()?;
+    let side = words.next()?;
+    if words.next().is_some() {
+        return None;
+    }
+    let content = match p.checked_sub(1) {
+        None => &record.content,
+        Some(i) => &record.parts.get(i)?.content,
+    };
+    let file = match (content.pictures.get(n)?, side) {
+        (Picture::One { file, .. }, "one") => file,
+        (Picture::Pair { before, .. }, "before") => before,
+        (Picture::Pair { after, .. }, "after") => after,
+        _ => return None,
+    };
+    let named: Vec<Component> = Path::new(file).components().collect();
+    let [Component::Normal(card), Component::Normal(name)] = named[..] else {
+        return None;
+    };
+    let card = folder.join(card);
+    let path = card.join(name);
+    if reaches_network(&card) || reaches_network(&path) {
+        return None;
+    }
+    let found = path.canonicalize().ok()?;
+    found
+        .starts_with(folder.canonicalize().ok()?)
+        .then_some(found)
+}
+
 /// A picture of a card, named by the card and its place on it, never by a path.
 fn picture(hub: &Hub, id: &str, slot: &str) -> Result<Reply, Reply> {
-    let card = card_of(&view(hub)?, id)?;
+    slot_picture(&view(hub)?, id, slot)
+}
+
+fn slot_picture(view: &PhoneView, id: &str, slot: &str) -> Result<Reply, Reply> {
+    let card = card_of(view, id)?;
     let path = match slot {
         "image" => card.evidence.image.clone(),
         "before" => PrFacts::of(&card).and_then(|f| f.before),
         "after" => PrFacts::of(&card).and_then(|f| f.after),
-        _ => None,
+        _ => {
+            let folder = view.ws.root().join(KILN_DIR).join("cards");
+            let record = card.result.as_ref();
+            return record
+                .and_then(|r| result_picture(&folder, r, slot))
+                .and_then(|p| read_picture(&p, RESULT_PICTURE_BYTES))
+                .ok_or_else(missing);
+        }
     };
-    path.and_then(|p| read_picture(Path::new(&p)))
+    path.and_then(|p| read_picture(Path::new(&p), PICTURE_BYTES))
         .ok_or_else(missing)
 }
 
@@ -697,6 +935,7 @@ fn post(hub: &Hub, phone: &Device, parts: &[&str], body: &Value) -> Result<Reply
         ["cards", id, "aside"] => put_aside(hub, phone, id, body),
         ["ghosts", "start"] => start_ghost(hub, phone, body),
         ["ghosts", "stop"] => stop_ghost(hub, phone, body),
+        ["ghosts", "allow"] => allow_ghost(hub, phone, body),
         ["todos"] => add_todo(hub, phone, body),
         ["todos", "tick"] => tick_todo(hub, phone, body),
         ["push"] => subscribe(hub, phone, body),
@@ -742,7 +981,10 @@ fn told_without_folders(hub: &Hub, mut done: Reply) -> Reply {
 
 #[cfg(test)]
 mod tests {
+    use kiln_core::cards::{CardKind, Mock};
     use kiln_core::pr_card::PrFacts;
+    use kiln_core::result_record::{Part, PartState, ResultFacts};
+    use kiln_core::workspace::Workspace;
     use serde_json::json;
 
     use super::*;
@@ -768,6 +1010,51 @@ mod tests {
 
     fn keys(card: &Card) -> Vec<&str> {
         offered(card).iter().map(|o| o.key.as_str()).collect()
+    }
+
+    #[test]
+    fn options_waiting_and_titles_are_scrubbed() {
+        let roots = Roots::new(Vec::new(), None);
+        let mut listed = card(Some(DECISION_META), &["a"]);
+        listed.options[0].label = "Delete /srv/acme/old".to_owned();
+        listed.options[0].gives = Some(r"C:\Clients\Acme\a".to_owned());
+        listed.options[0].effect = Some("/tmp/job/out".to_owned());
+        let told = card_json(&listed, &roots);
+        assert_eq!(told["options"][0]["key"], "a");
+        assert_eq!(told["options"][0]["label"], "Delete old");
+        assert_eq!(told["options"][0]["gives"], "a");
+        assert_eq!(told["options"][0]["effect"], "out");
+
+        let command = "rm /home/bo/x";
+        let mut asks = card(None, &[]);
+        asks.meta = json!({ "type": "permission", "asked": [command] });
+        asks.title = format!("Run {command}");
+        asks.body_md = format!("`{command}`");
+        let told = card_json(&asks, &roots);
+        assert_eq!(told["title"], asks.title);
+        assert_eq!(told["body"], asks.body_md);
+    }
+
+    #[test]
+    fn a_network_picture_is_not_read() {
+        for path in [
+            r"\\nas\share\a.png",
+            "//nas/share/a.png",
+            r"\\?\UNC\nas\share\a.png",
+            r"\\.\pipe\x",
+        ] {
+            assert!(is_network_path(path), "{path}");
+        }
+        for path in [r"\\?\C:\a.png", r"C:\a.png", "/home/a.png"] {
+            assert!(!is_network_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn only_the_open_workspaces_ghosts_are_the_phones() {
+        assert!(of_workspace("a", "a"));
+        assert!(of_workspace("", "a"));
+        assert!(!of_workspace("b", "a"));
     }
 
     #[test]
@@ -816,6 +1103,192 @@ mod tests {
         assert!(!confirms.take(&first, "first", now));
     }
 
+    fn result_card(record: ResultRecord) -> Card {
+        let mut card = Card::new(CardKind::Info, "Title", "ws");
+        card.result = Some(record);
+        card
+    }
+
+    fn pictured(file: &str) -> ResultRecord {
+        ResultRecord {
+            content: Content {
+                pictures: vec![Picture::One {
+                    file: file.to_owned(),
+                    caption: String::new(),
+                }],
+                ..Content::default()
+            },
+            ..ResultRecord::default()
+        }
+    }
+
+    #[test]
+    fn a_result_is_told_without_folders_failed_parts_first() {
+        let part = |name: &str, state: PartState| Part {
+            ticket: None,
+            label: Some(name.to_owned()),
+            state,
+            content: Content::default(),
+            facts: ResultFacts::default(),
+        };
+        let card = result_card(ResultRecord {
+            content: Content {
+                added: vec!["wrote /srv/acme/a.rs".to_owned()],
+                ..Content::default()
+            },
+            parts: vec![
+                part("a", PartState::Done),
+                part("b", PartState::Failed),
+                part("c", PartState::Open),
+            ],
+            facts: ResultFacts {
+                secs: Some(180),
+                ..ResultFacts::default()
+            },
+            tree: None,
+        });
+        let told = card_json(&card, &Roots::new(Vec::new(), None));
+        let states: Vec<&Value> = told["result"]["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| &p["state"])
+            .collect();
+        assert_eq!(states, ["failed", "open", "done"]);
+        let at: Vec<&Value> = told["result"]["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| &p["at"])
+            .collect();
+        assert_eq!(at, [1, 2, 0]);
+        assert_eq!(told["result"]["added"], json!(["wrote a.rs"]));
+        let view = result_view(&card, OffsetDateTime::now_utc());
+        assert!(view.quiet_facts.is_some());
+        assert_eq!(told["result"]["quiet_facts"], json!(view.quiet_facts));
+    }
+
+    #[test]
+    fn only_pictures_named_by_the_card_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("cards");
+        std::fs::create_dir_all(folder.join("card")).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        std::fs::write(folder.join("card/a.png"), png).unwrap();
+        std::fs::write(dir.path().join("a.png"), png).unwrap();
+        let record = pictured("card/a.png");
+        let found = result_picture(&folder, &record, "r-0-0-one");
+        let named = folder.join("card").join("a.png").canonicalize().unwrap();
+        assert_eq!(found, Some(named));
+        for slot in ["r-0-1-one", "r-1-0-one", "image"] {
+            assert_eq!(result_picture(&folder, &record, slot), None, "{slot}");
+        }
+        for file in ["../a.png", "/x/a.png"] {
+            let record = pictured(file);
+            assert_eq!(
+                result_picture(&folder, &record, "r-0-0-one"),
+                None,
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_replaced_picture_changes_what_is_sent() {
+        let sent = |picture: Picture| {
+            let card = result_card(ResultRecord {
+                content: Content {
+                    pictures: vec![picture],
+                    ..Content::default()
+                },
+                ..ResultRecord::default()
+            });
+            card_json(&card, &Roots::new(Vec::new(), None))["result"]["pictures"][0].clone()
+        };
+        let one = |file: &str| Picture::One {
+            file: file.to_owned(),
+            caption: "Bar".to_owned(),
+        };
+        assert_eq!(
+            sent(one("card/1.png")),
+            json!({ "caption": "Bar", "slot": "r-0-0-one", "number": 1 })
+        );
+        assert_eq!(sent(one("card/2.png"))["number"], 2);
+        let pair = Picture::Pair {
+            before: "card/3.png".to_owned(),
+            after: "card/4.jpg".to_owned(),
+            caption: String::new(),
+        };
+        assert_eq!(
+            sent(pair),
+            json!({ "caption": "", "before": "r-0-0-before", "after": "r-0-0-after",
+                    "numbers": [3, 4] })
+        );
+    }
+
+    #[test]
+    fn a_result_picture_up_to_5_mib_is_served_by_its_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let view = PhoneView {
+            ws: Workspace::init(dir.path().join("ws"), "tix").unwrap(),
+            dirs: Dirs::new(dir.path().join("config"), dir.path().join("data")),
+            workspace: "ws".to_owned(),
+            tickets: false,
+            waiting: Vec::new(),
+            limits: Vec::new(),
+        };
+        let mut card = result_card(ResultRecord::default());
+        let folder = view.ws.root().join(KILN_DIR).join("cards").join(&card.id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut pictures = Vec::new();
+        for (name, size) in [
+            ("1.png", 4 * 1024 * 1024 + 1),
+            ("2.png", 5 * 1024 * 1024 + 1),
+        ] {
+            let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+            bytes.resize(size, 0);
+            std::fs::write(folder.join(name), bytes).unwrap();
+            pictures.push(Picture::One {
+                file: format!("{}/{name}", card.id),
+                caption: String::new(),
+            });
+        }
+        card.result = Some(ResultRecord {
+            content: Content {
+                pictures,
+                ..Content::default()
+            },
+            ..ResultRecord::default()
+        });
+        let store = CardStore::new(view.dirs.cards_file());
+        store.append_created(&card).unwrap();
+        store.append_result(&card).unwrap();
+        let served = |slot: &str| {
+            slot_picture(&view, &card.id, slot)
+                .ok()
+                .map(|reply| (reply.content_type, reply.body.len()))
+        };
+        assert_eq!(
+            served("r-0-0-one"),
+            Some(("image/png", 4 * 1024 * 1024 + 1))
+        );
+        assert_eq!(served("r-0-1-one"), None);
+    }
+
+    #[test]
+    fn the_mock_and_diff_are_named_not_sent() {
+        let mut card = Card::new(CardKind::Info, "Title", "ws");
+        card.evidence.mock = Some(Mock {
+            path: "/tmp/x/m.html".to_owned(),
+            title: "New bar".to_owned(),
+        });
+        card.evidence.diff = true;
+        let told = card_json(&card, &Roots::new(Vec::new(), None));
+        assert_eq!(told["evidence"]["mock"], "New bar");
+        assert_eq!(told["evidence"]["diff"], true);
+        assert!(!told.to_string().contains("m.html"));
+    }
+
     #[test]
     fn only_a_picture_of_a_size_to_send_leaves() {
         let dir = tempfile::tempdir().unwrap();
@@ -825,13 +1298,46 @@ mod tests {
             path
         };
         let png = put("a.png", b"\x89PNG\r\n\x1a\nrest");
-        assert_eq!(read_picture(&png).unwrap().content_type, "image/png");
-        assert!(read_picture(&put("secret.png", b"token = 1")).is_none());
-        assert!(read_picture(&put("mock.svg", b"<svg/>")).is_none());
+        let read = |path: &Path| read_picture(path, PICTURE_BYTES);
+        assert_eq!(read(&png).unwrap().content_type, "image/png");
+        assert!(read(&put("secret.png", b"token = 1")).is_none());
+        assert!(read(&put("mock.svg", b"<svg/>")).is_none());
         let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
         big.resize(PICTURE_BYTES as usize + 1, 0);
-        assert!(read_picture(&put("big.png", &big)).is_none());
-        assert!(read_picture(Path::new("a.png")).is_none());
-        assert!(read_picture(dir.path()).is_none());
+        assert!(read(&put("big.png", &big)).is_none());
+        assert!(read(Path::new("a.png")).is_none());
+        assert!(read(dir.path()).is_none());
+    }
+
+    #[test]
+    fn a_202_is_logged_as_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(dir.path().join("config"), dir.path().join("data"));
+        let phone: Device = serde_json::from_value(json!({
+            "id": "d1", "name": "Pixel", "token_hash": "", "paired_at": 0, "last_seen": 0,
+        }))
+        .unwrap();
+        let log = |done: Result<(), Reply>| {
+            let file = dirs.data_dir().join("phone.jsonl");
+            let _ = std::fs::remove_file(&file);
+            let _ = logged(&dirs, &phone, "start ghost", "TIX-1", json!({}), done);
+            std::fs::read_to_string(&file)
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .collect::<Vec<_>>()
+        };
+
+        let lines = log(Err(refuse("202 Accepted", "Kiln is still working on it.")));
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["what"], "start ghost");
+        assert_eq!(lines[0]["target"], "TIX-1");
+        assert_eq!(lines[0]["pending"], true);
+
+        let lines = log(Ok(()));
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].get("pending").is_none());
+
+        assert!(log(Err(refuse("409 Conflict", "Ghosts are off"))).is_empty());
     }
 }

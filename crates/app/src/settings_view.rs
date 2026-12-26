@@ -15,14 +15,17 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Escape, Input, InputState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable, Selectable};
+use kiln_core::kit::AgentUse;
 use kiln_core::settings::PanelSides;
 use kiln_core::settings::ThemeChoice;
 use kiln_core::validate::validate_settings;
 use kiln_core::{Dirs, ReviewerCli, Settings};
 
 use crate::background::QuitKiln;
+use crate::bar_menu::{BarItem, MenuEntry, Toggle};
 use crate::motion::wipe_in;
 use crate::tokens::{HIT_TARGET, space, text};
+use crate::top_bar::{TopItem, name_of};
 use crate::ui::{error_text, paint_probe, screen};
 
 mod preview;
@@ -40,10 +43,16 @@ pub enum SettingsEvent {
     AccountsChanged {
         accounts: Vec<kiln_core::settings::Account>,
         folder_accounts: std::collections::BTreeMap<String, String>,
+        first_account_name: String,
     },
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
+
+#[cfg(test)]
+pub(crate) fn has_row(key: &str) -> bool {
+    registry::shown().any(|(row, _)| row.key == key)
+}
 
 /// How many buttons the section list has.
 #[cfg(test)]
@@ -95,9 +104,12 @@ pub struct SettingsView {
     shells: Vec<&'static str>,
     /// The status bar items switched off, in the order of the page.
     status_hidden: Vec<String>,
+    status_text: u32,
+    top_order: Vec<TopItem>,
+    top_hidden: Vec<String>,
+    top_reset: bool,
     browser_command: Entity<InputState>,
-    summary_command: Entity<InputState>,
-    scratch_result_cards: bool,
+    result_cards: bool,
     tickets_enabled: bool,
     notifications: bool,
     notify_when_finished: bool,
@@ -125,6 +137,7 @@ pub struct SettingsView {
     query: SharedString,
     preview: Previews,
     accounts: sections::accounts::Accounts,
+    agents_in_use: Option<(PathBuf, Vec<AgentUse>)>,
     retro: sections::retro::State,
     ghosts: sections::ghosts::State,
     tokens: sections::tokens::State,
@@ -137,6 +150,13 @@ pub struct SettingsView {
     focus: FocusHandle,
     #[cfg(test)]
     footer: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+}
+
+fn take_name(list: &mut Vec<String>, saved: &[String], name: &str) {
+    list.retain(|h| h != name);
+    if saved.iter().any(|h| h == name) {
+        list.push(name.to_owned());
+    }
 }
 
 /// A check box that carries the name of its setting.
@@ -174,7 +194,6 @@ impl SettingsView {
         let idle_value = settings.idle_alert_minutes.to_string();
         let shell_value = settings.shell.clone();
         let browser_value = settings.playwright_mcp_command.clone();
-        let summary_value = settings.summary_command.clone().unwrap_or_default();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let mut view = Self {
             dirs,
@@ -203,17 +222,16 @@ impl SettingsView {
             }),
             shells: crate::terminal_area::found_shells(),
             status_hidden: sections::status_bar::in_order(settings.status_bar_hidden.clone()),
+            status_text: settings.status_bar_text,
+            top_order: crate::top_bar::ordered(&settings.top_bar.order),
+            top_hidden: sections::layout::in_top_order(settings.top_bar.hidden.clone()),
+            top_reset: false,
             browser_command: cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(browser_value)
                     .placeholder("Off")
             }),
-            summary_command: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .default_value(summary_value)
-                    .placeholder("Default: claude -p")
-            }),
-            scratch_result_cards: settings.scratch_result_cards,
+            result_cards: settings.result_cards,
             tickets_enabled: settings.tickets_enabled,
             notifications: settings.notifications,
             notify_when_finished: settings.notify_when_finished,
@@ -241,6 +259,7 @@ impl SettingsView {
             ghosts: sections::ghosts::State::new(&settings, window, cx),
             tokens: sections::tokens::State::new(&settings, window, cx),
             accounts: Default::default(),
+            agents_in_use: None,
             scroll: ScrollHandle::new(),
             reveal: None,
             asking: false,
@@ -261,7 +280,6 @@ impl SettingsView {
             &view.idle_minutes,
             &view.shell,
             &view.browser_command,
-            &view.summary_command,
         ] {
             Self::watch(input, cx);
         }
@@ -304,6 +322,62 @@ impl SettingsView {
         self.search.update(cx, |s, cx| s.focus(window, cx));
     }
 
+    pub(crate) fn take_bar_choice(
+        &mut self,
+        entry: &MenuEntry,
+        saved: &Settings,
+        cx: &mut Context<Self>,
+    ) {
+        match entry {
+            MenuEntry::Hide(item) | MenuEntry::Show { item, .. } => match *item {
+                BarItem::Top(item) => {
+                    for list in [
+                        &mut self.top_hidden,
+                        &mut self.settings.top_bar.hidden,
+                        &mut self.baseline.top_bar.hidden,
+                    ] {
+                        take_name(list, &saved.top_bar.hidden, name_of(item));
+                        *list = sections::layout::in_top_order(std::mem::take(list));
+                    }
+                }
+                BarItem::Status(name) => {
+                    for list in [
+                        &mut self.status_hidden,
+                        &mut self.settings.status_bar_hidden,
+                        &mut self.baseline.status_bar_hidden,
+                    ] {
+                        take_name(list, &saved.status_bar_hidden, name);
+                        *list = sections::status_bar::in_order(std::mem::take(list));
+                    }
+                }
+            },
+            MenuEntry::Toggle { setting, .. } => match setting {
+                Toggle::Ghosts => {
+                    self.ghosts.on = saved.ghosts.on;
+                    self.settings.ghosts.on = saved.ghosts.on;
+                    self.baseline.ghosts.on = saved.ghosts.on;
+                }
+                Toggle::Notifications => {
+                    self.notifications = saved.notifications;
+                    self.settings.notifications = saved.notifications;
+                    self.baseline.notifications = saved.notifications;
+                }
+                Toggle::Sounds => {
+                    self.sounds = saved.sounds;
+                    self.settings.sounds = saved.sounds;
+                    self.baseline.sounds = saved.sounds;
+                }
+                Toggle::ResultCards => {
+                    self.result_cards = saved.result_cards;
+                    self.settings.result_cards = saved.result_cards;
+                    self.baseline.result_cards = saved.result_cards;
+                }
+            },
+            MenuEntry::Open { .. } | MenuEntry::Separator => {}
+        }
+        cx.notify();
+    }
+
     /// Validate and save atomically; emits `Saved` on success, shows inline errors otherwise.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         self.errors.clear();
@@ -331,13 +405,16 @@ impl SettingsView {
         if self.errors.is_empty() && self.banner.is_none() {
             // The start box writes these while the page is open; what the page itself changes
             // in them is on disk already.
-            if let Ok(disk) = Settings::load_from(&self.dirs) {
-                s.pinned_folders = disk.pinned_folders;
-                s.folder_accounts = disk.folder_accounts;
+            let disk = Settings::load_from(&self.dirs).ok();
+            if let Some(disk) = &disk {
+                s.pinned_folders.clone_from(&disk.pinned_folders);
+                s.folder_accounts.clone_from(&disk.folder_accounts);
+                s.first_account_name.clone_from(&disk.first_account_name);
             }
             match s.save_to(&self.dirs) {
                 Ok(()) => {
-                    let _ = kiln_core::savings::observe(&self.dirs, &s);
+                    let before = disk.as_ref().unwrap_or(&s);
+                    let _ = kiln_core::savings::observe_change(&self.dirs, before, &s);
                     cx.emit(SettingsEvent::Saved(Box::new(s)));
                 }
                 Err(e) => self.banner = Some(format!("Could not save settings: {e}")),
@@ -497,6 +574,12 @@ impl SettingsView {
         {
             self.scroll.scroll_to_item(i + 1);
         }
+    }
+
+    /// Opens the section of the row, as a click in the list of sections does.
+    pub fn open_section_of(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_row(key, window, cx);
+        cx.notify();
     }
 
     fn setting_row(
@@ -756,12 +839,6 @@ impl SettingsView {
 
     pub fn scroll_to_y(&self, y: gpui::Pixels) {
         self.scroll.set_offset(gpui::point(px(0.0), y));
-    }
-
-    /// Opens the section of the row, as a click in the list of sections does.
-    pub fn open_section_of(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_row(key, window, cx);
-        cx.notify();
     }
 
     pub fn focus_row(&self, key: &str, window: &mut Window, cx: &mut App) {

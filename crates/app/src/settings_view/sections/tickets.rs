@@ -13,8 +13,8 @@ use crate::tokens::space;
 use crate::ui::error_text;
 
 impl SettingsView {
-    pub fn set_scratch_result_cards(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.scratch_result_cards = on;
+    pub fn set_result_cards(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.result_cards = on;
         cx.notify();
     }
 
@@ -108,25 +108,25 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             }),
         },
         Setting {
-            key: "scratch_result_cards",
-            name: "Raise a result card when a Scratch Session ends",
-            description: "Ticket Sessions follow the \"Result cards\" toggle in the Ticket detail.",
-            default: "Off",
+            key: "result_cards",
+            name: "Cards for finished Sessions",
+            description: "Cards are raised when work is done.",
+            default: "On",
             changes: Part::Card,
             control: Some(Control {
                 labelled: true,
                 draw: |view, row, cx| {
                     switch(
                         row,
-                        view.scratch_result_cards,
+                        view.result_cards,
                         true,
                         cx,
-                        SettingsView::set_scratch_result_cards,
+                        SettingsView::set_result_cards,
                     )
                 },
-                store: |view, s, _, _| s.scratch_result_cards = view.scratch_result_cards,
+                store: |view, s, _, _| s.result_cards = view.result_cards,
                 reset: Some(|view, s, _, cx| {
-                    view.set_scratch_result_cards(s.scratch_result_cards, cx);
+                    view.set_result_cards(s.result_cards, cx);
                 }),
             }),
         },

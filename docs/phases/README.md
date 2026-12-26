@@ -80,6 +80,16 @@ On the dev PC (16 threads) at most 4 builders run at once, and at most 4 cargo r
 - "Check first" items are done before building. If one fails, use the fallback named there; without one, stop and raise it.
 - No test calls a model, GitHub, Tailscale or the network. Fakes stand in, on `PATH` or behind a trait. Real runs are opt-in by an environment variable, or by hand in `MANUAL-CHECKS.md`.
 - Motion, sizes and accessibility follow [UI.md](../UI.md): 28 px targets, colour never alone, reduced motion.
+- Every brief asks for the Issues block: what blocked or slowed the agent, CI and build ideas, what was hard to find, what it rebuilt by hand. A report without it is sent back. What is reported twice becomes work in the same plan.
+
+## Running continue plan
+
+Steps 4 and 5, and when to stop and ask, are under `continue plan` in [CLAUDE.md](../../CLAUDE.md#continue-plan).
+
+- **Step 1.** Send a sub-agent to read `STATUS.md` and `docs/phases/README.md` (Phases 44 on: order, parallel steps, rules) and to check `git status`, `git log`, open `ci/` branches, worktrees and any `HANDOFF.md`; each builder reads only its own phase file. Finish half-done work first, else take the first unfinished sub-phase.
+- **Step 2.** A sub-agent marks it in progress in `STATUS.md`.
+- **Step 3.** One sub-agent per sub-phase: a `builder` (Sonnet; `model: "haiku"` for small contained work), then a `reviewer`; `runner` for checks and CI logs, `finder` for searches. Give each the sub-phase, the decisions that apply and these rules. Agents commit locally and never push. Run independent sub-phases in parallel only in separate git worktrees.
+- **Step 6.** A sub-agent marks it done in `STATUS.md`; go on to the next without asking.
 
 ## Agent loop
 
@@ -88,12 +98,18 @@ On the dev PC (16 threads) at most 4 builders run at once, and at most 4 cargo r
 - The builder gives the reviewer the check command and its result. The full set runs once per merge batch.
 - A brief carries the file list, the integration points and the tests already failing at the base commit.
 - While CI runs on the self-hosted runners, the same PC starts no other cargo run.
+- Checks by role, no separate `cargo build` (nextest builds): builder and fixer run `cargo fmt --all --check`, `cargo clippy -p <crate> --all-targets -- -D warnings` and `cargo nextest run -p <crate>`; the reviewer runs the targeted tests; the merger runs nextest `--workspace`, doctests, clippy `--workspace` and fmt once per merge batch.
+- Batch independent tool calls in one turn.
+- Keep the main context small and start a fresh session per wave.
+- One final report per agent, no progress messages.
+- A reviewer starts from `git diff --stat`.
+- A wait over 4 minutes runs targeted checks only.
 
 ## Settled with the user
 
 - No recordings, no voice feature (Claude Code's `/voice` works), no Graphify, no AI director.
 - Main Sessions keep Claude's own auto-compact. Kiln only suggests.
-- WSL Sessions (Phase 43) stay out, blocked.
+- WSL Sessions (Phase 43) stay out: dropped by the user on 2026-12-25, as they do not work in WSL.
 
 ## Decided while writing the plan
 

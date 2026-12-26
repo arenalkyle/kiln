@@ -11,7 +11,7 @@ use kiln_core::{ReviewerCli, Settings};
 use super::SettingsView;
 use super::registry::{self, Errors, Part, Setting};
 use crate::motion::wipe_in;
-use crate::panel_sides::{Columns, Panel, arrange};
+use crate::panel_sides::{Columns, Panel, Share, arrange};
 use crate::sound::{self, Sound};
 use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
 
@@ -86,7 +86,7 @@ pub(super) fn picture(row: &Setting, s: &Settings) -> Option<Picture> {
             ReviewerCli::Copilot => Some("Review: copilot"),
             ReviewerCli::None => None,
         },
-        _ => s.scratch_result_cards.then_some("Result card"),
+        _ => s.result_cards.then_some("Result card"),
     };
     let notification = match row.key {
         "notify_when_finished" => {
@@ -95,7 +95,11 @@ pub(super) fn picture(row: &Setting, s: &Settings) -> Option<Picture> {
         _ => s.notifications.then_some("Claude needs you"),
     };
     let sides = (row.key == "panel_sides").then(|| {
-        let open = [Panel::Tickets, Panel::Diff, Panel::Todo, Panel::Ghosts].map(|p| (p, 0.0));
+        let share = Share {
+            width: 0.0,
+            had: 0.0,
+        };
+        let open = [Panel::Tickets, Panel::Diff, Panel::Todo, Panel::Ghosts].map(|p| (p, share));
         arrange(&s.panel_sides, Some(0.0), &open, f32::MAX)
     });
     Some(Picture {

@@ -5,7 +5,7 @@ use super::*;
 /// body, resolving the Decision works from the panel, and attaching the result appends a section
 /// to the Working Doc without touching the bytes before it.
 ///
-/// At `let sidebar = view`: The toggle in the Ticket detail writes the preference file (off by
+/// At `let sidebar = view`: The toggle in the Ticket detail writes the preference file (on by
 /// default).
 ///
 /// At `wait_for(cx, "the result and drift cards in the …`: The poll raises the Info card and the
@@ -54,24 +54,25 @@ pub(super) async fn result_cards(
         sidebar.read_with(cx, |s, _| s.detail_id().as_deref() == Some(tid.as_str()))
     })
     .await;
-    if sidebar.read_with(cx, |s, _| s.result_cards()) {
-        fail("result cards must be off by default");
+    if !sidebar.read_with(cx, |s, _| s.result_cards()) {
+        fail("result cards must be on by default");
     }
-    sidebar.update(cx, |s, scx| s.set_result_cards(true, scx));
-    wait_for(cx, "the Result cards toggle to be saved", |cx| {
-        sidebar.read_with(cx, |s, _| !s.saving())
-    })
-    .await;
-    if !kiln_core::ticket_prefs::TicketPrefs::load(&env.dirs).result_cards(&ws, &tid) {
-        fail("the Result cards toggle was not saved");
+    for on in [false, true] {
+        sidebar.update(cx, |s, scx| s.set_result_cards(on, scx));
+        wait_for(cx, "the Result cards toggle to be saved", |cx| {
+            sidebar.read_with(cx, |s, _| !s.saving())
+        })
+        .await;
+        if kiln_core::ticket_prefs::TicketPrefs::load(&env.dirs).result_cards(&ws, &tid) != on {
+            fail("the Result cards toggle was not saved");
+        }
     }
 
     let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
     let mut settings = Settings::load_from(&env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
     settings.agent_command = format!(
-        "\"{}\" --smoke-agent {} --smoke-edit --smoke-result",
-        exe.display(),
-        other.id
+        "\"{}\" --smoke-agent --smoke-edit --smoke-result",
+        exe.display()
     );
     area.update(cx, |a, _| a.set_cwd(repo.clone()));
     let id = area
@@ -80,17 +81,33 @@ pub(super) async fn result_cards(
         })
         .unwrap_or_else(|e| fail(&format!("could not start the result Session: {e}")));
     let id = id.as_str().to_owned();
+    settings.agent_command = format!(
+        "\"{}\" --smoke-agent {} --smoke-stay {} \"{}\"",
+        exe.display(),
+        other.id,
+        std::process::id(),
+        env.root.join("smoke-result-agent.done").display()
+    );
+    area.update(cx, |a, _| a.set_cwd(ws_root.to_path_buf()));
+    let live = area
+        .update(cx, |a, acx| {
+            a.start_session_with(MAIN_WINDOW, &settings, Binding::Ticket(tid.clone()), acx)
+        })
+        .unwrap_or_else(|e| fail(&format!("could not start the drift Session: {e}")));
+    let live = live.as_str().to_owned();
 
     wait_for(cx, "the result and drift cards in the app", |cx| {
         area.read_with(cx, |a, _| {
-            let mine = |c: &&kiln_core::cards::Card| {
-                c.workspace == key && c.session.as_ref().is_some_and(|s| s.as_str() == id)
-            };
-            a.cards().iter().filter(mine).any(is_result)
-                && a.cards()
+            let of = |id: &str| {
+                a.cards()
                     .iter()
-                    .filter(mine)
-                    .any(|c| c.kind == CardKind::Decision)
+                    .filter(|c| {
+                        c.workspace == key && c.session.as_ref().is_some_and(|s| s.as_str() == id)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            of(&id).into_iter().any(is_result)
+                && of(&live).iter().any(|c| c.kind == CardKind::Decision)
         })
     })
     .await;
@@ -131,13 +148,19 @@ pub(super) async fn result_cards(
         fail(&format!("drift card options: {keys:?}"));
     }
     let option_keys: Vec<&str> = info.options.iter().map(|o| o.key.as_str()).collect();
-    if option_keys != ["attach", "dismiss"] || !info.expandable || info.expanded {
+    if option_keys != ["attach", "dismiss"] || info.expandable || info.expanded {
         fail(&format!("result card view: {info:?}"));
     }
-    if info.body.text.contains("Fifth.") || !info.body.text.starts_with("Smoke final message.") {
+    let said = info
+        .result
+        .as_ref()
+        .map(|r| (r.headline.as_str(), r.message.as_deref()));
+    if !said.is_some_and(|(headline, message)| {
+        headline == "Smoke final message."
+            && message.is_some_and(|m| m.starts_with("Second paragraph.") && m.contains("Fifth."))
+    }) {
         fail(&format!(
-            "the Info body is not condensed: {:?}",
-            info.body.text
+            "the result card does not show the whole message: {said:?}"
         ));
     }
     let facts = info.facts.clone().unwrap_or_default();
@@ -149,21 +172,7 @@ pub(super) async fn result_cards(
     if !facts.contains(want) {
         fail(&format!("facts line {facts:?} lacks {want:?}"));
     }
-    panel.update(cx, |p, cx| {
-        p.handle(CardCmd::ToggleExpand(info.id.clone()), cx)
-    });
-    let expanded = views(cx);
-    let full = expanded
-        .iter()
-        .find(|v| v.id == info.id)
-        .map(|v| v.body.text.clone());
-    if !full.is_some_and(|t| t.contains("Fifth.")) {
-        fail("Show full did not expand the Info card");
-    }
-    panel.update(cx, |p, cx| {
-        p.handle(CardCmd::ToggleExpand(info.id.clone()), cx);
-        p.set_filter(CardFilter::Info, cx);
-    });
+    panel.update(cx, |p, cx| p.set_filter(CardFilter::Info, cx));
     if views(cx).iter().any(|v| v.kind != CardKind::Info) {
         fail("the Info filter lists other cards");
     }
@@ -188,7 +197,7 @@ pub(super) async fn result_cards(
     area.update(cx, |a, acx| a.set_detail_ticket(None, acx));
     panel.update(cx, |p, cx| p.set_ticket_only(false, cx));
     println!(
-        "smoke: result Info card and drift Decision card listed (Decisions first, condensed, filters work)"
+        "smoke: result Info card and drift Decision card listed (Decisions first, whole message, filters work)"
     );
 
     panel.update(cx, |p, cx| {

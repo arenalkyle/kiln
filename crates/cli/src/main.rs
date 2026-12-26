@@ -2,11 +2,11 @@
 
 mod activity;
 mod cards;
-mod catchup;
 mod decide;
 mod ghost;
 mod git;
 mod propose;
+mod result;
 mod retro;
 mod review;
 mod scripts;
@@ -97,6 +97,8 @@ enum Command {
     },
     /// Ask the user to decide something: raises a Decision card and returns without waiting.
     Decide(Box<decide::DecideArgs>),
+    #[command(about = "Hand in what this Session did, on a result card.")]
+    Result(result::ResultArgs),
     /// Propose a Skill, a hook or a Script on a card; only the user saves it.
     Propose(propose::ProposeArgs),
     /// What a Session (or a whole Ticket) changed, from its git snapshots.
@@ -107,8 +109,6 @@ enum Command {
     Timeline(timeline::TimelineArgs),
     /// Token usage of agent Sessions: today, the current 5-hour window and the last 7 days.
     Usage(usage::UsageArgs),
-    /// Facts of everything since you last looked, grouped by theme, decisions and failures first.
-    Catchup(catchup::CatchupArgs),
     /// Review a Session's or a Ticket's diff with the Reviewer CLI; findings become Decision cards.
     Review(review::ReviewArgs),
     /// What finished Sessions cost and what would make the next ones cheaper.
@@ -248,6 +248,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             return decide::run(&mut session, &dirs, *args);
         }
+        Command::Result(args) => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            return result::run(&mut session, &dirs, args);
+        }
         Command::Ghost { command } => ghost::run(cli.workspace, &dirs, command)?,
         Command::Stage { stage } => ghost::stage(&dirs, stage)?,
         Command::Propose(args) => {
@@ -269,11 +273,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Usage(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             usage::run(&mut session, &dirs, args)?;
-        }
-        Command::Catchup(args) => {
-            let now = time::OffsetDateTime::now_utc();
-            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
-            catchup::run(&mut session, &dirs, args, now)?;
         }
         Command::Review(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
@@ -310,7 +309,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 /// and the fake reviewer that tests and smoke runs point `reviewer_command` at.
 ///
 /// At `let cli = match Cli::try_parse()`: Exit codes: 0 ok, 1 error (including bad usage), 2 not
-/// found or a refused `decide`.
+/// found, or a refused `decide` or `result`.
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {

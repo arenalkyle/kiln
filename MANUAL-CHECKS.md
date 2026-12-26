@@ -333,22 +333,22 @@ Setup: as for 7.1, with a Ticket that has at least two Sessions in a repository 
 
 Setup: a Workspace with a Ticket whose Working Doc (`tickets/<id>/doc.md`) has a few lines of your own text, a real Claude Code Session on it (Settings agent command `claude`), and a second Ticket to mention in a prompt so a drift card appears.
 
-1. **Toggle is off by default.** Open the Ticket detail: "Result cards" is unchecked. Run a short Session to its end: no Info card appears. Check the box, quit and restart Kiln: it is still checked (`ticket_prefs.json` in the data folder). Pass: no card before the toggle, setting persists.
-2. **Result card.** With the toggle on, run a Session that edits one file and ends (`/exit`). Within about five seconds the status bar's "info" chip counts one more card. Open it: an Info card titled `Session <id> finished: <ticket>` shows the first three lines of the agent's last message, a facts line (`Duration ..., 1 file changed (+n -n), exit 0`), "Show full", "Attach to Working Doc", "Dismiss" and "Open". A Session that changed nothing says `no code changes`. Pass: the message matches the end of the terminal.
+1. **Cards are on by default.** Settings "Cards for finished Sessions" is on, and the Ticket detail shows "Result cards" checked. Uncheck the box and run a short Session to its end: no Info card appears. Quit and restart Kiln: it is still unchecked (`ticket_prefs.json` in the data folder). Check it again. Pass: no card while unchecked, setting persists.
+2. **Result card.** With the toggle on, run a Session that edits one file and ends (`/exit`). Within about five seconds there is one more info card (the status bar's card button opens it). The card is titled with the first line of the agent's last message, shows the rest of it and a facts line with `1 file +N -M`, and has the buttons "Got it", "Open diff", "Attach to Working Doc", "Save as page" and "Show Session". A Session that changed nothing shows the agent's last message and a facts line saying `no code changes`. Pass: the file and the message match the terminal.
 3. **Panel behaviour.** The panel sits above the chip it was opened from, scrolls with many cards, lists Decisions before Info (newest first), and the All / Decisions / Info buttons filter. Open a Ticket in the sidebar: "Only <id>" appears and narrows the list. "Show resolved" lists dismissed and attached cards dimmed. Click in a terminal: the popover stays open until you click the badge or press Esc inside it. Pass: it never covers the toolbar buttons, and a closed popover never blocks typing in a terminal.
 4. **Keyboard.** Open the panel: the first card has the focus ring. Tab moves between cards and buttons, Enter on a focused card picks a Decision's first option or dismisses an Info card (never attaches), Enter on a focused button presses it, Esc closes "Show full" first, then the popover.
 5. **Expand.** "Show full" shows the whole message inline (lists, code and links render as in the Working Doc viewer); "Show less" condenses it again. A Decision card (drift) shows its body up to eight lines.
 6. **Decision card.** Mention the second Ticket in a prompt: a Decision card with three options appears at the top. Resolve it from the panel: the Session's chip and tab follow the choice (`rebind`) or stay (`keep`); the card disappears from the open list.
 7. **Attach.** Click "Attach to Working Doc" on a result card, then open the Working Doc: your own text is untouched and a `## Result: Session <id> (<date time>)` section with the full message and the facts line follows after one blank line. Attach a second Session's result: a second section follows. In the diff panel select an ended Session and press "Attach result": same section, or "already in" when it is there. Pass: no byte before the new section changed (check with `git diff` on a tracked Workspace). Try a Ticket whose `working_doc` is a `.html` file or a URL: the section lands in `results.md` beside it and the notice names it.
 8. **Open.** "Open" on a card of a running Session selects its tab; on another card opens the Ticket in the sidebar.
-9. **CLI.** `kiln ticket prefs <id> --result-cards on`, `kiln cards list --kind info --ticket <id>`, `kiln session result <session>`, `kiln session attach <session>` behave as in `docs/CLI.md`. A Scratch Session gets a card only with Settings "Scratch result cards" on, and its card has no "Attach".
+9. **CLI.** `kiln ticket prefs <id> --result-cards on`, `kiln cards list --kind info --ticket <id>`, `kiln session result <session>`, `kiln session attach <session>` behave as in `docs/CLI.md`. A Scratch Session gets a card too while Settings "Cards for finished Sessions" is on, and its card has no "Attach".
 10. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints `smoke: result Info card and drift Decision card listed` and `smoke: drift card resolved from the panel; result attached to doc.md, original bytes intact`.
 
 ### 8.1 Results
 
 | Item | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| 1 Toggle off by default | | | |
+| 1 Cards on by default | | | |
 | 2 Result card | | | |
 | 3 Panel behaviour | | | |
 | 4 Keyboard | | | |
@@ -451,15 +451,6 @@ Needs Claude Code, Node and an installed Chrome or Edge. Add `playwright_mcp_com
 3. Drag the sidebar divider, the diff divider and the Ticker past their limits: they stretch and spring back. Trackpad-scroll the Ticket detail, a document and Settings past the end: they bounce.
 4. Turn on the OS "reduce motion" setting: everything jumps to its end state.
 
-## 10.2 Catch-up brief
-
-Needs real `claude` on PATH and some Sessions. Press "Catch up" in the header: the card panel opens on "Since you last looked".
-
-1. **Facts first.** Pass: the cards appear at once (at most 7), decisions and failures first; "Summarising…" is replaced by one or two sentences per card without the UI stalling.
-2. **Hand-close.** Start a Session, close its tab, open the brief. Pass: it is listed as finished, not failed.
-3. **Mark as seen.** Press it, close and reopen. Pass: only new facts and still-open decisions remain. "End of day" still shows the last 24 hours.
-4. **Esc** closes the brief and the terminal has focus again. Summaries turned off (`summary_command = "off"`): no "Summarising…", facts unchanged.
-
 ## 11.2 Scripts
 
 The smoke run covers raising, showing and saving a Script card; these need a person and a real `claude`.
@@ -499,7 +490,7 @@ Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a C
 
 1. **Windows, Start menu and desktop shortcuts.** Install, start each way, and from the installer's "Start Kiln": no console window appears, not even a flash. Task Manager shows `kiln-desktop.exe` after the launcher has gone.
 2. **Windows, direct start.** Double-click `kiln-desktop.exe`: a console may flash, then closes; Kiln stays running.
-3. **Windows, no pop-ups.** Start a Session, open a diff, run Review, open Catch up, open an HTML Working Doc, "Open in editor", turn on the Session browser: no console window at any step.
+3. **Windows, no pop-ups.** Start a Session, open a diff, run Review, open an HTML Working Doc, "Open in editor", turn on the Session browser: no console window at any step.
 4. **macOS.** The Gatekeeper steps in README.md work on a freshly downloaded `.dmg`.
 5. **macOS and Linux, desktop launch.** Start from Finder / the app menu with `claude` installed by a shell profile (for example nvm or `~/.local/bin`): Start Session finds it.
 
@@ -516,6 +507,8 @@ Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a C
 ## 14.2 Session bar
 
 1. **Bar and folders.** `cd` into a subfolder in a shell, then click **Claude**. Pass: a new numbered terminal types `claude` and it starts in that subfolder; `/exit` leaves the shell and removes the chip. Right-click **Shell**, "Choose folder..." opens the system picker and the shell starts there. Numbers in a detached window continue the count, and clicking one brings its terminal to that window when hidden.
+2. **Start box key.** With `claude` running in a terminal, press `Ctrl+Shift+K` (macOS `Cmd+Shift+K`). Pass: the start box opens for Claude with the keyboard in its filter, nothing reaches Claude, no terminal starts, and `Esc` gives the keyboard back to the terminal.
+3. **Title bar right click (Windows).** Right-click the empty title bar. Pass: only Kiln's bar list shows, not the system menu over it.
 ## 17.2 Diff sidebar
 
 1. With `claude` or a shell working in two repositories, open **Diff**. Pass: one group per repository; a change made in either shows within a few seconds.
@@ -859,6 +852,7 @@ Needs a real Claude and a throwaway repository named in `[[repos]]` with `checks
 - [ ] Label a one-line Ticket `agent-ready`, run `kiln ghost start`: it builds, runs the checks, reviews and rests before the pull request; `kiln ghost log` shows the stages.
 - [ ] The builder calls `kiln stage implementing` without being refused by auto mode.
 - [ ] A check that fails once is fixed in the same conversation.
+- [ ] One real Ghost run uses a personal skill and a personal hook.
 - [ ] On macOS or Linux, Ctrl+C during a step: note whether `claude` stays running.
 
 ## 58.2 Ghost pull requests
@@ -919,3 +913,24 @@ On an iPhone (the app on the home screen) and on an Android phone, paired with t
 - [ ] A permission prompt, a question, a failed Ghost and a ready pull request each arrive once, naming only the kind and the Ticket ID.
 - [ ] Answer one on the PC: its notification goes when the next one arrives or the app is opened.
 - [ ] Nothing arrives while you type or move the mouse in Kiln, while Kiln is muted, or for a kind switched off in Settings.
+- [ ] Push has never been tried on a real phone: turn notifications on, lock the phone, leave the PC and raise a card. A notification appears on the lock screen. If none does, note the phone and browser.
+## Top bar
+
+- [ ] Drag a top bar button along the bar: the others make room without flickering, **Esc** puts them back, and letting go outside the window or switching windows mid-drag saves nothing. With a Ghost working, the dot on **Ghosts** reads as moving.
+
+## Cards, bars, panels, Ghosts and speed
+
+Looks and real-service checks that no test can make.
+
+- [ ] **A Ghost uses your own setup (R-G1).** Allow one real Ticket whose work calls for one of your personal skills, in a repository where one of your hooks fires. In the run's log the skill is used and the hook ran.
+- [ ] **Parts of a tree's card (R-C7).** Run a Ghost tree of three parts, one of which fails. The card's **Parts** box lists failed and unfinished parts first, and one part unfolds at a time without the card jumping.
+- [ ] **Start box (R-S2).** Right-click **Claude** in the Session bar with one account, then with several, then in a window under 660 px wide. One account: a narrow box with no account list. Several: folders left, accounts right, each scrolling by itself. Narrow: one column. Search and Start stay on the top line.
+- [ ] **Only boxes with content (R-C8).** Look at a result card with only pictures and at one with an empty result. The first has one box; the second has the last message and one line of facts, with no empty box.
+- [ ] **Wide view and pictures (R-C9).** On a result card with a before and after pair, press **Wider**, press a picture to grow it, press again. The card grows in place, then the picture fills the window with a divider to drag; **Esc** goes back one step each time. A single picture opens alone; note whether its first press changes anything you can see.
+- [ ] **Decision card (R-C12).** Open a card with three options. The options read as a pick list, one is marked "default", the shortcuts stand on the buttons, and the chosen row alone shows what it gives up and gets. Note whether **Decline** wrapping to a second line is acceptable.
+- [ ] **Ghosts button (R-G5).** With two Ghosts working the top bar button shows the moving mark and 2; when they end it shows neither. **Stop all** in the panel stops the working ones only.
+- [ ] **Bar menus (R-B3).** Right-click, and press the menu key on, items of the top bar and of the status bar. Each shows Hide, its settings and the list of items.
+- [ ] **Status bar size (R-B5).** Drag the bar's top edge from 11 to 18 px, and try 12 and 18 in a narrow window. The text and the 5h and 7d bars grow, and items drop from the bar rather than overlap.
+- [ ] **Session bar marks (R-B7).** With entries numbered 1, 10 and 99 (or as high as you get), no status mark covers an icon or a number, and neither moves when a mark appears.
+- [ ] **Graph tab drawing (60.2).** Open a parent Ticket with a blocker as a graph and compare it with what you expect: parent on top, a row per level, a dashed arrow from the blocker.
+- [ ] **Stacked pull requests on a real repository (58.2).** In a test repository, allow two Tickets where B is blocked by A. A's branch is pushed and its pull request opened before B's, and B's is based on A's branch.

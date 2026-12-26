@@ -4,7 +4,7 @@ Kiln's code decides what happens next. No model does, so waiting, choosing and m
 
 ## 58.1 Queue and stages (builder)
 - Files: new `crates/core/src/ghost/queue.rs`, `ghost/stage.rs`, `ghost/director.rs`, `crates/core/src/events.rs`, new `crates/cli/src/ghost.rs`, `docs/FORMATS.md`, `docs/CLI.md`.
-- **What may start:** `agent-ready` and allowed by the user, Ready (nothing blocks it), with a known repository, not already running. By priority, then age. A parent stands for its sub-Tickets; a Ticket without any is one unit.
+- **What may start:** `agent-ready` and allowed by the user, Ready (nothing blocks it), with a known repository, not already running. By priority, then age. A parent stands for its sub-Tickets, and its yes covers them ([ADR-0021](../adr/0021-ghost-sessions.md)); a Ticket without any is one unit.
 - **When:** Ghosts are on, fewer than `max_running` run, and the account is under `stop_at_percent` of its 5-hour limit. An unknown limit starts only one. Running Ghosts are not stopped at the limit; no new step starts.
 - **Stages:** Investigating, Implementing, Testing, Reviewing, Fixing, PR open, Merged; and Waiting for you, Failed.
   - The director sets those it knows: Testing (it runs the repository's own check commands itself), Reviewing (a new run with a fresh context), PR open, Merged.
@@ -28,12 +28,12 @@ Left over from the 57.2 review, to do in 58.1:
 - `${VAR}` MCP commands are refused falsely; a relative `PYTHONPATH` or `bash -lc` gets through.
 - `*_PAT`, `*_PASS`, `*_PWD` and cookie variables still reach the settings file.
 - An unknown MCP server name ends with no card.
-- A base branch whose `.claude` changed makes later steps refuse.
-- A repository with committed Claude hooks gets no Ghost run (a card puts this to the user; this is the default until answered).
+- A base branch whose `.claude` changed makes later steps load the user's settings source only ([ADR-0028](../adr/0028-ghosts-like-sessions.md)).
+- Changed by [ADR-0028](../adr/0028-ghosts-like-sessions.md): a repository with committed Claude hooks gets Ghost runs, and the director records in `hook_change` what a run changed of hooks and `.claude` settings files. Known limit: a hook runs outside auto mode's checks, so a Ghost could edit a script a hook runs.
 
 Decisions (58.1):
 - The director is hosted by whoever makes a `Director`: `kiln ghost start` now, the app in 59.1.
-- A sub-Ticket needs the user's own `agent-ready`; a parent's label does not cover it, and a parent with sub-Tickets is never a unit of work itself.
+- A yes on a parent covers its sub-Tickets (changed later, [ADR-0021](../adr/0021-ghost-sessions.md)), and a parent with sub-Tickets is never a unit of work itself.
 - Check commands are `[[repos]]` `checks`, split into words and run without a shell, 30 minutes each; the fixing step gets the last 4,000 characters of the one that failed.
 - Every review finding, of any severity, goes to fixing.
 - The 5-hour limit is known for the first account only; for another, one Claude step at a time.

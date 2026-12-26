@@ -47,6 +47,7 @@ use kiln_core::session::{
     Binding, PreparedSession, SessionId, SessionRecord, StartOptions, default_hook_path,
     prepare_session_opts, workspace_key_of,
 };
+use kiln_core::settings::DEFAULT_STATUS_BAR_TEXT;
 use kiln_core::terminal::{
     AgentPhase, GridSize, ShellSpec, SpawnSpec, TerminalHandle, TerminalId, TerminalService,
 };
@@ -61,6 +62,7 @@ use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::awake::Awake;
+use crate::bar_menu::MenuEntry;
 use crate::browser_panel::BrowserPanel;
 use crate::chips::{self, Chip, title_key};
 use crate::close_prompt::{ClosePrompt, Target};
@@ -101,6 +103,7 @@ pub use cards::PrLinks;
 use cards::RESOLVED_KEPT;
 pub(crate) use cards::{Done, PhoneView};
 use files::DOC_TAB_BASE;
+pub(crate) use ghosts::QUIT_WAIT;
 pub use keymap::{GoToSession, KEYMAP, apply_shortcuts, bind_keys, effective_keys};
 pub(crate) use launch::{Offer, found_shells, missing_shell};
 use poll::{PollJob, TickerState};
@@ -140,7 +143,8 @@ actions!(
         DetachTab,
         RedockTab,
         MaximisePane,
-        FocusSessionBar
+        FocusSessionBar,
+        OpenStartBox
     ]
 );
 
@@ -159,6 +163,7 @@ pub enum AreaEvent {
     AskingToQuit,
     /// The shortcut asked for the Session bar of this window.
     FocusSessionBar(WindowId),
+    OpenStartBox(WindowId),
     /// The usage lines have new numbers.
     UsageRead,
     /// Open the card panel on this card.
@@ -167,6 +172,8 @@ pub enum AreaEvent {
     ShowSessionCard(String),
     /// The start box pinned a folder or started in one: Settings is to be written.
     Folders(FolderChange),
+    StatusBarText(u32),
+    BarChoice(MenuEntry),
 }
 
 /// What a Working Doc belongs to.
@@ -266,6 +273,7 @@ pub struct TerminalArea {
     terminal_accounts: HashMap<TerminalId, String>,
     /// The first account's files; `None` takes them from Kiln's environment.
     first_account: Option<accounts::First>,
+    names: poll::Names,
     fresh: launch::Fresh,
     dimmed: DimmedPanes,
     /// Card resolutions (results attached included), off the UI thread and in order.
@@ -341,6 +349,7 @@ pub struct TerminalArea {
     restore: Restoring,
     /// The Ghosts' director and what it last said.
     ghosts: ghosts::Ghosts,
+    poll_every: std::time::Duration,
     _quit: Subscription,
 }
 
@@ -361,6 +370,7 @@ impl TerminalArea {
         let cwd = ws.root().to_path_buf();
         let service = TerminalService::new();
         let (clicked, clicks) = flume::unbounded();
+        crate::background::watch_ghosts(cx.weak_entity(), cx);
         cx.spawn(async move |this, cx| {
             while let Ok(id) = clicks.recv_async().await {
                 if this.update(cx, |a, acx| a.open_clicked(id, acx)).is_err() {
@@ -376,6 +386,7 @@ impl TerminalArea {
             this.save_usage();
             this.restore_quit();
             this.ghosts.shutdown();
+            kiln_core::process_trees::end_all();
             this.awake.release();
             this.service.close_all();
             std::future::ready(())
@@ -412,6 +423,7 @@ impl TerminalArea {
             shell_starting: false,
             terminal_accounts: HashMap::new(),
             first_account: None,
+            names: Default::default(),
             fresh: launch::Fresh::default(),
             dimmed: DimmedPanes::default(),
             card_writes: Writes::default(),
@@ -457,6 +469,7 @@ impl TerminalArea {
             drop_preview: None,
             restore: Restoring::new(RestoreStore::new(dirs)),
             ghosts: ghosts::Ghosts::default(),
+            poll_every: poll::POLL_EVERY,
             _quit: quit,
         };
         let tickets = this.tickets_enabled();
@@ -782,7 +795,6 @@ impl TerminalArea {
     }
 
     /// The open Workspace and Settings, used to start Sessions.
-    /// What the Catch-up brief reads from.
     pub fn brief_context(&self) -> Option<(Workspace, Settings, Dirs)> {
         let (ws, settings) = self.context.clone()?;
         Some((ws, settings, self.dirs.clone()))
@@ -791,6 +803,7 @@ impl TerminalArea {
     pub fn set_context(&mut self, ws: Workspace, settings: Settings) {
         self.workspace_key = workspace_key_of(&ws);
         self.context = Some((ws, settings));
+        self.name_accounts();
     }
 
     pub fn notice(&self) -> Option<&str> {
@@ -888,6 +901,12 @@ impl TerminalArea {
             .map_or(&[], |(_, s)| s.status_bar_hidden.as_slice())
     }
 
+    pub fn status_bar_text(&self) -> u32 {
+        self.context
+            .as_ref()
+            .map_or(DEFAULT_STATUS_BAR_TEXT, |(_, s)| s.status_bar_text)
+    }
+
     pub fn default_spec(&self) -> TabSpec {
         let chosen = self.chosen_shell();
         let shell = self.new_shell();
@@ -933,6 +952,17 @@ impl TerminalArea {
 
     pub fn numbers(&self) -> &Numbers {
         &self.numbers
+    }
+
+    #[cfg(test)]
+    pub(crate) fn renumber(&mut self, terminals: &[(TerminalId, u32)]) {
+        for &(terminal, _) in terminals {
+            self.numbers.remove(terminal);
+        }
+        for &(terminal, number) in terminals {
+            self.numbers.assign(terminal);
+            self.numbers.restore(&[(terminal, Some(number))]);
+        }
     }
 
     /// Whether a terminal is Claude or a shell now.

@@ -39,8 +39,7 @@ fn key(id: &str) -> String {
 }
 
 impl TicketPrefs {
-    /// Reads the file. A missing, unreadable or other-version file gives the defaults (every
-    /// toggle off).
+    /// Reads the file. A missing, unreadable or other-version file gives the defaults.
     pub fn load(dirs: &Dirs) -> Self {
         let parsed = fs::read_to_string(dirs.ticket_prefs_file())
             .ok()
@@ -58,7 +57,7 @@ impl TicketPrefs {
             .and_then(|t| t.get(key(id)))
             .and_then(|p| p.get("result_cards"))
             .and_then(Value::as_bool)
-            .unwrap_or(false)
+            .unwrap_or(true)
     }
 
     /// What the user allowed a Ghost to work on (ADR-0020), as stored; see
@@ -76,6 +75,51 @@ impl TicketPrefs {
     pub(crate) fn set_agent_ready(&mut self, ws: &Workspace, id: &str, grant: Option<Value>) {
         if let Some(pref) = self.entry(ws, id) {
             pref["agent_ready"] = grant.unwrap_or(Value::Null);
+        }
+    }
+
+    pub(crate) fn agent_ready_all(&self, ws: &Workspace) -> Vec<(String, &Value)> {
+        self.doc
+            .get("workspaces")
+            .and_then(|w| w.get(workspace_hash(ws)))
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, pref)| Some((id.clone(), pref.get("agent_ready")?)))
+            .filter(|(_, grant)| !grant.is_null())
+            .collect()
+    }
+
+    pub(crate) fn ghost_off(&self, ws: &Workspace) -> Vec<String> {
+        self.doc
+            .get("workspaces")
+            .and_then(|w| w.get(workspace_hash(ws)))
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(_, pref)| pref.get("ghost_off").and_then(Value::as_bool) == Some(true))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub(crate) fn set_ghost_off(&mut self, ws: &Workspace, id: &str, off: bool) {
+        if let Some(pref) = self.entry(ws, id) {
+            pref["ghost_off"] = json!(off);
+        }
+    }
+
+    pub(crate) fn mark(&self, ws: &Workspace, id: &str, name: &str) -> Option<&str> {
+        self.doc
+            .get("workspaces")?
+            .get(workspace_hash(ws))?
+            .get(key(id))?
+            .get(name)?
+            .as_str()
+    }
+
+    pub(crate) fn set_mark(&mut self, ws: &Workspace, id: &str, name: &str, at: Option<String>) {
+        if let Some(pref) = self.entry(ws, id) {
+            pref[name] = json!(at);
         }
     }
 
@@ -157,26 +201,26 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_means_everything_off_and_a_write_creates_it() {
+    fn a_missing_file_leaves_result_cards_on_and_a_write_creates_it() {
         let (_t, ws, dirs) = env();
         assert!(!dirs.ticket_prefs_file().exists());
-        assert!(!TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
-        set_result_cards(&dirs, &ws, "kiln-1", true).unwrap();
+        assert!(TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
+        set_result_cards(&dirs, &ws, "kiln-1", false).unwrap();
         let prefs = TicketPrefs::load(&dirs);
         assert!(
-            prefs.result_cards(&ws, "KILN-1"),
+            !prefs.result_cards(&ws, "KILN-1"),
             "ids compare ignoring case"
         );
-        assert!(!prefs.result_cards(&ws, "kiln-2"));
+        assert!(prefs.result_cards(&ws, "kiln-2"));
         let v: Value =
             serde_json::from_str(&fs::read_to_string(dirs.ticket_prefs_file()).unwrap()).unwrap();
         assert_eq!(v["v"], 1);
         assert_eq!(
             v["workspaces"][workspace_hash(&ws)]["kiln-1"]["result_cards"],
-            true
+            false
         );
-        set_result_cards(&dirs, &ws, "kiln-1", false).unwrap();
-        assert!(!TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
+        set_result_cards(&dirs, &ws, "kiln-1", true).unwrap();
+        assert!(TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
     }
 
     #[test]
@@ -205,9 +249,9 @@ mod tests {
         fs::create_dir_all(dirs.data_dir()).unwrap();
         for bad in ["not json", r#"{"v":2,"workspaces":{}}"#, r#"{"v":1}"#] {
             fs::write(dirs.ticket_prefs_file(), bad).unwrap();
-            assert!(!TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
-            set_result_cards(&dirs, &ws, "kiln-1", true).unwrap();
             assert!(TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
+            set_result_cards(&dirs, &ws, "kiln-1", false).unwrap();
+            assert!(!TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
         }
     }
 }
