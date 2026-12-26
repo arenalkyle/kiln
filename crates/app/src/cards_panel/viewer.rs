@@ -2,8 +2,8 @@ use std::path::Path;
 
 use gpui::accesskit::Role;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Window, anchored, div, point, prelude::*, px, relative,
+    AnyElement, App, ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Window, anchored, div, point, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, Theme};
@@ -23,15 +23,18 @@ impl CardsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let shot = self.look.open.clone()?;
-        let picture = self
-            .views(cx)
-            .into_iter()
-            .find(|v| v.id == shot.card)
-            .and_then(|v| v.result)
-            .and_then(|r| shots(&r).nth(shot.index).cloned());
+        let picture = self.look.open.clone().and_then(|shot| {
+            self.views(cx)
+                .into_iter()
+                .find(|v| v.id == shot.card)
+                .and_then(|v| v.result)
+                .and_then(|r| shots(&r).nth(shot.index).cloned())
+        });
         let Some(picture) = picture.filter(|_| self.is_open(cx)) else {
             self.look.open = None;
+            if self.is_open(cx) && self.viewer_focus.contains_focused(window, cx) {
+                window.focus(&self.focus, cx);
+            }
             return None;
         };
         if !self.viewer_focus.contains_focused(window, cx) {
@@ -67,10 +70,15 @@ impl CardsPanel {
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                if ev.pressed_button == Some(MouseButton::Left) {
+                this.dragging &= ev.pressed_button == Some(MouseButton::Left);
+                if this.dragging {
                     this.drag_divider(ev.position.x, box_width, cx);
                 }
             }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.dragging = false),
+            )
             .occlude()
             .w(view.width)
             .h(view.height)
@@ -154,6 +162,7 @@ impl CardsPanel {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.dragging = true;
                     this.drag_divider(ev.position.x, width, cx);
                 }),
             )
