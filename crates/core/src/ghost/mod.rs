@@ -178,24 +178,28 @@ pub(crate) fn prepare_shared(
         _ => (ticket_id.clone(), ticket.title.clone()),
     };
     let trees = Worktrees::new(dirs);
-    let held: Vec<PathBuf> = load_state_of(dirs, ws)?
-        .1
-        .into_iter()
-        .map(|r| r.worktree)
+    let elsewhere = load_state_of(dirs, ws)?.1;
+    let same_ticket: Vec<(PathBuf, PathBuf)> = elsewhere
+        .iter()
+        .filter(|r| r.group.as_ref().unwrap_or(&r.ticket) == &key)
+        .map(|r| (r.repo.clone(), r.worktree.clone()))
         .collect();
+    let held: Vec<PathBuf> = elsewhere.into_iter().map(|r| r.worktree).collect();
+    let workspace = workspace_hash(ws);
     let (path, branch) = trees.place(
         &found.path,
         &found.name,
         &key,
         ghost_branch(&key, &title),
-        &workspace_hash(ws)[..8],
+        &workspace,
         &held,
+        &same_ticket,
     )?;
     let base = match base {
         Some(base) => base.to_owned(),
         None => default_base(&found.path, &branch)?,
     };
-    let worktree = trees.add_at(path, &found.path, &key, &branch, &base)?;
+    let worktree = trees.add_at(path, &found.path, &key, &branch, &base, Some(&workspace))?;
     let rules: Vec<&str> = RULE_FILES
         .into_iter()
         .filter(|f| worktree.path.join(f).is_file())

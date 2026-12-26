@@ -34,6 +34,8 @@ pub struct Worktree {
     /// `git worktree add` has not finished: the folder may be partial.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unfinished: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -241,19 +243,28 @@ impl Worktrees {
         name: &str,
         ticket: &str,
         branch: String,
-        suffix: &str,
+        workspace: &str,
         held: &[PathBuf],
+        same_ticket: &[(PathBuf, PathBuf)],
     ) -> Result<(PathBuf, String)> {
         let info = repo_info(repo)?.ok_or_else(|| refused(repo, "is not a git repository"))?;
         let main = info.main_checkout();
         let path = self.path_for(name, ticket);
+        let suffix = &workspace[..8];
         let own = self.path_for(name, &format!("{ticket}-{suffix}"));
         let known = self.list()?;
         let holds = |tree: &Path| held.iter().any(|h| same(h, tree));
+        let others =
+            |w: &Worktree| holds(&w.path) || w.workspace.as_ref().is_some_and(|o| o != workspace);
+        let left_branch = same_ticket
+            .iter()
+            .any(|(r, tree)| same(r, &main) && tree.file_name() == path.file_name())
+            && commit_of(&main, &format!("refs/heads/{branch}")).is_some();
         let taken = holds(&path)
-            || known
-                .iter()
-                .any(|w| w.branch == branch && same(&w.repo, &main) && holds(&w.path));
+            || left_branch
+            || known.iter().any(|w| {
+                (same(&w.path, &path) || (w.branch == branch && same(&w.repo, &main))) && others(w)
+            });
         Ok(if taken || known.iter().any(|w| same(&w.path, &own)) {
             (own, format!("{branch}-{suffix}"))
         } else {
@@ -271,7 +282,7 @@ impl Worktrees {
         branch: &str,
         base: &str,
     ) -> Result<Worktree> {
-        self.add_at(self.path_for(name, ticket), repo, ticket, branch, base)
+        self.add_at(self.path_for(name, ticket), repo, ticket, branch, base, None)
     }
 
     pub(crate) fn set_start(&self, path: &Path, start: &str) -> Result<()> {
@@ -291,6 +302,7 @@ impl Worktrees {
         ticket: &str,
         branch: &str,
         base: &str,
+        workspace: Option<&str>,
     ) -> Result<Worktree> {
         let info = repo_info(repo)?.ok_or_else(|| refused(repo, "is not a git repository"))?;
         let main = info.main_checkout();
@@ -310,6 +322,12 @@ impl Worktrees {
                     return Err(refused(&path, "was not made completely: delete the folder"));
                 }
                 if known.branch == branch && same(&known.repo, &main) {
+                    let mut known = known;
+                    if known.workspace.is_none() && workspace.is_some() {
+                        known.workspace = workspace.map(str::to_owned);
+                        list.worktrees[i].workspace.clone_from(&known.workspace);
+                        self.save(&list)?;
+                    }
                     return Ok(known);
                 }
                 return Err(refused(&path, "is in use by another branch or repository"));
@@ -364,6 +382,7 @@ impl Worktrees {
             start,
             ticket: ticket.to_owned(),
             unfinished: true,
+            workspace: workspace.map(str::to_owned),
             extra: serde_json::Map::new(),
         };
         // Listed first and as unfinished: a killed or failing add can leave a partial folder.

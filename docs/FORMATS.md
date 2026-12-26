@@ -803,7 +803,7 @@ Saved layouts (`<local app data>/layouts/<name>.json`) are gone ([ADR-0010](adr/
 
 ## Ghost worktrees
 
-Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on branch `ghost/<ticket>-<short title>`. When a run of another Workspace holds that folder or branch, both end in `-<workspace>`, the first 8 hex digits of the Workspace's hash, and the Workspace goes on using the suffixed folder. `<local app data>/worktrees.json` lists them; only a listed one is ever removed. An entry is written before git runs and taken back if git leaves no folder. It has `"unfinished": true` until `git worktree add` ends by itself; after a kill or a timeout the folder may be partial and is not handed out again until it is deleted.
+Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on branch `ghost/<ticket>-<short title>`. When another Workspace holds that folder or branch, both end in `-<workspace>`, the first 8 hex digits of the Workspace's hash, and the Workspace goes on using the suffixed folder. A Workspace holds them while one of its runs works in them, while the listed worktree's `workspace` (the Workspace's hash; absent in entries an older Kiln wrote, until a Ghost uses the worktree again) names it, and, after the worktree is gone, while the branch exists and its run of that Ticket and repository used the folder without the suffix. `<local app data>/worktrees.json` lists them; only a listed one is ever removed. An entry is written before git runs and taken back if git leaves no folder. It has `"unfinished": true` until `git worktree add` ends by itself; after a kill or a timeout the folder may be partial and is not handed out again until it is deleted.
 
 ```json
 {
