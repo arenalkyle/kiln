@@ -449,23 +449,21 @@ fn found_between(
     let size = h.update(|window, _| window.viewport_size());
     let width = panel.read_with(&h.cx, |p, _| p.width(size.width.as_f32()));
     let left = size.width.as_f32() - width;
-    let line = (
-        px(left + width * share.0 + 8.0),
-        px(left + width * share.1 - 8.0),
-    );
-    let copy = if cfg!(target_os = "macos") {
-        "cmd-c"
-    } else {
-        "ctrl-c"
-    };
-    sweep(h, &[line], size.height, copy)
+    let (from, to) = (left + width * share.0, left + width * share.1 - 8.0);
+    let drags = [40.0, 100.0].map(|in_by| (px(from + in_by), px(to)));
+    sweep(h, &drags, size.height, COPY)
         .iter()
         .any(|(_, text)| text.contains(part))
 }
 
-const ALL: (f32, f32) = (0.02, 0.98);
-const LEFT: (f32, f32) = (0.02, 0.5);
-const RIGHT: (f32, f32) = (0.5, 0.98);
+const COPY: &str = if cfg!(target_os = "macos") {
+    "cmd-c"
+} else {
+    "ctrl-c"
+};
+const ALL: (f32, f32) = (0.0, 1.0);
+const LEFT: (f32, f32) = (0.0, 0.5);
+const RIGHT: (f32, f32) = (0.5, 1.0);
 
 fn press_widen(h: &mut Harness, panel: &Entity<CardsPanel>) {
     let size = h.update(|window, _| window.viewport_size());
@@ -474,7 +472,7 @@ fn press_widen(h: &mut Harness, panel: &Entity<CardsPanel>) {
         h,
         &[(left + px(40.0), size.width - px(40.0))],
         size.height,
-        "ctrl-c",
+        COPY,
     )
     .iter()
     .find(|(_, text)| text.contains("the backoff"))
@@ -504,11 +502,11 @@ fn a_wide_decision_card_has_two_columns() {
     let panel = cards_panel(&h);
     let wide = |h: &Harness| panel.read_with(&h.cx, |p, _| p.look().wide.is_some());
     let two_columns = |h: &mut Harness| {
-        assert!(found_between(h, &panel, RIGHT, "Alpha"));
-        assert!(!found_between(h, &panel, LEFT, "Alpha"));
+        assert!(found_between(h, &panel, RIGHT, "option"));
+        assert!(!found_between(h, &panel, LEFT, "option"));
         assert!(found_between(h, &panel, LEFT, "fixed wait"));
     };
-    assert!(found_between(&mut h, &panel, LEFT, "Alpha"));
+    assert!(found_between(&mut h, &panel, LEFT, "option"));
 
     press_widen(&mut h, &panel);
     two_columns(&mut h);
@@ -534,14 +532,14 @@ fn wide_first_of_two(name: &str) -> (Harness, Entity<CardsPanel>) {
     let second = agent_card(&ws, "card-second", "Cache the lookup?", 3);
     raise(&mut h, &[first, second]);
     let panel = cards_panel(&h);
-    assert!(found_between(&mut h, &panel, ALL, "Cache the lookup"));
+    assert!(found_between(&mut h, &panel, ALL, "the lookup"));
     h.update(|window, cx| {
         panel.update(cx, |p, pcx| p.focus_card("card-first", window, pcx));
     });
     h.settle();
     h.press("w");
     h.settle();
-    assert!(!found_between(&mut h, &panel, ALL, "Cache the lookup"));
+    assert!(!found_between(&mut h, &panel, ALL, "the lookup"));
     h.update(|window, cx| {
         panel.update(cx, |p, pcx| p.focus_card("card-first", window, pcx));
     });
@@ -552,7 +550,7 @@ fn wide_first_of_two(name: &str) -> (Harness, Entity<CardsPanel>) {
 fn assert_narrowed(h: &mut Harness, panel: &Entity<CardsPanel>) {
     h.settle();
     assert_eq!(panel.read_with(&h.cx, |p, _| p.look().wide.clone()), None);
-    assert!(found_between(h, panel, ALL, "Cache the lookup"));
+    assert!(found_between(h, panel, ALL, "the lookup"));
 }
 
 #[test]
