@@ -196,6 +196,17 @@ chmod +x "$tmp/bin/show args"
 got=$(slot 1 "$tmp/bin/show args" "${args[@]}" 2>&1)
 result "args to a script" "$?: $got" "5: $want"
 
+# A relative command is the one in this folder, also when a bare name would not be looked for there.
+mkdir "$tmp/own"
+if [ -n "$linux" ]; then
+    printf '#!/usr/bin/env bash\necho ran\n' > "$tmp/own/argv.exe"
+    chmod +x "$tmp/own/argv.exe"
+else
+    cp /usr/bin/printf.exe "$tmp/own/argv.exe"
+fi
+got=$(cd "$tmp/own" && NoDefaultCurrentDirectoryInExePath=1 slot 1 ./argv.exe 'ran\n' 2>&1)
+result "relative command" "$?: $(head -c 200 <<< "$got")" "0: ran"
+
 jobs='echo "$CARGO_BUILD_JOBS $NEXTEST_TEST_THREADS"'
 got=$(slot 1 bash -c "$jobs" 2>&1)
 result "jobs" "$got, $(CARGO_BUILD_JOBS=2 slot 1 bash -c "$jobs" 2>&1)" "4 4, 2 4"

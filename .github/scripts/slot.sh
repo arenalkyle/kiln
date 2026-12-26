@@ -39,4 +39,4 @@ command=$(type -P "$1") || {
 shift
 export KILN_SLOT_BASH="$(cygpath -w "$BASH")"
 exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$(dirname "$0")/slot.ps1")" \
-    "$count" "$(cygpath -w "$command")" "$@"
+    "$count" "$(cygpath -wa "$command")" "$@"
