@@ -1,6 +1,6 @@
 # STATUS
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-26_
 
 Plan: [docs/PLAN.md](docs/PLAN.md) · Phases: [docs/PHASES.md](docs/PHASES.md) · ADRs: [docs/adr/](docs/adr/) · Glossary: [GLOSSARY.md](GLOSSARY.md) · Formats: [docs/FORMATS.md](docs/FORMATS.md) · CLI: [docs/CLI.md](docs/CLI.md) · UI decisions: [docs/UI.md](docs/UI.md) · Manual checks: [MANUAL-CHECKS.md](MANUAL-CHECKS.md)
 
@@ -27,6 +27,7 @@ Plan: [docs/PLAN.md](docs/PLAN.md) · Phases: [docs/PHASES.md](docs/PHASES.md) �
   - `.kiln/` is git-ignored; muted, simpler logo.
   - Desktop notifications when a Claude Session you are not looking at needs you or finishes (OSC 7501 status reports, hook events, bell; verified with Claude Code 2.1.355 that the reports arrive through ConPTY). Two Settings switches.
 - **Phase 20 done** (20.1 and 20.2; [PR #1](https://github.com/arenalkyle/kiln/pull/1), on `main` 2026-12-23, CI green on all three OSes): Session bar is the only tab list, icon-only Claude and shell buttons, new toolbar buttons, Todo list ([ADR-0012](docs/adr/0012-todo-list.md)), 50-minute idle alert and permission sound, Shift+Enter, copy and paste keys, Claude scrollback, fuller status bar; README and artifact redone. Not yet tried by hand: sounds, the blink, dragging, and anything with a real Claude.
+- **In progress**: app split (local run branch `run/2026-12-26-app-split`, not pushed). Layers 1 to 4 are built, reviewed and merged there: shared-places rule and dependency tests, timing baseline, same `serde_json` features everywhere, check script narrowed to the crates a change touches, local build slots with local settings, checks on a Linux build machine first (local machine as overflow), replay tool reads the real files. Next: the CI step with the first push.
 - **In progress**: faster, self-hosted CI on `ci/faster` (not merged; its own STATUS.md has the state; the Windows smoke job fails there). It removes the WSL runners that `main` still names for Linux.
 - **Next**: [docs/next-round.md](docs/next-round.md). Part 4 first (Claude scrollback bug, session buttons and numbering, status bar, todo priorities, decision cards like Infinitary), then Phases 21 and 22, Part 2 and Part 3. Nothing there is built.
 - **Seen in real use** (2026-12-23, the user running Claude in Kiln): the shell line and Claude's screen stay in the terminal scrollback (P4.1, cause known); percentages in the status bar are hard to read; cards are not good enough.
