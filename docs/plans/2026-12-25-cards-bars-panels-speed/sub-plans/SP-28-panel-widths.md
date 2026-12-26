@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-04, SP-23, SP-25, SP-27]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 In the window, Tickets, Diff, Todo and Ghosts share at most half of it, are each resizable, and keep their widths.
