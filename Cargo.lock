@@ -4148,6 +4148,7 @@ dependencies = [
  "hkdf",
  "httparse",
  "image",
+ "kiln-app-model",
  "kiln-core",
  "notify-rust",
  "p256",
@@ -4165,6 +4166,15 @@ dependencies = [
  "ureq",
  "windows-sys 0.61.2",
  "wry",
+]
+
+[[package]]
+name = "kiln-app-model"
+version = "0.0.0"
+dependencies = [
+ "kiln-core",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

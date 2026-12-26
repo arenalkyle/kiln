@@ -8,9 +8,10 @@ Read `docs/ARCHITECTURE.md` (code map) before searching the code, and update it 
 
 - `core`: domain (Tickets, Sessions, Cards), Workspace store, SQLite index, event log, git snapshots/diffs, terminal service. No UI, no `gpui`.
 - `app`: GPUI desktop UI (`gpui`, `gpui-component`). Renders terminals; owns no terminal state.
+- `app-model` (package `kiln-app-model`): pure models. `core` is its only Kiln dependency; never `gpui`, `wry` or `tao`. Only `app` depends on it.
 - `cli`: `kiln` binary for agents and scripts. Every read command takes `--json`.
 - `hook`: Claude Code hook binary. Never blocks, never fails, always exits 0, bounded run time, no network. Keep it small: no `gpui`, no heavy deps.
-- Dependency direction: `app`, `cli`, `hook` depend on `core`. `core` depends on none of them. No dependencies between `app`, `cli` and `hook`.
+- Dependency direction: `app`, `cli`, `hook` depend on `core`; `app` also depends on `app-model`, which depends on `core`. `core` depends on none of them. No dependencies between `app`, `cli` and `hook`.
 - Terminals (pty + `alacritty_terminal` emulator state, incl. scrollback) live in `core`'s terminal service; windows are views onto them. Never tie a terminal's lifetime to a window.
 - `wry`/`tao` run only in the HTML helper process (same binary, ADR-0003), never embedded in a tab.
 
