@@ -1,8 +1,6 @@
 # ADR-0026: A gpui-free crate for the app's view models
 
-Status: proposed
-
-Put off on 2026-12-25: about 6% of the app and no CI gain. Still proposed.
+Status: accepted (2026-12-25), work starts after the cards-bars run
 
 ## Context
 

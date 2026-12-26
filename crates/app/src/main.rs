@@ -42,6 +42,7 @@ mod phone;
 mod processes_panel;
 mod quick_open;
 mod restore_bar;
+mod result_view;
 mod retro_view;
 mod search_panel;
 mod selectable;

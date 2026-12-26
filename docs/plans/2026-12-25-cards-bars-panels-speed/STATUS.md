@@ -3,7 +3,16 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running again, resumed on the user's word
-- **Running now:** builds of SP-25 (lane-g, local/sp-25) and SP-42 (lane-e, local/sp-42)
+- **Running now:** SP-40 build (lane-d, local/sp-40); SP-28 build (lane-b, local/sp-28, on local/sp-25 at eecf5a0, so it still has to take in 04cef27 through the run branch); server slots and runners
+- **CI on 8bad9a8:** the fix for the one Windows test race has landed, not yet pushed
+- **SP-42:** landed
+- **For the owner, not blocking (SP-42):** nobody has seen the result card drawn; "Open" is gone from open result cards, Show Session replaces it and shows only for a Session that is live or ended within 24 hours; a long message pushes "Got it" below the fold and Markdown shows as plain text
+- **SP-25:** landed
+- **For the owner, not blocking (SP-25):** look at the bar at 12 and 18; at the default size button and running labels are now 12 px (were 14) and icons 16 px (were 14); the wider meters make the bar drop some items earlier (status-bar loses "+156 -23", the narrow one 7d and cache)
+- **User message:** 2026-12-25 "where are we at in terms of progress?" (answered)
+- **User message:** 2026-12-25 "i dont want that split in section 9 of that doc. i want it in a new doc that can be grilled. i dont want it in this round. it'll be in a different set." (done on run/2026-12-25-cards-bars: the split topic moved out of docs/grilling-session.md into docs/grilling-app-split.md, untracked in the main checkout)
+- **User message:** 2026-12-25 "i accept adr 26. that's for after this. update that and write that to a file that has ideas to be grilled. tell me the name." (done on run/2026-12-25-cards-bars: ADR-0026 accepted; topic noted in docs/grilling-app-split.md, untracked in the main checkout)
+- **User message:** 2026-12-25 "why can't we do more parallelization? if we built this app with parallelizing more heavily in-mind, would we be able to have done more iterations quicker? i'd like to get this changes and stuff out in a faster manner." (answered; builds may now start on top of a built, unlanded dependency, accepting merge work; ADR-0026 is suggested for a decision after the run)
 - **User message:** 2026-12-25 "continue this" (the close-out before it is over; the run goes on until all 47 have landed)
 - **User message:** 2026-12-25 "is it almost done? after it's done. give me a prompt"
 - **User message:** 2026-12-25 "this is the last of the sub-agents. begin closing out here."
@@ -13,9 +22,9 @@ updated: 2026-12-25
 - **User message:** 2026-12-25 "Pick up where it left off. [...] Keep going until all 47 sub-plans have landed. Run as much in parallel as is safe, use `server` for Linux builds and tests, and update STATUS.md after every agent report."
 - **Agent brief:** .claude/worktrees/agent-brief.md (not tracked), every agent reads it first
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
-- **Checked:** run head 365d59f (SP-16, SP-22, SP-34 and SP-39 landed, 35 of 47): Linux on `server` build, clippy, fmt, 1965 tests (5 skipped), smoke all pass, no picture differs. Windows at the pushed head 8bad9a8: workspace clippy with -D warnings passes and the full nextest suite passes (1963 passed, 5 skipped). CI on #20 at 8bad9a8 is **red**: `ci` run 51874578965 fails only in test (windows-latest), job 160379415933, `kiln-core::ghost_director a_sub_ticket_switched_off_while_running_starts_no_further_step` (ghost_director.rs:1032, jobs empty; 1962 passed, 1 failed, 5 skipped; passed locally; reads the jobs right after a tick that starts them on a thread, so likely a test race from SP-34; not rerun, not fixed). Lint and smoke pass on all three systems, tests pass on Ubuntu; macOS tests do not run on a draft. `spike` run 51874578979 passes
+- **Checked:** run head 28e9d74 (SP-25 landed, 37 of 47): Linux on `server` build, clippy, fmt, 1988 tests (5 skipped), smoke all pass, no picture differs. Windows at the pushed head 8bad9a8: workspace clippy with -D warnings passes and the full nextest suite passes (1963 passed, 5 skipped). CI on #20 at 8bad9a8 is **red**: `ci` run 51874578965 fails only in test (windows-latest), job 160379415933 (a test race, fixed since). Lint and smoke pass on all three systems, tests pass on Ubuntu; macOS tests do not run on a draft. `spike` run 51874578979 passes
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
-- **Prompt for the next General:** read this file, never redo landed work (35 of 47); start SP-25 and SP-40 or SP-42 at once, then SP-36 and the rest as their dependencies in the map land; push, rewrite the body of #20 and watch CI. About four builders keep both server slots full. One status writer can be resumed for every update
+- **Prompt for the next General:** read this file, never redo landed work (37 of 47); finish SP-28 and SP-40, then SP-43, SP-46 and the rest as their dependencies in the map land; push, rewrite the body of #20 and watch CI. About four builders keep both server slots full. One status writer can be resumed for every update
 - **For the owner, not blocking (SP-33):** the user source also brings the user's permissions.allow and additionalDirectories to Ghosts
 - **For the owner, not blocking (SP-33):** after a `.claude` change later steps run without the repository's CLAUDE.md
 - **For the owner, not blocking (SP-21):** a File tab's icon now sits at the left place; Ctrl+Shift+K with a real Claude Code is a manual check
@@ -29,24 +38,25 @@ updated: 2026-12-25
 - **For SP-40:** the agent-ready card does not say its yes covers the whole tree, nor that a move raised it
 - **Working notes:** server slots are the bottleneck (waits of 11 to 30 min), so re-check reviewers do not repeat a full remote check that passed at the same commit; plain `cargo test` fails for Ghost tests by design, use nextest.
 - **Next, in order:**
-  1. SP-25, and SP-40 or SP-42
-  2. Run the full Windows suite; push the run branch with a head commit without `[skip ci]`; rewrite the body of #20; watch CI
-  3. Map of the remaining sub-plans, with unlanded dependencies only: free: 25, 40, 42. Then 26 (25), 28 (25); 29 (28), 36 (28); 43 (42), 46 (42); 44 (40,43); 45 (44); 47 (all). Not together, same code file: 25 with 26 and 28 (app.rs), 40 with 42 (cards_model.rs)
-  4. Record the macOS baselines through CI once the screen changes have landed
+  1. Finish SP-40 build, SP-28 build
+  2. Push the run branch; watch CI
+  3. Land SP-28 and SP-40 once clean
+  4. SP-43 and SP-46 are free now; SP-26 (waits for 28, app.rs), 29 and 36 (after 28), 44 (after 40, 43), 45 (after 44), 47 (after all)
+  5. Record the macOS baselines through CI once the screen changes have landed
 - **Main can move:** merge origin/main into the run branch when #20 conflicts, as CI does not start on a conflict
 - **Bless on Linux:** after a failed `remote-check.sh <lane> <branch> test`, run `bash .claude/worktrees/remote-bless.sh <lane> <branch>`; it re-records only the differing images and commits nothing. It worked on the SP-23 landing. Look at the pictures before committing
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
 - **Run:** branch run/2026-12-25-cards-bars; main (342b679) is merged in (e506999); pushed at 8bad9a8; draft pull request #20 to main
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
-- **Landed (35):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-09, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-16, SP-17, SP-18, SP-19, SP-20, SP-21, SP-22, SP-23, SP-24, SP-27, SP-30, SP-31, SP-32, SP-33, SP-34, SP-35, SP-37, SP-38, SP-39, SP-41
+- **Landed (37):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-09, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-16, SP-17, SP-18, SP-19, SP-20, SP-21, SP-22, SP-23, SP-24, SP-25, SP-27, SP-30, SP-31, SP-32, SP-33, SP-34, SP-35, SP-37, SP-38, SP-39, SP-41, SP-42
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
-- **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-16, SP-22, SP-30, SP-31, SP-32, SP-34, SP-35, SP-38 and SP-39:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
-- **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) of SP-21 (27 Linux files re-recorded) and of SP-39 (9 Linux files re-recorded), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
+- **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-16, SP-22, SP-25, SP-30, SP-31, SP-32, SP-34, SP-35, SP-38, SP-39 and SP-42:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
+- **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) of SP-21 (27 Linux files re-recorded) of SP-39 (9 Linux files re-recorded) and of SP-25 (41 Linux files re-recorded; the list is the PNGs changed by merge 28e9d74), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** all
+- **Free lanes:** lane-a, lane-c, lane-e, lane-f and lane-g
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
-- **Critical chain:** 42, 43, 44, 45, 47
+- **Critical chain:** 43, 44, 45, 47
 - **Working notes for agents:**
   - The Bash tool moves a command to the background after 180 s in spite of a longer timeout; wait with `rtk ssh server 'timeout 170 flock kiln-remote/locks/lane-<lane>.lock true'`
   - In remote-check.sh `-p` does not narrow the run, as it uses `--workspace`; use a filter

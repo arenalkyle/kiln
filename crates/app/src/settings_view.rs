@@ -98,6 +98,7 @@ pub struct SettingsView {
     shells: Vec<&'static str>,
     /// The status bar items switched off, in the order of the page.
     status_hidden: Vec<String>,
+    status_text: u32,
     top_order: Vec<TopItem>,
     top_hidden: Vec<String>,
     top_reset: bool,
@@ -208,6 +209,7 @@ impl SettingsView {
             }),
             shells: crate::terminal_area::found_shells(),
             status_hidden: sections::status_bar::in_order(settings.status_bar_hidden.clone()),
+            status_text: settings.status_bar_text,
             top_order: crate::top_bar::ordered(&settings.top_bar.order),
             top_hidden: sections::layout::in_top_order(settings.top_bar.hidden.clone()),
             top_reset: false,
