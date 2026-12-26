@@ -29,8 +29,7 @@ fn clipboard(h: &mut Harness) -> String {
         .unwrap_or_default()
 }
 
-/// Drags along each line, inside the option rows too, and copies what each drag selected.
-fn sweep(
+pub(super) fn sweep(
     h: &mut Harness,
     drags: &[(Pixels, Pixels)],
     height: Pixels,
