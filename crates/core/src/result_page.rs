@@ -114,18 +114,21 @@ pub fn tree_pages(store: &CardStore, ws: &Workspace, on: bool) -> Result<Vec<Pat
     if !on {
         return Ok(Vec::new());
     }
-    let _lock = decide::lock(store)?;
     let key = workspace_key_of(ws);
-    let log = store.load()?;
-    let due = log.open().filter(|c| {
+    let due = |c: &&Card| {
         let tree = c.result.as_ref().and_then(|r| r.tree.as_ref());
         c.workspace == key
             && tree.is_some_and(|t| t.ended || t.stopped)
             && c.meta.get(PAGE_META).is_none()
-    });
+    };
+    if !store.load()?.open().any(|c| due(&c)) {
+        return Ok(Vec::new());
+    }
+    let _lock = decide::lock(store)?;
+    let log = store.load()?;
     let mut written = Vec::new();
     let mut failed = None;
-    for card in due {
+    for card in log.open().filter(due) {
         match tree_page(store, ws, card) {
             Ok(path) => written.extend(path),
             Err(e) => failed = Some(e),
@@ -512,5 +515,96 @@ mod tests {
             .append_created(&card(&ws, Content::default()))
             .unwrap();
         assert_eq!(tree_pages(&store, &ws, true).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_poll_with_nothing_due_takes_no_lock() {
+        let (dir, ws) = workspace();
+        let store = CardStore::new(dir.path().join("cards.jsonl"));
+        store.append_created(&tree(&ws, false)).unwrap();
+        let held = decide::lock(&store).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let other = store.clone();
+        let polled =
+            std::thread::spawn(move || tx.send(tree_pages(&other, &ws, true).unwrap().len()));
+        let answer = rx.recv_timeout(std::time::Duration::from_secs(20));
+        drop(held);
+        polled.join().unwrap().unwrap();
+        assert_eq!(answer, Ok(0));
+    }
+
+    #[test]
+    fn a_failed_write_is_tried_again() {
+        let (dir, ws) = workspace();
+        let store = CardStore::new(dir.path().join("cards.jsonl"));
+        store.append_created(&tree(&ws, true)).unwrap();
+        let pages = ws.root().join(".kiln").join("pages");
+        fs::write(&pages, "in the way").unwrap();
+        assert!(tree_pages(&store, &ws, true).is_err());
+        fs::remove_file(&pages).unwrap();
+        assert_eq!(tree_pages(&store, &ws, true).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_page_loads_nothing_from_outside() {
+        let (_dir, ws) = workspace();
+        let page = html(&card(&ws, Content::default()), &ws);
+        assert!(
+            page.contains(
+                "content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\""
+            )
+        );
+    }
+
+    #[test]
+    fn a_pair_is_shown_side_by_side() {
+        let (_dir, ws) = workspace();
+        let folder = ws.root().join(".kiln").join("cards").join("c");
+        fs::create_dir_all(&folder).unwrap();
+        for name in ["1.png", "2.png"] {
+            fs::write(folder.join(name), b"\x89PNG\r\n\x1a\n").unwrap();
+        }
+        let content = Content {
+            pictures: vec![Picture::Pair {
+                before: "c/1.png".into(),
+                after: "c/2.png".into(),
+                caption: String::new(),
+            }],
+            ..Content::default()
+        };
+        let page = html(&card(&ws, content), &ws);
+        assert!(page.contains("class=\"pair\""));
+        assert_eq!(page.matches("data:image/png;base64,").count(), 2);
+        assert!(page.find("Before") < page.find("After"));
+    }
+
+    #[test]
+    fn every_part_and_more_than_twelve_pictures_are_shown() {
+        let (_dir, ws) = workspace();
+        let folder = ws.root().join(".kiln").join("cards").join("c");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("1.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let picture = Picture::One {
+            file: "c/1.png".into(),
+            caption: String::new(),
+        };
+        let mut card = card(&ws, Content::default());
+        if let Some(record) = &mut card.result {
+            record.parts = ["first-part", "second-part"]
+                .map(|name| Part {
+                    ticket: None,
+                    label: Some(name.into()),
+                    state: PartState::Done,
+                    content: Content {
+                        pictures: vec![picture.clone(); 7],
+                        ..Content::default()
+                    },
+                    facts: ResultFacts::default(),
+                })
+                .into();
+        }
+        let page = html(&card, &ws);
+        assert!(page.contains("first-part") && page.contains("second-part"));
+        assert_eq!(page.matches("data:image/png;base64,").count(), 14);
     }
 }
