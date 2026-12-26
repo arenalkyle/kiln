@@ -1026,7 +1026,7 @@ fn a_sub_ticket_switched_off_while_running_starts_no_further_step() {
     let fake = Arc::new(Fake::default());
     fake.hang.store(true, Ordering::SeqCst);
     let mut director = e.director(&fake);
-    director.tick(&e.settings).unwrap();
+    e.until(&mut director, |_| !fake.jobs.lock().unwrap().is_empty());
     assert!(director.busy());
     let jobs = fake.jobs.lock().unwrap().clone();
     assert_eq!(jobs, [(below.clone(), Job::Build, false)]);
