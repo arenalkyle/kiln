@@ -46,7 +46,7 @@ top=$(git rev-parse --show-toplevel) || exit 2
 cd "$top" || exit 1
 
 narrow() {
-    local base changed path kind folder toml name dep set=" " grown=1 all=1
+    local base changed path kind folders folder toml name dep set=" " grown=1 all=1
     base=$(git merge-base HEAD origin/main 2>/dev/null) || return 1
     changed=$(git -c core.quotepath=off diff --name-only --no-renames "$base" &&
         git -c core.quotepath=off ls-files --others --exclude-standard) || return 1
@@ -56,20 +56,22 @@ narrow() {
         kind=$(document_kind "$path")
         case $kind in
             document) continue ;;
-            "crate "*) folder=${kind#crate } ;;
+            "crate "*) folders=${kind//crate /} ;;
             *)
                 case $path in
                     crates/*/*)
-                        folder=${path#crates/}
-                        folder=${folder%%/*}
-                        [ "$path" != "crates/$folder/Cargo.toml" ] || return 1
+                        folders=${path#crates/}
+                        folders=${folders%%/*}
+                        [ "$path" != "crates/$folders/Cargo.toml" ] || return 1
                         ;;
                     *) return 1 ;;
                 esac
                 ;;
         esac
-        [ -f "crates/$folder/Cargo.toml" ] || return 1
-        [[ $set == *" kiln-$folder "* ]] || set="${set}kiln-$folder "
+        for folder in $folders; do
+            [ -f "crates/$folder/Cargo.toml" ] || return 1
+            [[ $set == *" kiln-$folder "* ]] || set="${set}kiln-$folder "
+        done
     done <<< "$changed"
 
     if [ "$set" = " " ]; then

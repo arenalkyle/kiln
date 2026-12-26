@@ -133,3 +133,10 @@ cp -r "$scripts" "$tmp/scripts"
 sed "s|^READ_BY_CRATES='|&docs/x.md cli\\
 |" "$scripts/documents.sh" > "$tmp/scripts/documents.sh"
 check="$tmp/scripts/check.sh" expect 12 0 "$(narrowed kiln-cli)"
+
+repo
+change docs/x.md
+sed "s|^READ_BY_CRATES='|&docs/x.md cli\\
+docs/x.md hook\\
+|" "$scripts/documents.sh" > "$tmp/scripts/documents.sh"
+check="$tmp/scripts/check.sh" expect 13 0 "$(narrowed kiln-cli kiln-hook)"

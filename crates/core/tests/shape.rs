@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -171,14 +171,124 @@ fn closing(body: &str, quote: char) -> usize {
     body.len()
 }
 
-fn read_by_crates() -> Vec<String> {
+fn read_by_crates() -> Vec<(String, String)> {
     let script = text(".github/scripts/documents.sh");
     let (_, rest) = script.split_once("READ_BY_CRATES='").unwrap();
     let (list, _) = rest.split_once('\'').unwrap();
     list.lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .map(str::to_owned)
+        .filter_map(|line| line.trim().split_once(' '))
+        .map(|(document, folder)| (document.to_owned(), folder.trim().to_owned()))
         .collect()
+}
+
+/// The folders of the `kiln-*` crates a manifest depends on, in any dependency table.
+fn kiln_dependencies(manifest: &str) -> Vec<String> {
+    fn collect(table: &toml::Table, found: &mut Vec<String>) {
+        for (key, value) in table {
+            let Some(inner) = value.as_table() else {
+                continue;
+            };
+            if key.ends_with("dependencies") {
+                found.extend(
+                    inner
+                        .keys()
+                        .filter_map(|name| name.strip_prefix("kiln-"))
+                        .map(str::to_owned),
+                );
+            } else {
+                collect(inner, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    collect(&manifest.parse().unwrap(), &mut found);
+    found
+}
+
+/// Whether the crate in folder `krate` is listed for `document`, or depends on a crate that is.
+fn reads_listed(
+    krate: &str,
+    document: &str,
+    listed: &[(String, String)],
+    dependencies: &BTreeMap<String, Vec<String>>,
+) -> bool {
+    let mut next = vec![krate];
+    let mut seen = BTreeSet::new();
+    while let Some(folder) = next.pop() {
+        if !seen.insert(folder) {
+            continue;
+        }
+        if listed
+            .iter()
+            .any(|(path, reader)| path == document && reader == folder)
+        {
+            return true;
+        }
+        next.extend(
+            dependencies
+                .get(folder)
+                .into_iter()
+                .flatten()
+                .map(String::as_str),
+        );
+    }
+    false
+}
+
+#[test]
+fn a_listed_document_is_read_only_by_its_crates() {
+    let dependencies: BTreeMap<String, Vec<String>> = [
+        ("core", vec![]),
+        ("app-model", vec!["core"]),
+        ("app", vec!["app-model"]),
+        ("cli", vec!["core"]),
+        ("hook", vec!["core"]),
+    ]
+    .into_iter()
+    .map(|(folder, on)| {
+        (
+            folder.to_owned(),
+            on.into_iter().map(str::to_owned).collect(),
+        )
+    })
+    .collect();
+    let listed = [("docs/x.md", "app-model"), ("docs/x.md", "cli")]
+        .map(|(document, folder)| (document.to_owned(), folder.to_owned()));
+    for (krate, document, want) in [
+        ("app-model", "docs/x.md", true),
+        ("cli", "docs/x.md", true),
+        ("app", "docs/x.md", true),
+        ("core", "docs/x.md", false),
+        ("hook", "docs/x.md", false),
+        ("cli", "docs/y.md", false),
+    ] {
+        assert_eq!(
+            reads_listed(krate, document, &listed, &dependencies),
+            want,
+            "{krate} reads {document}"
+        );
+    }
+}
+
+#[test]
+fn every_dependency_table_of_a_manifest_is_read() {
+    let manifest = r#"
+[package]
+name = "kiln-app"
+
+[dependencies]
+kiln-core.workspace = true
+serde = "1"
+
+[dev-dependencies]
+kiln-cli = { path = "../cli" }
+
+[target.'cfg(unix)'.dependencies.kiln-app-model]
+workspace = true
+"#;
+    let mut found = kiln_dependencies(manifest);
+    found.sort();
+    assert_eq!(found, ["app-model", "cli", "core"]);
 }
 
 #[test]
@@ -274,16 +384,27 @@ fn documents_read_by_crates_are_listed() {
     );
 
     let listed = read_by_crates();
+    let files = tracked();
+    let dependencies: BTreeMap<String, Vec<String>> = files
+        .iter()
+        .filter_map(|file| {
+            let folder = file.strip_prefix("crates/")?.strip_suffix("/Cargo.toml")?;
+            Some((folder.to_owned(), kiln_dependencies(&text(file))))
+        })
+        .collect();
     let mut missing = Vec::new();
-    for file in tracked() {
-        if !file.starts_with("crates/")
-            || !file.ends_with(".rs")
-            || file == "crates/core/tests/shape.rs"
-        {
+    for file in &files {
+        let Some((krate, _)) = file
+            .strip_prefix("crates/")
+            .and_then(|path| path.split_once('/'))
+        else {
+            continue;
+        };
+        if !file.ends_with(".rs") || file == "crates/core/tests/shape.rs" {
             continue;
         }
-        for document in documents_read(&file, &text(&file)) {
-            if !listed.contains(&document) {
+        for document in documents_read(file, &text(file)) {
+            if !reads_listed(krate, &document, &listed, &dependencies) {
                 missing.push(format!("{file} reads {document}"));
             }
         }
