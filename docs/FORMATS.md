@@ -92,6 +92,7 @@ todo.md         Your todo list (Todo list, below); made on the first add
   counter       Next Ticket number, plain decimal text (starts at 1; written by ticket creation)
   lock          Exclusive advisory lock file (empty); held while writing shared state
   usage/        One usage record per Claude Session (Usage record, below); made with the first
+  pages/        One HTML page per finished Ghost tree ([ADR-0029](adr/0029-result-pages-in-the-workspace.md)), `<ticket>-<card id>.html`; made with the first
 ```
 
 `open` fails with a clear error when `.kiln/config.toml` is missing.
@@ -632,6 +633,7 @@ A card may carry `result` (ADR-0027), in `card_created` as a key of `card`, or s
 - `card_result` replaces `title`, `body_md`, `ticket`, `meta`, `result` and `options` of an open card; on a resolved or unknown card it changes nothing. `ticket` and `result` may be `null`. A line without `options` (older builds) keeps the card's.
 - A Ghost's `kiln result` writes no card but `{"v":1,"ts":"...","type":"ghost_result","workspace":"...","ticket":"kiln-7","session":"...","content":{...}}`. A later line of a Session replaces what that Session handed in before; the Sessions of one Ticket are then merged, in the order of their latest lines. An older Kiln skips it.
 - The Ghosts of one allowed tree (or of one lone Ticket) fill one card with `meta.ghost_root`. An open card with `result.tree` counts in the inbox and shows on the phone once `failed` is above 0, `ended` or `stopped` is true, or `meta.counted` is set; `counted` is set the first time and stays. A card without `tree` counts while open.
+- With `tree_pages` on, an open result card whose tree has `ended` or `stopped` gets one page in `.kiln/pages/` and then `meta.page` `true`; a deleted page is not written again.
 - `content`: `headline`, `outcome` (`done`, `partial` or `failed`), and the lists `added`, `removed`, `changed`, `numbers` (`label`, optional `before`, `after`), `notes` and `pictures`. A picture is `file` or `before` and `after`, each with `caption` (may be empty).
 - `parts`: `ticket` and/or `label`, `state` (`failed`, `open` or `done`), `content` and `facts`.
 - `facts`: `tickets`, `sessions`, `cost_micros`, `prices` (date of the price list), `shared`, `tokens`, `secs`, `files` (files changed, lines added, lines removed) and `checks` (passed, failed).
