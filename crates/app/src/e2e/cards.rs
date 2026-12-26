@@ -4,7 +4,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput};
+use gpui::{
+    Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PlatformInput, point, px,
+};
 use gpui_component::{Theme, ThemeMode};
 use kiln_core::Workspace;
 use kiln_core::cards::{Card, CardKind, CardOption, CardStore, DECISION_META};
@@ -12,7 +15,7 @@ use kiln_core::decide::REPLACED;
 use kiln_core::github::{Checks, GhResult, GitHub, MergeMethod, NewPr, PrRef, PrState, PrView};
 use kiln_core::pr_card::{self, PrFacts};
 use kiln_core::proposals::{self, Kind, Outcome};
-use kiln_core::result_record::ResultRecord;
+use kiln_core::result_record::{Part, PartState, Picture, ResultRecord};
 use kiln_core::review::deliver::DeliveryStore;
 use kiln_core::session::{Binding, SessionId, SessionRecord, SessionState, workspace_key_of};
 use kiln_core::time::OffsetDateTime;
@@ -21,8 +24,9 @@ use serde_json::json;
 use super::Harness;
 use super::sessions::area;
 use crate::cards_model::open_counts;
-use crate::cards_panel::{CardCmd, UserConfig};
+use crate::cards_panel::{CardCmd, CardsPanel, UserConfig};
 use crate::terminal_area::PrLinks;
+use crate::wide_view::Shot;
 
 /// A GitHub with one pull request, which merging ends.
 #[derive(Default)]
@@ -429,6 +433,208 @@ fn w_widens_and_escape_narrows() {
     h.press("escape");
     h.settle();
     assert!(!open(&h));
+    h.finish();
+}
+
+fn pictured(ws: &Workspace, id: &str) -> Card {
+    let mut card = Card::new(CardKind::Info, "Retries back off", workspace_key_of(ws));
+    card.id = id.to_owned();
+    let folder = std::path::PathBuf::from(&card.workspace)
+        .join(".kiln/cards")
+        .join(id);
+    std::fs::create_dir_all(&folder).expect("folder");
+    for (name, colour) in [("1.png", [200, 60, 60, 255]), ("2.png", [60, 160, 60, 255])] {
+        image::RgbaImage::from_pixel(600, 300, image::Rgba(colour))
+            .save(folder.join(name))
+            .expect("a PNG");
+    }
+    let mut result = ResultRecord::default();
+    result.content.headline = "Retries back off".to_owned();
+    result.content.pictures = vec![Picture::Pair {
+        before: format!("{id}/1.png"),
+        after: format!("{id}/2.png"),
+        caption: "The list".to_owned(),
+    }];
+    card.result = Some(result);
+    card
+}
+
+fn cards_panel(h: &Harness) -> Entity<CardsPanel> {
+    let window = h
+        .view
+        .read_with(&h.cx, |v, _| v.main_window().cloned())
+        .expect("main window");
+    window.read_with(&h.cx, |w, _| w.cards_panel().clone())
+}
+
+fn ask(h: &mut Harness, panel: &Entity<CardsPanel>, cmd: CardCmd) {
+    h.update(|window, cx| panel.update(cx, |p, pcx| p.on_card(cmd, window, pcx)));
+    h.settle();
+}
+
+fn first_shot(id: &str) -> Shot {
+    Shot {
+        card: id.to_owned(),
+        index: 0,
+    }
+}
+
+fn mouse(h: &mut Harness, event: PlatformInput) {
+    h.update(|window, cx| window.dispatch_event(event, cx));
+    h.settle();
+}
+
+fn drag(h: &mut Harness, from: (f32, f32), to: (f32, f32)) {
+    let (from, to) = (point(px(from.0), px(from.1)), point(px(to.0), px(to.1)));
+    mouse(
+        h,
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        }),
+    );
+    mouse(
+        h,
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            ..MouseMoveEvent::default()
+        }),
+    );
+    mouse(
+        h,
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: to,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        }),
+    );
+}
+
+fn enter(h: &mut Harness) {
+    h.press("enter");
+    release(h, "enter");
+}
+
+#[test]
+fn a_picture_opens_and_escape_steps_back() {
+    let mut h = Harness::new("card-viewer");
+    let ws = h.open_workspace();
+    let card = pictured(&ws, "card-viewer");
+    raise(&mut h, &[card]);
+    let panel = cards_panel(&h);
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card("card-viewer", window, pcx));
+    });
+    h.settle();
+    let look = |h: &Harness| panel.read_with(&h.cx, |p, _| p.look().clone());
+    h.press("w");
+    h.settle();
+    h.update(|window, cx| window.focus_next(cx));
+    h.settle();
+
+    enter(&mut h);
+    assert_eq!(look(&h).grown, Some(first_shot("card-viewer")));
+    assert_eq!(look(&h).open, None);
+    enter(&mut h);
+    assert_eq!(look(&h).open, Some(first_shot("card-viewer")));
+
+    drag(&mut h, (40.0, 30.0), (300.0, 30.0));
+    assert_eq!(look(&h).split, 0.5);
+    drag(&mut h, (500.0, 368.0), (700.0, 368.0));
+    assert!(look(&h).split > 0.6);
+
+    h.press("escape");
+    h.settle();
+    assert_eq!(look(&h).open, None);
+    assert_eq!(look(&h).grown, Some(first_shot("card-viewer")));
+    assert!(look(&h).wide.is_some());
+    h.press("w");
+    h.settle();
+    assert_eq!(look(&h).wide, None);
+    h.press("escape");
+    h.settle();
+    assert_eq!(look(&h).grown, None);
+    assert!(panel.read_with(&h.cx, |p, cx| p.is_open(cx)));
+    h.press("escape");
+    h.settle();
+    assert!(!panel.read_with(&h.cx, |p, cx| p.is_open(cx)));
+    h.finish();
+}
+
+#[test]
+fn a_gone_card_hands_the_keyboard_back_to_the_panel() {
+    let mut h = Harness::new("card-viewer-gone");
+    let ws = h.open_workspace();
+    let card = pictured(&ws, "card-gone");
+    raise(&mut h, &[card]);
+    let panel = cards_panel(&h);
+    ask(&mut h, &panel, CardCmd::Press(first_shot("card-gone")));
+    ask(&mut h, &panel, CardCmd::Press(first_shot("card-gone")));
+    let look = |h: &Harness| panel.read_with(&h.cx, |p, _| p.look().clone());
+    assert_eq!(look(&h).open, Some(first_shot("card-gone")));
+
+    CardStore::new(h.dirs.cards_file())
+        .append_resolved("card-gone", "", OffsetDateTime::now_utc())
+        .expect("resolved");
+    let terminal = area(&mut h);
+    h.wait_for("the card to leave", |h| {
+        terminal.read_with(&h.cx, |a, _| a.cards().iter().all(|c| !c.is_open()))
+    });
+    h.settle();
+    assert_eq!(look(&h).open, None);
+    h.press("escape");
+    h.settle();
+    assert!(!panel.read_with(&h.cx, |p, cx| p.is_open(cx)));
+    h.finish();
+}
+
+#[test]
+fn a_card_that_is_not_drawn_keeps_no_grown_picture() {
+    let mut h = Harness::new("card-viewer-hidden");
+    let ws = h.open_workspace();
+    let cards = [pictured(&ws, "card-a"), pictured(&ws, "card-b")];
+    raise(&mut h, &cards);
+    let panel = cards_panel(&h);
+    ask(&mut h, &panel, CardCmd::Press(first_shot("card-a")));
+    let grown = |h: &Harness| panel.read_with(&h.cx, |p, _| p.look().grown.clone());
+    assert_eq!(grown(&h), Some(first_shot("card-a")));
+    ask(&mut h, &panel, CardCmd::Widen("card-b".to_owned()));
+    assert_eq!(grown(&h), None);
+    h.finish();
+}
+
+#[test]
+fn folding_a_part_lets_go_of_its_picture() {
+    let mut h = Harness::new("card-viewer-part");
+    let ws = h.open_workspace();
+    let mut card = pictured(&ws, "card-part");
+    let result = card.result.as_mut().expect("a result");
+    let mut part = Part {
+        ticket: None,
+        label: Some("first".to_owned()),
+        state: PartState::Done,
+        content: Default::default(),
+        facts: Default::default(),
+    };
+    part.content.headline = "first".to_owned();
+    part.content.pictures = std::mem::take(&mut result.content.pictures);
+    result.parts = vec![part];
+    raise(&mut h, &[card]);
+    let panel = cards_panel(&h);
+    let fold = CardCmd::TogglePart {
+        id: "card-part".to_owned(),
+        index: 0,
+    };
+    ask(&mut h, &panel, fold.clone());
+    ask(&mut h, &panel, CardCmd::Press(first_shot("card-part")));
+    let grown = |h: &Harness| panel.read_with(&h.cx, |p, _| p.look().grown.clone());
+    assert_eq!(grown(&h), Some(first_shot("card-part")));
+    ask(&mut h, &panel, fold);
+    assert_eq!(grown(&h), None);
     h.finish();
 }
 

@@ -305,6 +305,7 @@ pub struct CardsPanel {
     look: Look,
     drawn_width: f32,
     viewer_focus: FocusHandle,
+    dragging: bool,
     _sub: Subscription,
 }
 
@@ -359,6 +360,7 @@ impl CardsPanel {
             look: Look::default(),
             drawn_width: PANEL_WIDTH,
             viewer_focus: cx.focus_handle(),
+            dragging: false,
             _sub: sub,
         }
     }
@@ -422,24 +424,29 @@ impl CardsPanel {
     }
 
     pub fn settle_width(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
-        self.drop_hidden_wide(cx);
+        self.drop_hidden_look(cx);
         let target = self.width(window.viewport_size().width.as_f32());
         self.drawn_width = settle("cards-width", target, window, cx);
         self.drawn_width
     }
 
-    fn drop_hidden_wide(&mut self, cx: &App) {
-        let Some(wide) = &self.look.wide else {
+    fn drop_hidden_look(&mut self, cx: &App) {
+        if self.look.wide.is_none() && self.look.grown.is_none() && self.look.open.is_none() {
             return;
-        };
+        }
         let a = self.area.read(cx);
         let ticket = a.detail_ticket().filter(|_| a.tickets_enabled());
-        let shown = visible(a.cards(), &self.state, ticket)
-            .iter()
-            .any(|c| c.id == *wide && (self.state.show_put_aside || !is_put_aside(c)));
-        if !shown {
-            self.look.wide = None;
-        }
+        let shown = visible(a.cards(), &self.state, ticket);
+        let listed = |id: &str| {
+            shown
+                .iter()
+                .any(|c| c.id == id && (self.state.show_put_aside || !is_put_aside(c)))
+        };
+        self.look.wide.take_if(|id| !listed(id));
+        let wide = self.look.wide.as_deref();
+        let drawn = |s: &mut Shot| wide.is_none_or(|w| w == s.card) && listed(&s.card);
+        self.look.grown.take_if(|s| !drawn(s));
+        self.look.open.take_if(|s| !drawn(s));
     }
 
     /// Where the panel grown from a Session bar button hangs.
@@ -793,7 +800,10 @@ impl CardsPanel {
             }
             CardCmd::Widen(id) => self.look.widen(&id),
             CardCmd::Press(shot) => self.look.press(shot),
-            CardCmd::TogglePart { id, index } => self.state.toggle_part(&id, index),
+            CardCmd::TogglePart { id, index } => {
+                self.look.grown.take_if(|s| s.card == id);
+                self.state.toggle_part(&id, index);
+            }
             CardCmd::OpenTicket(ticket) => {
                 self.area.update(cx, |a, acx| {
                     a.open_ticket(&ticket, acx);
