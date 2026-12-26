@@ -8,7 +8,7 @@
 | 5 | A hook that rewrites commands made auto mode refuse calls | fixed: the rewrite hook is removed and `rtk` is typed, which a check enforces (R-V1) |
 | 5 | Command output is cut without a way to page inside the call | not fixed: `rtk` keeps its cuts; `rtk proxy` gives the whole output, and Kiln's own trimming limit is unchanged |
 | 5 | Builds were slow in a new worktree and long on the owner's PC | fixed: Linux checks run on a separate build machine |
-| 5 | Some tests fail only under load | not fixed: each passes alone and the causes are not traced; none is retried |
+| 5 | Some tests fail only under load | not fixed: each passes alone, none is retried, and the causes are not traced because this sub-plan changes no code; follow-up: one unit on the slow and load-only tests after pull request 20 |
 | 4 | Screenshot baselines were re-recorded by hand | fixed: a script re-records only the images that differ; there is still no tool to crop them |
 | 3 | `app.rs` is very long, and the top bar is written inline in it | fixed: the top bar is in `crates/app/src/top_bar.rs`; `app.rs` is still long |
 | 3 | "Session card", "result card" and "phase" are used for different things | fixed: `GLOSSARY.md` defines Phase, Sub-phase, Session card and Result card (ADR-0027) |

@@ -41,7 +41,7 @@ th,td{border:1px solid var(--line);padding:5px 8px;text-align:left;vertical-alig
   {"times": 5, "issue": "A hook that rewrites commands made auto mode refuse calls", "done": "Fixed: the rewrite hook is removed and rtk is typed, which a check enforces.", "gain": "not measured"},
   {"times": 5, "issue": "Command output is cut without a way to page inside the call", "done": "Not fixed: rtk keeps its cuts; rtk proxy gives the whole output.", "gain": "not measured"},
   {"times": 5, "issue": "Builds were slow in a new worktree and long on the owner's PC", "done": "Fixed: Linux checks run on a separate build machine.", "gain": "not measured"},
-  {"times": 5, "issue": "Some tests fail only under load", "done": "Not fixed: each passes alone, the causes are not traced and none is retried.", "gain": "not measured"},
+  {"times": 5, "issue": "Some tests fail only under load", "done": "Not fixed: each passes alone, none is retried, and the causes are not traced. Follow-up: one unit on the slow and load-only tests after pull request 20.", "gain": "not measured"},
   {"times": 4, "issue": "Screenshot baselines were re-recorded by hand", "done": "Fixed: a script re-records only the images that differ. No tool crops them yet.", "gain": "not measured"},
   {"times": 3, "issue": "app.rs is very long, with the top bar written inline", "done": "Fixed: the top bar has its own module; app.rs is still long.", "gain": "not measured"},
   {"times": 3, "issue": "Session card, result card and phase were used for different things", "done": "Fixed: the glossary defines them.", "gain": "not measured"},
