@@ -13,7 +13,8 @@ unset KILN_BUILD_HOST KILN_BUILD_SLOTS KILN_PC_SLOTS KILN_CARGO RUSTC_WRAPPER
 # Made-up runners of the two machines.
 build_runners="kiln-linux-1 kiln-linux-2"
 pc_runners="kiln-win-1 kiln-win-2 kiln-win-3"
-export KILN_BUILD_HOST="box-$$" KILN_BUILD_RUNNERS="$build_runners" KILN_PC_RUNNERS="$pc_runners"
+box="box-$$"
+export KILN_BUILD_HOST="$box" KILN_BUILD_RUNNERS="$build_runners" KILN_PC_RUNNERS="$pc_runners"
 
 mkdir "$HOME" "$tmp/bin" "$tmp/stand"
 cp "$scripts"/*.sh "$scripts"/*.ps1 "$tmp/stand/"
