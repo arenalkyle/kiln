@@ -62,6 +62,7 @@ use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::awake::Awake;
+use crate::bar_menu::MenuEntry;
 use crate::browser_panel::BrowserPanel;
 use crate::chips::{self, Chip, title_key};
 use crate::close_prompt::{ClosePrompt, Target};
@@ -172,6 +173,7 @@ pub enum AreaEvent {
     /// The start box pinned a folder or started in one: Settings is to be written.
     Folders(FolderChange),
     StatusBarText(u32),
+    BarChoice(MenuEntry),
 }
 
 /// What a Working Doc belongs to.

@@ -223,7 +223,8 @@ impl TicketsSidebar {
                 | AreaEvent::FocusSessionBar(_)
                 | AreaEvent::OpenStartBox(_)
                 | AreaEvent::Folders(_)
-                | AreaEvent::StatusBarText(_) => {}
+                | AreaEvent::StatusBarText(_)
+                | AreaEvent::BarChoice(_) => {}
             },
         ));
         subs.push(cx.on_app_quit(|this: &mut Self, _| {

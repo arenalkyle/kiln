@@ -254,7 +254,7 @@ fn actions(card: bool, browser: bool, taken: bool) -> Vec<Action> {
 }
 
 /// The menu key, or Shift+F10.
-fn is_menu_key(stroke: &Keystroke) -> bool {
+pub(crate) fn is_menu_key(stroke: &Keystroke) -> bool {
     let m = stroke.modifiers;
     match stroke.key.as_str() {
         "menu" => !m.modified(),

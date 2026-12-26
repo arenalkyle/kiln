@@ -13,9 +13,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, CursorStyle, Div, Entity, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, SharedString, Window, canvas,
-    deferred, div, prelude::*, px,
+    AnyElement, Bounds, ClickEvent, Context, CursorStyle, Div, Entity, FocusHandle,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Render, SharedString, Window, canvas, deferred, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme, Icon, IconNamed, Selectable as _, Sizable as _};
@@ -28,6 +28,7 @@ use kiln_core::windows::WindowId;
 use crate::accounts_model::colour;
 use crate::activity_feed::ActivityFeed;
 use crate::app::DIVIDER_STRETCH;
+use crate::bar_menu::{BarItem, BarMenu, MenuEntry, on_menu};
 use crate::cards_panel::CardsPanel;
 use crate::checks_panel::{self, CHECKS_WIDTH, ChecksPanel, RunEnds};
 use crate::live_card::{FRESH_LABEL, fresh_suggestion};
@@ -35,7 +36,7 @@ use crate::motion::{IconSwap, grow, pulse, rubber_clamp, settle};
 use crate::processes_panel::{PROCESSES_WIDTH, ProcessesPanel, button_label};
 use crate::start_box::account_label;
 use crate::status_bar_model::{
-    self, Group, Level, RESET_PRIORITY, Segment, SegmentKey, Tone, fit, level,
+    self, Group, ITEMS, Level, RESET_PRIORITY, Segment, SegmentKey, Tone, fit, level,
 };
 use crate::terminal_area::{AreaEvent, TerminalArea, doc_target};
 use crate::terminal_header::Header;
@@ -119,6 +120,8 @@ pub struct Ticker {
     account: RefCell<Option<String>>,
     resize: Option<Resize>,
     resize_over: f32,
+    menu: Entity<BarMenu>,
+    item_focus: HashMap<&'static str, FocusHandle>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -224,7 +227,20 @@ impl Ticker {
         });
         let processes = cx.new(|cx| ProcessesPanel::new(area.clone(), window, on_running, win, cx));
         cx.observe(&processes, |_, _, cx| cx.notify()).detach();
+        let menu = cx.new(BarMenu::new);
+        cx.observe(&menu, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&menu, |this, _, entry: &MenuEntry, cx| {
+            let entry = entry.clone();
+            this.area
+                .update(cx, |_, cx| cx.emit(AreaEvent::BarChoice(entry)));
+        })
+        .detach();
         Self {
+            menu,
+            item_focus: ITEMS
+                .iter()
+                .map(|&(name, _)| (name, cx.focus_handle().tab_index(0).tab_stop(true)))
+                .collect(),
             processes,
             feed,
             checks,
@@ -779,12 +795,16 @@ impl Ticker {
             let items = group
                 .iter()
                 .map(|(s, reset)| render_segment(s, *reset, size, theme));
+            let item = group[0].0.key.item();
             let (key, name): (&'static str, _) = match group[0].0.key.group() {
                 Group::Tokens => (TOKENS, "Tokens today: show the usage table"),
                 Group::Models => (MODELS, "The focused Session's model: show the usage table"),
                 Group::Limits | Group::Spend | Group::Rest => {
                     for (item, (s, _)) in items.zip(group) {
-                        out.push(item);
+                        out.push(match s.key.item() {
+                            Some(name) => self.render_item(name, item, cx),
+                            None => item,
+                        });
                         if s.key == SegmentKey::Context {
                             out.extend(fresh.take());
                         }
@@ -793,51 +813,114 @@ impl Ticker {
                 }
             };
             let hover = theme.border;
-            out.push(
-                div()
-                    .id(key)
-                    .role(gpui::accesskit::Role::Button)
-                    .aria_label(name)
-                    .relative()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .h(button_height(size))
-                    .px(space::XS)
-                    .rounded(radius::MD)
-                    .border_1()
-                    .border_color(if open {
-                        theme.primary
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(hover))
-                    .tab_index(0)
-                    .focus_visible(|d| d.border_color(theme.ring))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.checks.update(cx, |p, pcx| {
-                            if p.is_open() {
-                                p.dismiss(window, pcx);
-                            }
-                        });
-                        this.feed.update(cx, |f, fcx| {
-                            if f.is_open() {
-                                f.dismiss(window, fcx);
-                            }
-                        });
-                        this.close_processes(window, cx);
-                        if !this.usage.read(cx).is_open() {
-                            this.opener = key;
+            let button = div()
+                .id(key)
+                .role(gpui::accesskit::Role::Button)
+                .aria_label(name)
+                .relative()
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(button_height(size))
+                .px(space::XS)
+                .rounded(radius::MD)
+                .border_1()
+                .border_color(if open {
+                    theme.primary
+                } else {
+                    gpui::transparent_black()
+                })
+                .cursor_pointer()
+                .hover(move |d| d.bg(hover))
+                .tab_index(0)
+                .focus_visible(|d| d.border_color(theme.ring))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.checks.update(cx, |p, pcx| {
+                        if p.is_open() {
+                            p.dismiss(window, pcx);
                         }
-                        this.usage.update(cx, |p, pcx| p.toggle(window, pcx));
-                    }))
-                    .children(items)
-                    .child(measure(&self.bounds, key.into()))
+                    });
+                    this.feed.update(cx, |f, fcx| {
+                        if f.is_open() {
+                            f.dismiss(window, fcx);
+                        }
+                    });
+                    this.close_processes(window, cx);
+                    if !this.usage.read(cx).is_open() {
+                        this.opener = key;
+                    }
+                    this.usage.update(cx, |p, pcx| p.toggle(window, pcx));
+                }))
+                .children(items)
+                .child(measure(&self.bounds, key.into()));
+            out.push(match item {
+                Some(item) => self
+                    .with_menu(button, Some(item), key, cx)
                     .into_any_element(),
-            );
+                None => button.into_any_element(),
+            });
         }
         out
+    }
+
+    fn with_menu<E: InteractiveElement>(
+        &self,
+        element: E,
+        item: Option<&'static str>,
+        key: &'static str,
+        cx: &Context<Self>,
+    ) -> E {
+        let view = cx.weak_entity();
+        on_menu(element, move |at, window, cx| {
+            let _ = view.update(cx, |this, cx| this.open_menu(item, key, at, window, cx));
+        })
+    }
+
+    fn open_menu(
+        &mut self,
+        item: Option<&'static str>,
+        key: &str,
+        at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = self.area.read(cx).settings() else {
+            return;
+        };
+        let at = at.unwrap_or_else(|| {
+            self.bounds
+                .borrow()
+                .get(key)
+                .map(|b| b.origin)
+                .unwrap_or_default()
+        });
+        self.menu.update(cx, |menu, cx| {
+            menu.open(item.map(BarItem::Status), false, at, settings, window, cx);
+        });
+    }
+
+    fn render_item(
+        &self,
+        name: &'static str,
+        figure: AnyElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let ring = cx.theme().ring;
+        let item = div()
+            .id(name)
+            .relative()
+            .flex_none()
+            .m(px(-1.0))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .rounded(radius::MD)
+            .track_focus(&self.item_focus[name])
+            .focus_visible(move |d| d.border_color(ring))
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
+            .child(figure)
+            .child(measure(&self.bounds, name.into()));
+        self.with_menu(item, Some(name), name, cx)
+            .into_any_element()
     }
 }
 
@@ -865,7 +948,7 @@ impl Ticker {
         .size(icon_side(size));
         #[allow(clippy::cast_precision_loss, reason = "a text size")]
         let text = px(size as f32);
-        div()
+        let button = div()
             .id(CHECKS)
             .role(gpui::accesskit::Role::Button)
             .aria_label(full.clone())
@@ -912,7 +995,8 @@ impl Ticker {
             .child(icon)
             .child(label.text(scope, changed))
             .child(measure(&self.bounds, CHECKS.into()))
-            .children(pulse("checks-pulse", pulses, theme.primary))
+            .children(pulse("checks-pulse", pulses, theme.primary));
+        self.with_menu(button, Some(CHECKS), CHECKS, cx)
             .into_any_element()
     }
 }
@@ -964,20 +1048,19 @@ impl Ticker {
             }),
             None => button.w(button_height(size)).px_0(),
         };
+        let holder = div()
+            .relative()
+            .child(button)
+            .child(measure(&self.bounds, CARDS.into()))
+            .children(pulse(
+                "cards-pulse",
+                self.pulses.count(CARDS),
+                theme.primary,
+            ));
         div()
             .flex_none()
             .pl(space::SM)
-            .child(
-                div()
-                    .relative()
-                    .child(button)
-                    .child(measure(&self.bounds, CARDS.into()))
-                    .children(pulse(
-                        "cards-pulse",
-                        self.pulses.count(CARDS),
-                        theme.primary,
-                    )),
-            )
+            .child(self.with_menu(holder, Some(CARDS), CARDS, cx))
             .into_any_element()
     }
 
@@ -1010,11 +1093,12 @@ impl Ticker {
                 this.close_processes(window, cx);
                 this.feed.update(cx, |f, fcx| f.toggle(window, fcx));
             }));
-        div()
+        let holder = div()
             .relative()
             .flex_none()
             .child(button)
-            .child(measure(&self.bounds, ACTIVITY.into()))
+            .child(measure(&self.bounds, ACTIVITY.into()));
+        self.with_menu(holder, Some(ACTIVITY), ACTIVITY, cx)
             .into_any_element()
     }
 }
@@ -1049,11 +1133,12 @@ impl Ticker {
                 });
                 this.processes.update(cx, |p, pcx| p.toggle(window, pcx));
             }));
-        div()
+        let holder = div()
             .relative()
             .flex_none()
             .child(button)
-            .child(measure(&self.bounds, RUNNING.into()))
+            .child(measure(&self.bounds, RUNNING.into()));
+        self.with_menu(holder, Some(RUNNING), RUNNING, cx)
             .into_any_element()
     }
 }
@@ -1381,6 +1466,10 @@ impl Render for Ticker {
             }))
             .child(handle)
             .child(follow_pointer);
+        let strip = self.with_menu(strip, None, STRIP, cx);
+        if let Some(settings) = self.area.read(cx).settings() {
+            self.menu.update(cx, |menu, _| menu.sync(settings));
+        }
         div()
             .relative()
             .w_full()
@@ -1388,6 +1477,7 @@ impl Render for Ticker {
             .children(table)
             .children(log)
             .children(list)
+            .child(self.menu.clone())
             .into_any_element()
     }
 }
