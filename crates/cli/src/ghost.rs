@@ -287,7 +287,9 @@ fn drive(
         // Read again, so that a change in Settings counts for the next step.
         let settings = Settings::load_from(dirs)?;
         for wish in take_start_requests(dirs, ws)? {
-            take_wish(director, ws, dirs, &settings, wish.as_deref())?;
+            if let Err(e) = take_wish(director, ws, dirs, &settings, wish.as_deref()) {
+                eprintln!("kiln: {e:#}");
+            }
         }
         let actions = director.tick(&settings)?;
         print_new();
@@ -460,6 +462,19 @@ mod tests {
         let root = Some(ws.root().to_path_buf());
         let error = start(root, &dirs, Some(&id), true).unwrap_err().to_string();
         assert_eq!(error, format!("{id} is not allowed for Ghosts"));
+        assert!(!start_pending(&dirs, &ws));
+    }
+
+    #[test]
+    fn a_wish_that_fails_leaves_the_director_running() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, dirs, id) = allowed_ticket(tmp.path());
+        let mut director = idle_director(&ws, &dirs);
+        request_stop(&dirs, None, "*").unwrap();
+        request_start(&dirs, &ws, Some(&id)).unwrap();
+        let runs = dirs.usage_file().with_file_name("ghosts.json");
+        std::fs::write(runs, r#"{"v":99}"#).unwrap();
+        drive(&mut director, &ws, &dirs, &AtomicBool::new(false), true).unwrap();
         assert!(!start_pending(&dirs, &ws));
     }
 
