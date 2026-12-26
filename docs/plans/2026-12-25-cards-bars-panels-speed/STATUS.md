@@ -2,11 +2,11 @@
 updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
-- **Stage:** resumed on the user's word; 45 of 47 landed. Not pushed since 8bad9a8: #20 is red there; the fix has landed locally
-- **Running now:** SP-45 fix round 2 in lane-a (P1 fixed and confirmed; test sweeps too slow for CI's 90 s limit), SP-47 build in lane-f, macOS baselines through ci/macos-baselines in lane-d
-- **Next:** SP-47 (docs, last)
-- **Waiting on the user:** merging #20 at the end, and the "For the owner" lines below
-- **Landed 45 of 47; run head 6aa26b0** (SP-26 merge; later commits are docs only), not pushed since 8bad9a8: #20 is red there until the next push; the fix is landed. Check of local/sp-26 at 259b957: full check 2062 passed, 5 skipped, smoke, Windows clippy pass. Check of local/sp-44 at 986cded: `server` build, clippy, fmt pass, 2054 passed, 5 skipped, smoke OK; Windows clippy -D warnings passes
+- **Stage:** resumed on the user's word; 46 of 47 landed. Not pushed since 8bad9a8: #20 is red there; the fix has landed locally
+- **Running now:** SP-47 first review (lane-f, local/sp-47 at c1b1cc3); macOS baselines on ci/macos-baselines (lane-d); follow-up fixes local/fix-phone (lane-b) and local/fix-ghosts (lane-c), both for the next pull request, **not to be merged into this run**
+- **Next:** land SP-47 after its review; the full order is under "Next, in order"
+- **Waiting on the user:** grilling of docs/grilling-app-split.md and docs/grilling-session.md; Phase 43, may WSL be started on this PC; decision 037, keep the default; merging #20. Also the "For the owner" lines below
+- **Landed 46 of 47; run head 467aa7d** (SP-45 merge; later commits are docs only), not pushed since 8bad9a8: #20 is red there until the next push; the fix is landed. Full check of local/sp-45 at 673d26c (same tree as 467aa7d): `server` build, clippy, fmt pass, 2073 passed, 5 skipped, smoke OK; Windows clippy -D warnings passes
 - **For the owner, not blocking (SP-45):** copied card text still says "(Recommended)" and lists every row's gives and gets, while the screen says "default" and shows the chosen row's only; with both Open and Decline, Decline wraps to a second line
 - **For the owner, not blocking (SP-36):** Stop all stops working Ghosts only, so with Ghosts on a queued Ticket may start in a freed slot; nobody has seen its menus or Stop all drawn
 - **For the owner, not blocking (SP-29):** a click on a plain part of the diff panel now takes the keyboard from the terminal; nobody has seen wrapped lines or the focus ring drawn
@@ -14,19 +14,23 @@ updated: 2026-12-25
 - **For the owner, not blocking (SP-46):** a picture that fails to load on the phone shows its caption, not its file name: R-C10 asks for the name, SP-46 forbids sending file names. Parts on the phone carry no cost or time line
 - **For the owner, not blocking (SP-43):** the first press on a single picture changes nothing visible, as the plan words it (it is already full width); say whether one press should open it in the viewer. Nobody but agents has seen the wide view and the viewer drawn.
 - **Next, in order:**
-  1. SP-45: fix round 1 in lane-a, review, land
-  2. One push: full Windows suite on this PC first, scan the diff for secrets and personal information, push, rewrite the body of #20, watch CI. The head commit must not have `[skip ci]`
-  3. SP-47
-  5. Record the macOS baselines through CI
-  6. Push, CI green, mark #20 ready. Only the owner merges
-  - Builds may start on top of a built, unlanded dependency, as the user wants speed
-- **Prompt for the next General:** read this file first, never redo landed work (45 of 47), go on from Next; keep four builders going at once
+  1. Land SP-47 after its review: set the root STATUS.md to 47 of 47 and re-check the text of its decision card
+  2. Merge only the PNG commit of ci/macos-baselines
+  3. Full Windows suite on this PC
+  4. Scan the diff for secrets and personal information, push, rewrite the body of #20
+  5. Watch CI. The head commit must not have `[skip ci]`. Look at the times of the card_text and wide-card tests
+  6. Once a ready run is green, put the CI median on the speed page
+  7. Mark #20 ready. Only the owner merges
+- **After #20, can run side by side:** phone minors, Ghost minors, graph view minors (graph_view.rs), slow and load-only tests (e2e, shots root under /tmp)
+  - After them: card, result and usage minors
+  - ADR-0026 app split: alone, after grilling
+- **Prompt for the next General:** read this file first, never redo landed work (46 of 47), go on from Next
 - **Prompt for the user to paste:**
-  `/dictator Continue the cards-bars run from docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md (branch run/2026-12-25-cards-bars): land SP-26 and SP-44, then SP-45 and SP-47, then push and get #20 green.`
+  `/dictator Continue the cards-bars run from docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md (branch run/2026-12-25-cards-bars): land SP-47, then push and get #20 green.`
 - **For the owner, not blocking (SP-42):** nobody has seen the result card drawn; "Open" is gone from open result cards, Show Session replaces it and shows only for a Session that is live or ended within 24 hours; a long message pushes "Got it" below the fold and Markdown shows as plain text
 - **For the owner, not blocking (SP-25):** look at the bar at 12 and 18; at the default size button and running labels are now 12 px (were 14) and icons 16 px (were 14); the wider meters make the bar drop some items earlier (status-bar loses "+156 -23", the narrow one 7d and cache)
 - **User message:** 2026-12-25 "/dictator Continue the cards-bars run from .claude/worktrees/run-cards/docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md: land SP-26 and SP-44, then SP-45 and SP-47, then push and get #20 green."
-- **User message:** 2026-12-25 "continue the res tof the project. what's left? what else can we parallelize?" (being answered)
+- **User message:** 2026-12-25 "continue the res tof the project. what's left? what else can we parallelize?" (answered, and taken as the go for follow-up work after the run: built locally only, outside #20, no second pull request until #20 is merged)
 - **User message:** 2026-12-25 "where are we at now?" (answered)
 - **User message:** 2026-12-25 "where are we at in terms of progress?" (answered)
 - **User message:** 2026-12-25 "i dont want that split in section 9 of that doc. i want it in a new doc that can be grilled. i dont want it in this round. it'll be in a different set." (done on run/2026-12-25-cards-bars: the split topic moved out of docs/grilling-session.md into docs/grilling-app-split.md, untracked in the main checkout)
@@ -49,7 +53,7 @@ updated: 2026-12-25
 - **Approvals (the General's reading of the Go below):** the go for the whole plan covers pushing the run branch and editing draft #20. When all 47 have landed, reviews are clean and CI is green, mark #20 ready; only the owner merges it. macOS baselines go through a ci/ branch, as noted below
 - **Agent brief:** .claude/worktrees/agent-brief.md (not tracked), every agent reads it first
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
-- **Checked:** run head 43edf71 (43 of 47): Linux on `server` build, clippy, fmt, 2046 tests (5 skipped), smoke all pass; Windows workspace clippy with -D warnings passes there; the Windows phone tests pass at 5a18075 (82). The full Windows suite passes at the code of cbadb98 (986cded): 2052 passed, 5 skipped. Windows at the pushed head 8bad9a8: workspace clippy with -D warnings passes and the full nextest suite passes (1963 passed, 5 skipped). CI on #20 at 8bad9a8 is **red**: `ci` run 51874578965 fails only in test (windows-latest), job 160379415933 (a test race, fixed since). Lint and smoke pass on all three systems, tests pass on Ubuntu; macOS tests do not run on a draft. `spike` run 51874578979 passes
+- **Checked (Windows, older heads):** the Windows phone tests pass at 5a18075 (82). The full Windows suite passes at the code of cbadb98 (986cded): 2052 passed, 5 skipped. Windows at the pushed head 8bad9a8: workspace clippy with -D warnings passes and the full nextest suite passes (1963 passed, 5 skipped). CI on #20 at 8bad9a8 is **red**: `ci` run 51874578965 fails only in test (windows-latest), job 160379415933 (a test race, fixed since). Lint and smoke pass on all three systems, tests pass on Ubuntu; macOS tests do not run on a draft. `spike` run 51874578979 passes
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); four run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **For the owner, not blocking (SP-33):** the user source also brings the user's permissions.allow and additionalDirectories to Ghosts
 - **For the owner, not blocking (SP-33):** after a `.claude` change later steps run without the repository's CLAUDE.md
@@ -66,14 +70,14 @@ updated: 2026-12-25
 - **Run:** branch run/2026-12-25-cards-bars; main (342b679) is merged in (e506999); pushed at 8bad9a8; draft pull request #20 to main
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
-- **Landed (45):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-09, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-16, SP-17, SP-18, SP-19, SP-20, SP-21, SP-22, SP-23, SP-24, SP-25, SP-26, SP-27, SP-28, SP-29, SP-30, SP-31, SP-32, SP-33, SP-34, SP-35, SP-36, SP-37, SP-38, SP-39, SP-40, SP-41, SP-42, SP-43, SP-44, SP-46
+- **Landed (46):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-09, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-16, SP-17, SP-18, SP-19, SP-20, SP-21, SP-22, SP-23, SP-24, SP-25, SP-26, SP-27, SP-28, SP-29, SP-30, SP-31, SP-32, SP-33, SP-34, SP-35, SP-36, SP-37, SP-38, SP-39, SP-40, SP-41, SP-42, SP-43, SP-44, SP-45, SP-46
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
-- **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-16, SP-22, SP-25, SP-28, SP-30, SP-31, SP-32, SP-34, SP-35, SP-36, SP-38, SP-39, SP-29, SP-42, SP-43, SP-44 and SP-46:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
+- **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-16, SP-22, SP-25, SP-28, SP-30, SP-31, SP-32, SP-34, SP-35, SP-36, SP-38, SP-39, SP-29, SP-42, SP-43, SP-44, SP-45 and SP-46:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) of SP-21 (27 Linux files re-recorded) of SP-39 (9 Linux files re-recorded) and of SP-25 (41 Linux files re-recorded; the list is the PNGs changed by merge 28e9d74), diff-sidebar.png and todo.png (SP-28), diff-sidebar.png and warnings.png (SP-29), SP-45's six (card-agent, card-agent-light, card-finding, card-finding-light, cards-panel, light-theme), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** lane-a is in use; lane-d and lane-f are free
+- **Lanes:** lane-b, lane-c, lane-d and lane-f are in use (see Running now); lane-a is free
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
-- **Critical chain:** 44, 45, 47
+- **Critical chain:** 47
 - **Working notes for agents:**
   - Never wrap remote-check.sh in `timeout`: the remote run keeps the lane lock
   - The Bash tool moves a command to the background after 180 s in spite of a longer timeout; wait with `rtk ssh server 'timeout 170 flock kiln-remote/locks/lane-<lane>.lock true'`
