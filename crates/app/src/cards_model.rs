@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kiln_core::cards::{
     ANSWERED_FROM, Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, Label, Mock, OTHER,
-    PASSED,
+    PASSED, counts,
 };
 use kiln_core::decide::REPLACED;
 use kiln_core::drift::short_id;
@@ -233,7 +233,7 @@ pub fn is_put_aside(card: &Card) -> bool {
 
 /// Open cards by kind, as `(decisions, infos)`. Put-aside cards are not counted.
 pub fn open_counts(cards: &[Card]) -> (usize, usize) {
-    let open = cards.iter().filter(|c| c.is_open() && !c.put_aside);
+    let open = cards.iter().filter(|c| counts(c) && !c.put_aside);
     open.fold((0, 0), |(d, i), c| match c.kind {
         CardKind::Decision => (d + 1, i),
         CardKind::Info => (d, i + 1),
@@ -1152,6 +1152,26 @@ mod tests {
         state.ticket_only = false;
         assert_eq!(ids(Some("kiln-2"), &state), ["c", "a", "b"]);
         assert_eq!(open_counts(&cards), (1, 2));
+    }
+
+    #[test]
+    fn an_unfinished_tree_card_is_not_counted() {
+        use kiln_core::result_record::{ResultRecord, TreeState};
+
+        let mut c = card(CardKind::Info, "t", 0, Some("ux-1"));
+        c.result = Some(ResultRecord {
+            tree: Some(TreeState {
+                total: 4,
+                finished: 1,
+                ..TreeState::default()
+            }),
+            ..ResultRecord::default()
+        });
+        assert_eq!(open_counts(std::slice::from_ref(&c)), (0, 0));
+        if let Some(tree) = c.result.as_mut().and_then(|r| r.tree.as_mut()) {
+            tree.ended = true;
+        }
+        assert_eq!(open_counts(std::slice::from_ref(&c)), (0, 1));
     }
 
     #[test]

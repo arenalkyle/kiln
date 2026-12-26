@@ -12,7 +12,7 @@ use gpui::{App, Context, Entity};
 use kiln_core::Dirs;
 use kiln_core::cards::{
     ANSWER_TEXT_CHARS, ANSWERED_FROM, Card, CardOption, CardStore, DECISION_META, DECLINE, OTHER,
-    visible_cards,
+    counts, visible_cards,
 };
 use kiln_core::events::{append_line, format_ts};
 use kiln_core::ghost::director::{load_runs, request_stop};
@@ -610,7 +610,7 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
         let open = log
             .cards
             .into_iter()
-            .filter(|c| c.is_open() && c.workspace == view.workspace)
+            .filter(|c| counts(c) && c.workspace == view.workspace)
             .collect();
         let cards: Vec<Value> = visible_cards(open, view.tickets)
             .iter()

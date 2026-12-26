@@ -196,6 +196,8 @@ pub struct Run {
     pub pr_card: Option<String>,
     #[serde(default)]
     pub hook_change: Option<String>,
+    #[serde(default)]
+    pub problems: Vec<String>,
 }
 
 /// How a step ended.
@@ -268,6 +270,7 @@ impl Run {
             settled: false,
             pr_card: None,
             hook_change: None,
+            problems: Vec::new(),
         }
     }
 

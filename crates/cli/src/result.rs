@@ -4,8 +4,11 @@ use anyhow::{Result, bail};
 use clap::Args;
 use kiln_core::Dirs;
 use kiln_core::cards::CardStore;
-use kiln_core::result::{HandIn, hand_in};
+use kiln_core::index::Index;
+use kiln_core::result::{HandIn, hand_in, hold};
 use kiln_core::result_record::ResultDraft;
+use kiln_core::session::{SessionId, SessionRecord, is_ghost};
+use kiln_core::workspace::Workspace;
 use serde_json::json;
 
 use crate::cards::card_json;
@@ -44,6 +47,16 @@ Other keys are refused. A refused result writes nothing and exits with code 2. I
 every broken rule, but for an unknown key or a wrong type only the first problem.
 Handing in again replaces what this Session alone put on the open result card of the
 same Ticket; a card that other Sessions worked on is merged."#;
+
+type Give = fn(
+    &CardStore,
+    &Workspace,
+    &Index,
+    &SessionRecord,
+    &ResultDraft,
+    &std::path::Path,
+    bool,
+) -> kiln_core::Result<HandIn>;
 
 #[derive(Args)]
 #[command(long_about = LONG)]
@@ -85,7 +98,10 @@ pub fn run(s: &mut Session, dirs: &Dirs, a: ResultArgs) -> Result<ExitCode> {
     };
     let store = CardStore::new(dirs.cards_file());
     let base = std::env::current_dir()?;
-    let mut outcome = hand_in(&store, &s.ws, &s.index, &session, &draft, &base, false)?;
+    let ghost = session.binding.id().is_some()
+        && SessionId::parse(&session.id).is_ok_and(|id| is_ghost(dirs, &id));
+    let give = if ghost { hold as Give } else { hand_in };
+    let mut outcome = give(&store, &s.ws, &s.index, &session, &draft, &base, false)?;
     if !a.check && matches!(outcome, HandIn::Valid) {
         let session = if synced {
             session
@@ -93,7 +109,7 @@ pub fn run(s: &mut Session, dirs: &Dirs, a: ResultArgs) -> Result<ExitCode> {
             s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
             s.index.session(&id)?
         };
-        outcome = hand_in(&store, &s.ws, &s.index, &session, &draft, &base, true)?;
+        outcome = give(&store, &s.ws, &s.index, &session, &draft, &base, true)?;
     }
     match outcome {
         HandIn::Refused(rules) => return Ok(refuse(&rules)),
@@ -103,6 +119,7 @@ pub fn run(s: &mut Session, dirs: &Dirs, a: ResultArgs) -> Result<ExitCode> {
             let cards = cards.iter().map(card_json).collect::<Result<Vec<_>>>()?;
             print_json(&json!({ "cards": cards }))?;
         }
+        HandIn::Written(cards) if cards.is_empty() => println!("handed in"),
         HandIn::Written(cards) => {
             for card in cards {
                 println!("handed in: card {}", card.id);

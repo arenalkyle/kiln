@@ -35,6 +35,7 @@ use super::queue::{self, Candidate, Queue};
 use super::run::{Job, Limits, Outcome, Prompt, Step, StepResult, new_conversation_id, run_step};
 use super::stage::{Answer, Ended, Pending, Run, Stage, Todo};
 use super::take;
+use super::tree_card;
 use super::{
     ClaudeFiles, NO, STOPPED_META, STUCK_META, YES, answer_prompt, claude_files_changed, option,
     prepare_shared, raise,
@@ -686,10 +687,14 @@ pub(super) fn read_hook_change(dirs: &Dirs, run: &mut Run) {
 }
 
 fn note(dirs: &Dirs, run: &Run, text: &str) {
+    log_line(dirs, &run.ticket, run.stage().name(), text);
+}
+
+fn log_line(dirs: &Dirs, ticket: &str, stage: &str, text: &str) {
     let line = json!({
         "ts": format_ts(OffsetDateTime::now_utc()),
-        "ticket": run.ticket,
-        "stage": run.stage().name(),
+        "ticket": ticket,
+        "stage": stage,
         "note": text,
     });
     // The log is for the user's eyes; losing a line changes nothing.
@@ -858,7 +863,30 @@ impl Director {
         for action in &actions {
             self.perform(settings, action)?;
         }
+        self.tree_cards(settings);
         Ok(actions)
+    }
+
+    fn tree_cards(&self, settings: &Settings) {
+        if let Err(e) = self.update_tree_cards(settings) {
+            log_line(&self.dirs, "", "", &format!("result cards: {e}"));
+        }
+    }
+
+    fn update_tree_cards(&self, settings: &Settings) -> Result<()> {
+        let finished = self.state.runs.values().any(|r| r.pr.is_some() || r.failed);
+        if !finished
+            && !CardStore::new(self.dirs.cards_file())
+                .load()?
+                .open()
+                .any(|c| tree_card::root_of(c).is_some())
+        {
+            return Ok(());
+        }
+        let mut index = Index::open(&self.ws, &self.dirs)?;
+        index.sync()?;
+        index.sync_sessions(&self.dirs, &settings.external_prefixes)?;
+        tree_card::update(&self.dirs, &self.ws, &index, &settings.repos, &self.state)
     }
 
     /// Reads what the user holds: marks what was taken over, goes on from the worktree of what
@@ -917,6 +945,10 @@ impl Director {
         }
         while let Ok((ticket, done)) = self.receive.try_recv() {
             self.ended(&ticket, done, true)?;
+        }
+        match Settings::load_from(&self.dirs) {
+            Ok(settings) => self.tree_cards(&settings),
+            Err(e) => log_line(&self.dirs, "", "", &format!("result cards: {e}")),
         }
         Ok(())
     }
@@ -1251,6 +1283,9 @@ impl Director {
                     } else {
                         run.conversation = conversation;
                     }
+                }
+                if let Outcome::Done(report) | Outcome::NotDone { report, .. } = &result.outcome {
+                    run.problems.clone_from(&report.problems);
                 }
                 match result.outcome {
                     Outcome::Done(report) if run.todo == Todo::Build => Ended::Built {
