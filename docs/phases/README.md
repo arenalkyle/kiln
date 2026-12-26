@@ -102,7 +102,7 @@ Steps 4 and 5, and when to stop and ask, are under `continue plan` in [CLAUDE.md
 - The builder gives the reviewer the check command and its result. The full set runs once per merge batch.
 - A brief carries the file list, the integration points and the tests already failing at the base commit.
 - `check.sh` starts no new build on a machine while one of Kiln's CI jobs runs there; a build already running finishes and no runner is paused. Do not run cargo outside `check.sh` to get round it.
-- The full set (nextest `--workspace`, doctests, clippy `--workspace` and fmt) runs once per merge batch, by the merger. No separate `cargo build` (nextest builds).
+- The full set per merge batch is `bash .github/scripts/merge-batch.sh <branch[:title]>...`, run by the merger. It runs `check.sh --on build --workspace --steps fmt,clippy,test,doctest,smoke`, needs the Linux machine and is never green without it. No separate `cargo build` (nextest builds).
 - Batch independent tool calls in one turn.
 - Keep the main context small and start a fresh session per wave.
 - One final report per agent, no progress messages.

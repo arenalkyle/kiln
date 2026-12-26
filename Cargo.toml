@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/app", "crates/cli", "crates/hook"]
+members = ["crates/core", "crates/app-model", "crates/app", "crates/cli", "crates/hook"]
 exclude = ["spike"]
 
 [workspace.package]
@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 kiln-core = { path = "crates/core" }
+kiln-app-model = { path = "crates/app-model" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 directories = "6"

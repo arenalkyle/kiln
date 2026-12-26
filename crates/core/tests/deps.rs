@@ -87,6 +87,59 @@ fn dependency_direction() {
     cli_and_hook_have_no_gpui(&g);
     binaries_depend_only_on_core_among_kiln_crates(&g);
     hook_stays_small(&g);
+    assert_eq!(app_model_problems(&g), Vec::<String>::new());
+}
+
+fn app_model_problems(graph: &Graph) -> Vec<String> {
+    let model = "kiln-app-model";
+    let mut problems = Vec::new();
+    for dep in graph.deps.get(model).into_iter().flatten() {
+        if dep.starts_with("kiln-") && dep != "kiln-core" {
+            problems.push(format!("{model} depends on {dep}"));
+        }
+    }
+    for dep in graph.closure(model) {
+        if is_gpui(&dep) || dep == "wry" || dep == "tao" {
+            problems.push(format!("{model} pulls in {dep}"));
+        }
+    }
+    for (name, direct) in &graph.deps {
+        if name.starts_with("kiln-") && name != "kiln-app" && direct.contains(model) {
+            problems.push(format!("{name} depends on {model}"));
+        }
+    }
+    problems
+}
+
+#[test]
+fn app_model_rules_catch_each_broken_edge() {
+    let graph = |edges: &[(&str, &str)]| {
+        let mut deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (from, to) in edges {
+            deps.entry((*from).to_string())
+                .or_default()
+                .insert((*to).to_string());
+        }
+        Graph { deps }
+    };
+    let broken: [&[(&str, &str)]; 6] = [
+        &[("kiln-app-model", "kiln-cli")],
+        &[("kiln-app-model", "gpui")],
+        &[("kiln-app-model", "wry")],
+        &[("kiln-app-model", "helper"), ("helper", "tao")],
+        &[("kiln-cli", "kiln-app-model")],
+        &[("kiln-core", "kiln-app-model")],
+    ];
+    for edges in broken {
+        let problems = app_model_problems(&graph(edges));
+        assert_eq!(problems.len(), 1, "{edges:?}: {problems:?}");
+    }
+    let allowed = graph(&[
+        ("kiln-app", "kiln-app-model"),
+        ("kiln-app", "kiln-core"),
+        ("kiln-app-model", "kiln-core"),
+    ]);
+    assert_eq!(app_model_problems(&allowed), Vec::<String>::new());
 }
 
 fn core_has_no_gpui_and_no_sibling_crates(g: &Graph) {
@@ -114,7 +167,8 @@ fn binaries_depend_only_on_core_among_kiln_crates(g: &Graph) {
             .cloned()
             .collect();
         assert!(
-            kiln.iter().all(|n| n == "kiln-core"),
+            kiln.iter()
+                .all(|n| n == "kiln-core" || (pkg == "kiln-app" && n == "kiln-app-model")),
             "{pkg} depends on {kiln:?}"
         );
     }

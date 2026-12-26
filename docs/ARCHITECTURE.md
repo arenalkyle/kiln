@@ -9,6 +9,7 @@ Paths are under `crates/` unless they start with `docs/` or `.`.
 | Directory | Package | Binary |
 |---|---|---|
 | `core` | `kiln-core` | library |
+| `app-model` | `kiln-app-model` | library |
 | `app` | `kiln-app` | `kiln-desktop` (also `app/src/bin/kiln-launcher.rs`) |
 | `cli` | `kiln-cli` | `kiln` |
 | `hook` | `kiln-hook` | `kiln-hook` |
@@ -33,18 +34,22 @@ Paths are under `crates/` unless they start with `docs/` or `.`.
 
 - `main`, `app`, `first_run`, `background`, `console`, `frame`, `window_state`: startup, root view `AppView`, windows.
 - `terminal_area` + `terminal_area/`: the hub. `launch`, `poll`, `cards`, `closing`, `restoring`, `windows`, `files`, `browser`, `keymap`.
-- `terminal_view`, `terminal_window`, `terminal_header`, `session_bar`, `start_box`, `restore_bar`, `find_bar`, `waiting`, `chips`: around the terminals.
-- `ticker`, `ticker_model`, `status_bar_model`, `checks_panel`, `processes_panel`, `usage_panel`, `usage_line`: the status bar and what grows out of it.
+- `terminal_view`, `terminal_window`, `terminal_header`, `session_bar`, `start_box`, `restore_bar`, `find_bar`, `waiting`: around the terminals.
+- `ticker`, `ticker_model`, `checks_panel`, `processes_panel`, `usage_panel`, `usage_line`: the status bar and what grows out of it.
 - `cards_panel` + `cards_panel/`, `cards_model`, `live_card`, `retro_view`, `page_shots_view`: the card panel.
-- `sidebar`, `tickets_model`, `timeline_view`, `todo_panel`: Tickets and todo.
-- `diff_sidebar`, `diff_poll`, `diff_view`, `doc_view`, `file_view`, `image_view`, `markdown`, `webview`, `browser_panel`, `quick_open`, `search_panel`, `activity_feed`, `warnings_model`: documents, diffs, feeds.
+- `sidebar`, `timeline_view`, `todo_panel`: Tickets and todo.
+- `diff_sidebar`, `diff_view`, `doc_view`, `file_view`, `image_view`, `markdown`, `webview`, `browser_panel`, `quick_open`, `search_panel`, `activity_feed`: documents, diffs, feeds.
 - `settings_view` + `settings_view/`, `accounts_model`: Settings.
 - `phone/`: `server`, `api`, `events`, `pair`, `redact`, `tailscale`.
 - `phone/web/`: the page a paired phone loads (HTML, CSS, JS, manifest), tested by `phone/web_tests.rs`.
 - `graph_tree`: the Tree view of Tickets in the Ghosts panel, built from `core/src/graph.rs`.
 - `notifications`, `notifier`, `sound`, `idle_alert`, `awake`, `close_prompt`: getting the user's attention, staying up.
-- `ui`, `tokens`, `motion`, `toolbar`, `panel_sides`, `assets`, `writes`: shared helpers.
+- `ui`, `tokens`, `motion`, `toolbar`, `assets`, `writes`: shared helpers.
 - `e2e` + `e2e/`, `smoke/`: tests (below).
+
+## app-model/src
+
+- `tickets_model`, `status_bar_model`, `warnings_model`, `panel_sides`, `chips`, `diff_poll`: pure models, re-exported in `app`'s `main`.
 
 ## cli/src and hook/src
 
@@ -75,7 +80,7 @@ Paths are under `crates/` unless they start with `docs/` or `.`.
 
 ### Status bar and Settings
 
-- Status bar view: `Ticker` (`app/src/ticker.rs`); which chips: `app/src/ticker_model.rs`; usage text and hideable items: `app/src/status_bar_model.rs` (`ITEMS`, `is_shown`).
+- Status bar view: `Ticker` (`app/src/ticker.rs`); which chips: `app/src/ticker_model.rs`; usage text and hideable items: `app-model/src/status_bar_model.rs` (`ITEMS`, `is_shown`).
 - Settings value: `Settings` (`core/src/settings.rs`). Row: a `Setting` with a `Control` in the section file under `app/src/settings_view/sections/`; `app/src/settings_view/registry.rs` collects `SECTIONS`. Documented in `docs/FORMATS.md`.
 
 ### Usage and records
@@ -97,7 +102,7 @@ Paths are under `crates/` unless they start with `docs/` or `.`.
 
 ### Panels, start box, Session bar
 
-- Panel widths: `AppView::columns` (`app/src/app.rs`), `arrange` (`app/src/panel_sides.rs`), `panel_order` (`core/src/ui_state.rs`).
+- Panel widths: `AppView::columns` (`app/src/app.rs`), `arrange` (`app-model/src/panel_sides.rs`), `panel_order` (`core/src/ui_state.rs`).
 - Start box: `StartBox` (`app/src/start_box.rs`); its events are handled by `SessionBar`.
 - Session bar: `SessionBar` (`app/src/session_bar.rs`).
 - Ghosts button: id `toggle-ghosts` (`app/src/top_bar.rs`); `AppView::set_ghosts_open` (`app/src/app.rs`).

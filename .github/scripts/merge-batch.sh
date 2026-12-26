@@ -3,7 +3,6 @@
 # Usage: merge-batch.sh <branch[:title]>...
 # Run it in a clean worktree of the run branch. Each branch gets its own --no-ff commit,
 # "merge: <title>". A conflict aborts that merge and stops the batch. Never pushes.
-# KILN_CARGO names the command run in place of cargo, such as a wrapper.
 # KILN_MERGE_OUT names the folder for result.md, status.md and the logs (default: a new temp folder).
 
 if [ $# -lt 1 ]; then
@@ -18,8 +17,8 @@ case $current in
         exit 2
         ;;
 esac
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-    echo "merge-batch: the worktree has uncommitted changes" >&2
+if [ -n "$(git status --porcelain)" ]; then
+    echo "merge-batch: the worktree has uncommitted or untracked changes" >&2
     exit 2
 fi
 for spec in "$@"; do
@@ -32,7 +31,6 @@ done
 out=${KILN_MERGE_OUT:-$(mktemp -d)}
 mkdir -p "$out" || exit 2
 result=$out/result.md
-read -r -a cargo <<< "${KILN_CARGO:-cargo}"
 base=$(git rev-parse --short HEAD)
 merged=()
 pending=()
@@ -57,17 +55,14 @@ done
 step() {
     local name=$1 start=$SECONDS code=0
     shift
-    "${cargo[@]}" "$@" > "$out/$name.log" 2>&1 || code=$?
+    "$@" > "$out/$name.log" 2>&1 || code=$?
     checks+=("$name exit $code in $((SECONDS - start)) s")
     [ "$code" -eq 0 ] || blocked="${blocked:+$blocked; }$name failed (log: $out/$name.log)"
 }
 
 # Checks run only on a complete batch.
 if [ -z "$blocked" ]; then
-    step nextest nextest run --workspace
-    step doctest test --workspace --doc
-    step clippy clippy --workspace --all-targets -- -D warnings
-    step fmt fmt --all --check
+    step check bash "$(dirname "$0")/check.sh" --on build --workspace --steps fmt,clippy,test,doctest,smoke
 fi
 
 list() {
@@ -97,7 +92,7 @@ list() {
             *" exit 0 "*) ;;
             *)
                 echo "Errors in ${check%% *}:"
-                grep -E '^(error|warning: unused|Diff in)|FAIL|panicked|TIMEOUT|test result: FAILED' "$out/${check%% *}.log" | head -n 15
+                grep -E '^(error|warning: unused|Diff in)|FAIL|panicked|TIMEOUT|test result: FAILED|no Linux machine' "$out/${check%% *}.log" | head -n 15
                 ;;
         esac
     done
