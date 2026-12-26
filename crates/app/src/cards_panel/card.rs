@@ -2,13 +2,14 @@
 
 use std::rc::Rc;
 
+use gpui::accesskit::{Role, Toggled};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent,
     ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::InputState;
-use gpui_component::{ActiveTheme, Selectable, Sizable, Theme};
+use gpui_component::{ActiveTheme, Icon, Selectable, Sizable, Theme};
 use kiln_core::cards::CardKind;
 use kiln_core::md::Doc;
 
@@ -16,16 +17,17 @@ use super::answer::render_answer;
 use super::evidence::render_evidence;
 use super::pr::tag;
 use super::proposal::render_proposal;
-use super::result::render_result;
+use super::result::{boxed, render_result, ticket_link};
 use super::{
     CardChat, CardChoose, CardCmd, CardCopy, CardEscape, CardHandler, CardLater, CardPrimary,
-    CardScroll,
+    CardScroll, CardWide, LINE_STEP,
 };
-use crate::cards_model::{CardView, OptionRow, ScriptView};
+use crate::cards_model::{CardView, OptionRow, ScriptView, stepped};
 use crate::markdown::{DocRender, render_doc};
 use crate::motion::{pulse, wipe_in};
 use crate::selectable;
 use crate::tokens::{HIT_TARGET, radius, space, text};
+use crate::wide_view::columns;
 
 /// How far the pointer may move between press and release and still click an option.
 pub(super) const DRAG_SLOP: gpui::Pixels = px(2.0);
@@ -144,8 +146,14 @@ pub fn render_card<V: 'static>(
         }))
         .on_action(cx.listener({
             let (id, proposed) = (id.clone(), v.proposal.as_ref().is_some_and(|p| p.open));
+            let (rows, chosen) = (v.rows.clone(), v.chosen.clone());
             move |this, scroll: &CardScroll, w, cx| {
-                if proposed {
+                if !rows.is_empty() && scroll.0.abs() == LINE_STEP {
+                    if let Some(key) = stepped(&rows, chosen.as_deref(), scroll.0.signum()) {
+                        let id = id.clone();
+                        on(this, CardCmd::Choose { id, key }, w, cx);
+                    }
+                } else if proposed {
                     let id = id.clone();
                     on(this, CardCmd::Scroll { id, by: scroll.0 }, w, cx);
                 } else {
@@ -213,13 +221,8 @@ pub fn render_card<V: 'static>(
         .text_size(text::CAPTION)
         .text_color(muted);
     head = head.child(tag(v.label, theme));
-    if v.chatting {
-        head = head.child(
-            div()
-                .flex_none()
-                .text_color(theme.foreground)
-                .child("In conversation"),
-        );
+    if let Some(ticket) = &v.ticket {
+        head = head.child(ticket_link(&v.id, ticket, theme, cx, on));
     }
     head = match v.terminal {
         Some((_, terminal)) => head.child(
@@ -238,6 +241,14 @@ pub fn render_card<V: 'static>(
                 .child(selectable::text("card-who", v.who.clone())),
         ),
     };
+    if v.chatting {
+        head = head.child(
+            div()
+                .flex_none()
+                .text_color(theme.foreground)
+                .child("In conversation"),
+        );
+    }
     if v.urgent {
         head = head.child(
             div()
@@ -246,8 +257,11 @@ pub fn render_card<V: 'static>(
                 .child("Urgent"),
         );
     }
+    head = head.child(div().flex_1());
+    if !v.rows.is_empty() {
+        head = head.child(widen_button(v, cx, on));
+    }
     head = head
-        .child(div().flex_1())
         .child(copy_button(&v.id, cx, on))
         .child(div().flex_none().child(v.age.clone()));
     card = card.child(head).child(
@@ -258,50 +272,154 @@ pub fn render_card<V: 'static>(
             .when(v.resolved.is_some(), |d| d.text_color(muted))
             .child(selectable::text("card-title", v.title.clone())),
     );
-    if let Some(answer) = &v.answer {
-        card = card.child(
-            div()
-                .text_size(text::BODY)
-                .child(selectable::text("card-answer", answer.clone())),
-        );
+    if !v.rows.is_empty() {
+        return render_decision(card, v, ui.note, focus, theme, cx, on)
+            .children(pulse("card-pulse", ui.pulse, theme.success))
+            .into_any_element();
     }
-
-    if !v.body.text.is_empty() {
-        let mut body = markdown(&v.body.text, &format!("card-body-{}", v.id), theme);
-        if v.body.truncated {
-            body = body.child(div().text_color(theme.muted_foreground).child("\u{2026}"));
-        }
-        card = if v.expanded {
-            card.child(wipe_in(
-                SharedString::from(format!("card-full-{}", v.id)),
-                body,
-            ))
-        } else {
-            card.child(body)
-        };
-    }
+    card = card.children(answer_parts(v, theme));
     if let Some(s) = &v.script {
         card = card.child(render_script(s, theme));
     }
     if let Some(p) = &v.proposal {
         card = card.child(render_proposal(&v.id, p, ui.scroll, ui.name, theme, cx, on));
     }
-    if let Some(f) = &v.facts {
-        card = card.child(
+    card = card.children(facts_line(v, theme));
+    card = card.children(evidence_parts(v, theme, cx, on));
+
+    if let Some(done) = &v.resolved {
+        card = card.child(resolved_line(v.kind, done, theme));
+    }
+    card = card.children(delivery_line(v, theme));
+
+    render_answer(card, v, ui.note, focus, theme, cx, on)
+        .children(pulse("card-pulse", ui.pulse, theme.success))
+        .into_any_element()
+}
+
+fn widen_button<V: 'static>(v: &CardView, cx: &mut Context<V>, on: CardHandler<V>) -> Button {
+    let id = v.id.clone();
+    let word = if v.wide { "Narrower" } else { "Wider" };
+    Button::new(SharedString::from(format!("card-wide-{}", v.id)))
+        .xsmall()
+        .h(HIT_TARGET)
+        .my(px(-5.0))
+        .ghost()
+        .icon(Icon::empty().path("icons/maximize.svg"))
+        .tab_stop(false)
+        .tooltip(word)
+        .accessibility_label(word)
+        .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+            on(this, CardCmd::Widen(id.clone()), w, cx);
+        }))
+}
+
+fn answer_parts(v: &CardView, theme: &Theme) -> Vec<AnyElement> {
+    let mut parts = Vec::new();
+    if let Some(answer) = &v.answer {
+        parts.push(
             div()
-                .text_size(text::CAPTION)
-                .text_color(theme.muted_foreground)
-                .child(selectable::text("card-facts", f.clone())),
+                .text_size(text::BODY)
+                .child(selectable::text("card-answer", answer.clone()))
+                .into_any_element(),
         );
     }
+    if !v.body.text.is_empty() {
+        let mut body = markdown(&v.body.text, &format!("card-body-{}", v.id), theme);
+        if v.body.truncated {
+            body = body.child(div().text_color(theme.muted_foreground).child("\u{2026}"));
+        }
+        parts.push(if v.expanded {
+            wipe_in(SharedString::from(format!("card-full-{}", v.id)), body).into_any_element()
+        } else {
+            body.into_any_element()
+        });
+    }
+    parts
+}
 
-    if !v.rows.is_empty() {
-        let mut rows = div().flex().flex_col().gap(space::XS);
-        for row in &v.rows {
-            let chosen = v.chosen.as_deref() == Some(row.key.as_str());
-            let (id, key) = (id.clone(), row.key.clone());
-            let card_focus = focus.clone();
-            rows = rows.child(render_row(&v.id, row, chosen, theme).on_click(cx.listener(
+fn facts_line(v: &CardView, theme: &Theme) -> Option<gpui::Div> {
+    v.facts.as_ref().map(|f| {
+        div()
+            .text_size(text::CAPTION)
+            .text_color(theme.muted_foreground)
+            .child(selectable::text("card-facts", f.clone()))
+    })
+}
+
+fn evidence_parts<V: 'static>(
+    v: &CardView,
+    theme: &Theme,
+    cx: &mut Context<V>,
+    on: CardHandler<V>,
+) -> Vec<AnyElement> {
+    let Some(e) = &v.evidence else {
+        return Vec::new();
+    };
+    let id = v.id.clone();
+    let toggle = Button::new(SharedString::from(format!("card-evidence-{}", v.id)))
+        .xsmall()
+        .h(HIT_TARGET)
+        .ghost()
+        .label(e.summary())
+        .selected(v.unfolded)
+        .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+            on(this, CardCmd::ToggleEvidence(id.clone()), w, cx);
+        }));
+    let mut parts = vec![div().flex().child(toggle).into_any_element()];
+    if v.unfolded {
+        parts.push(
+            wipe_in(
+                SharedString::from(format!("card-evidence-open-{}", v.id)),
+                render_evidence(&v.id, e, v.terminal.is_some(), theme, cx, on),
+            )
+            .into_any_element(),
+        );
+    }
+    parts
+}
+
+fn delivery_line(v: &CardView, theme: &Theme) -> Option<gpui::Stateful<gpui::Div>> {
+    v.delivery.as_ref().map(|d| {
+        div()
+            .id(SharedString::from(format!("card-delivery-{}", v.id)))
+            .text_size(text::CAPTION)
+            .text_color(if d.sent { theme.success } else { theme.warning })
+            .child(selectable::text("card-delivery-text", d.label.clone()))
+    })
+}
+
+fn render_decision<V: 'static>(
+    mut card: gpui::Stateful<gpui::Div>,
+    v: &CardView,
+    note: Option<&Entity<InputState>>,
+    focus: &FocusHandle,
+    theme: &Theme,
+    cx: &mut Context<V>,
+    on: CardHandler<V>,
+) -> gpui::Stateful<gpui::Div> {
+    let id = v.id.clone();
+    card = card.on_action(cx.listener(move |this, _: &CardWide, w, cx| {
+        on(this, CardCmd::Widen(id.clone()), w, cx);
+    }));
+
+    let mut boxes = Vec::new();
+    let mut leading = Vec::new();
+    let answer = answer_parts(v, theme);
+    if !answer.is_empty() {
+        boxes.push(Some(
+            boxed("Answer", theme).children(answer).into_any_element(),
+        ));
+        leading.push(true);
+    }
+
+    let mut rows = div().flex().flex_col().gap(space::XS);
+    for (n, row) in v.rows.iter().enumerate() {
+        let chosen = v.chosen.as_deref() == Some(row.key.as_str());
+        let (id, key) = (v.id.clone(), row.key.clone());
+        let card_focus = focus.clone();
+        rows = rows.child(
+            render_row(&v.id, n + 1, row, chosen, theme).on_click(cx.listener(
                 move |this, event: &ClickEvent, w, cx| {
                     if let ClickEvent::Mouse(m) = event {
                         w.focus(&card_focus, cx);
@@ -315,48 +433,61 @@ pub fn render_card<V: 'static>(
                     let (id, key) = (id.clone(), key.clone());
                     on(this, CardCmd::Choose { id, key }, w, cx);
                 },
-            )));
-        }
-        card = card.child(rows);
-    }
-    if let Some(e) = &v.evidence {
-        let toggle = Button::new(SharedString::from(format!("card-evidence-{}", v.id)))
-            .xsmall()
-            .h(HIT_TARGET)
-            .ghost()
-            .label(e.summary())
-            .selected(v.unfolded)
-            .on_click(cx.listener({
-                let id = id.clone();
-                move |this, _: &ClickEvent, w, cx| {
-                    on(this, CardCmd::ToggleEvidence(id.clone()), w, cx);
-                }
-            }));
-        card = card.child(div().flex().child(toggle));
-        if v.unfolded {
-            card = card.child(wipe_in(
-                SharedString::from(format!("card-evidence-open-{}", v.id)),
-                render_evidence(&v.id, e, v.terminal.is_some(), theme, cx, on),
-            ));
-        }
-    }
-
-    if let Some(done) = &v.resolved {
-        card = card.child(resolved_line(v.kind, done, theme));
-    }
-    if let Some(d) = &v.delivery {
-        card = card.child(
-            div()
-                .id(SharedString::from(format!("card-delivery-{}", v.id)))
-                .text_size(text::CAPTION)
-                .text_color(if d.sent { theme.success } else { theme.warning })
-                .child(selectable::text("card-delivery-text", d.label.clone())),
+            )),
         );
     }
+    let options = boxed("Options", theme)
+        .id(SharedString::from(format!("card-options-{}", v.id)))
+        .child(rows);
+    let options = render_answer(options, v, note, focus, theme, cx, on);
+    boxes.push(Some(options.into_any_element()));
+    leading.push(false);
 
-    render_answer(card, v, ui.note, focus, theme, cx, on)
-        .children(pulse("card-pulse", ui.pulse, theme.success))
-        .into_any_element()
+    let evidence = evidence_parts(v, theme, cx, on);
+    if !evidence.is_empty() {
+        boxes.push(Some(
+            boxed("Evidence", theme)
+                .children(evidence)
+                .into_any_element(),
+        ));
+        leading.push(true);
+    }
+
+    let order: Vec<usize> = (0..boxes.len()).collect();
+    let (left, right) = if v.wide {
+        columns(&order, &leading)
+    } else {
+        (order, Vec::new())
+    };
+    let mut column = |at: &[usize]| -> Vec<AnyElement> {
+        at.iter()
+            .filter_map(|&n| boxes.get_mut(n).and_then(Option::take))
+            .collect()
+    };
+    let (first, second) = (column(&left), column(&right));
+    card = if second.is_empty() {
+        card.children(first)
+    } else {
+        let side = |boxes: Vec<AnyElement>| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(space::SM)
+                .children(boxes)
+        };
+        card.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(space::MD)
+                .child(side(first))
+                .child(side(second)),
+        )
+    };
+    card.children(facts_line(v, theme))
+        .children(delivery_line(v, theme))
 }
 
 pub(super) fn copy_button<V: 'static>(
@@ -414,28 +545,34 @@ pub(crate) fn markdown(text_md: &str, id: &str, theme: &Theme) -> gpui::Div {
     div().text_size(text::SMALL).child(render_doc(&doc, &mut r))
 }
 
-/// An option as a row: a radio mark, the label and the "Recommended" tag, then what it gives up
-/// and gets. What it does shows below the rows once chosen. Agent text is drawn as plain text.
+/// An option as a row: a radio mark, its number, the label and the "default" tag. The chosen row
+/// also says what it gives up, gets and does. Agent text is drawn as plain text.
 fn render_row(
     card: &str,
+    number: usize,
     row: &OptionRow,
     chosen: bool,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
     let muted = theme.muted_foreground;
-    let mut top = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(space::SM)
-        .child(
+    let mut top = div().flex().flex_wrap().items_center().gap(space::SM);
+    if number <= 3 {
+        top = top.child(
             div()
-                .min_w_0()
-                .text_size(text::BODY)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(selectable::text("row-label", row.label.clone())),
+                .flex_none()
+                .text_size(text::CAPTION)
+                .text_color(muted)
+                .child(number.to_string()),
         );
-    if row.recommended {
+    }
+    top = top.child(
+        div()
+            .min_w_0()
+            .text_size(text::BODY)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(selectable::text("row-label", row.label.clone())),
+    );
+    if let Some(word) = row.tag() {
         top = top.child(
             div()
                 .flex_none()
@@ -445,11 +582,11 @@ fn render_row(
                 .border_color(theme.primary)
                 .text_size(text::CAPTION)
                 .text_color(theme.primary)
-                .child("Recommended"),
+                .child(word),
         );
     }
     let mut lines = div().flex_1().min_w_0().flex().flex_col().child(top);
-    if row.gives.is_some() || row.gets.is_some() {
+    if chosen && (row.gives.is_some() || row.gets.is_some() || row.effect.is_some()) {
         let mut trade = div()
             .flex()
             .flex_wrap()
@@ -463,10 +600,33 @@ fn render_row(
             let line = selectable::text("row-gets", format!("Gets {gets}"));
             trade = trade.child(div().min_w_0().child(line));
         }
-        lines = lines.child(trade);
+        let mut more = div().flex().flex_col().child(trade);
+        if let Some(effect) = &row.effect {
+            more = more.child(
+                div()
+                    .text_size(text::CAPTION)
+                    .text_color(muted)
+                    .child(selectable::text("row-effect", effect.clone())),
+            );
+        }
+        lines = lines.child(wipe_in(
+            SharedString::from(format!("card-row-more-{card}-{}", row.key)),
+            more,
+        ));
     }
+    let spoken = match row.tag() {
+        Some(word) => format!("{}, {word}", row.label),
+        None => row.label.clone(),
+    };
     div()
         .id(SharedString::from(format!("card-row-{card}-{}", row.key)))
+        .role(Role::RadioButton)
+        .aria_label(SharedString::from(spoken))
+        .aria_toggled(if chosen {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
         .flex()
         .gap(space::SM)
         .p(space::SM)

@@ -2,6 +2,7 @@
 //! what is queued for the agent, and what a card put aside does to the count. A pull request
 //! card against a fake GitHub, and a card replaced while its text is typed.
 
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use gpui::{
@@ -22,9 +23,10 @@ use kiln_core::time::OffsetDateTime;
 use serde_json::json;
 
 use super::Harness;
-use super::sessions::area;
+use super::card_text::sweep;
+use super::sessions::{area, click};
 use crate::cards_model::open_counts;
-use crate::cards_panel::{CardCmd, CardsPanel, UserConfig};
+use crate::cards_panel::{CardCmd, CardsPanel, PANEL_WIDTH, UserConfig};
 use crate::terminal_area::PrLinks;
 use crate::wide_view::Shot;
 
@@ -362,6 +364,239 @@ fn a_card_is_answered_and_put_aside_with_the_keyboard() {
     let answer = stored(&h, "card-third").resolved.expect("resolved");
     assert_eq!(answer.option_key, "other");
     assert_eq!(answer.text.as_deref(), Some("after a minute"));
+    h.finish();
+}
+
+fn one_agent_card(name: &str) -> (Harness, Workspace) {
+    let mut h = Harness::new(name);
+    let ws = h.open_workspace();
+    let card = agent_card(&ws, "card-one", "Add the backoff now?", 9);
+    raise(&mut h, &[card]);
+    (h, ws)
+}
+
+#[test]
+fn enter_alone_sends_nothing() {
+    let (mut h, _ws) = one_agent_card("card-enter-alone");
+    h.press("enter");
+    assert!(stored(&h, "card-one").is_open());
+    h.finish();
+}
+
+#[test]
+fn an_option_goes_with_its_note() {
+    let (mut h, _ws) = one_agent_card("card-note");
+    h.press("2");
+    for _ in 0..3 {
+        h.press("tab");
+    }
+    h.type_text("with a test");
+    h.press(if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    });
+    h.wait_for("the answer", |h| !stored(h, "card-one").is_open());
+    let answer = stored(&h, "card-one").resolved.expect("resolved");
+    assert_eq!(answer.option_key, "2");
+    assert_eq!(answer.text.as_deref(), Some("with a test"));
+    h.finish();
+}
+
+#[test]
+fn later_puts_the_card_aside() {
+    let (mut h, _ws) = one_agent_card("card-later");
+    h.press("l");
+    h.wait_for("the card to be put aside", |h| {
+        stored(h, "card-one").put_aside
+    });
+    assert!(stored(&h, "card-one").is_open());
+    h.finish();
+}
+
+#[test]
+fn down_starts_at_the_default() {
+    let mut h = Harness::new("card-arrows");
+    let ws = h.open_workspace();
+    let first = agent_card(&ws, "card-first", "Add the backoff now?", 9);
+    let second = agent_card(&ws, "card-second", "Log each failed attempt?", 4);
+    raise(&mut h, &[first, second]);
+    h.press("down");
+    h.press("enter");
+    h.wait_for("the first answer", |h| !stored(h, "card-first").is_open());
+    let answer = stored(&h, "card-first").resolved.expect("resolved");
+    assert_eq!(answer.option_key, "1");
+
+    let panel = cards_panel(&h);
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card("card-second", window, pcx));
+    });
+    h.settle();
+    h.press("down");
+    h.press("down");
+    h.press("enter");
+    h.wait_for("the second answer", |h| !stored(h, "card-second").is_open());
+    let answer = stored(&h, "card-second").resolved.expect("resolved");
+    assert_eq!(answer.option_key, "2");
+    h.finish();
+}
+
+fn texts_between(
+    h: &mut Harness,
+    panel: &Entity<CardsPanel>,
+    share: (f32, f32),
+    starts: &[f32],
+    ys: Range<f32>,
+) -> String {
+    let size = h.update(|window, _| window.viewport_size());
+    let width = panel.read_with(&h.cx, |p, _| p.width(size.width.as_f32()));
+    let left = size.width.as_f32() - width;
+    let (from, to) = (left + width * share.0, left + width * share.1 - 8.0);
+    let drags: Vec<_> = starts
+        .iter()
+        .map(|in_by| (px(from + in_by), px(to)))
+        .collect();
+    let found = sweep(h, &drags, px(ys.start)..px(ys.end), COPY);
+    let texts: Vec<String> = found.into_iter().map(|(_, text)| text).collect();
+    texts.join("\n")
+}
+
+const COPY: &str = if cfg!(target_os = "macos") {
+    "cmd-c"
+} else {
+    "ctrl-c"
+};
+const ALL: (f32, f32) = (0.0, 1.0);
+const LEFT: (f32, f32) = (0.0, 0.5);
+const RIGHT: (f32, f32) = (0.5, 1.0);
+const BOXES: Range<f32> = 180.0..480.0;
+const PANEL: Range<f32> = 48.0..690.0;
+
+fn press_widen(h: &mut Harness, panel: &Entity<CardsPanel>) {
+    let size = h.update(|window, _| window.viewport_size());
+    let left = size.width - px(PANEL_WIDTH);
+    let title_y = sweep(
+        h,
+        &[(left + px(40.0), size.width - px(40.0))],
+        px(150.0)..px(300.0),
+        COPY,
+    )
+    .iter()
+    .find(|(_, text)| text.contains("the backoff"))
+    .map(|(y, _)| *y)
+    .expect("the title");
+    for up_by in (10..50).step_by(8) {
+        for in_by in (40..200).step_by(12) {
+            click(
+                h,
+                point(size.width - px(in_by as f32), title_y - px(up_by as f32)),
+            );
+            if panel.read_with(&h.cx, |p, _| p.look().wide.is_some()) {
+                return;
+            }
+        }
+    }
+    panic!("no widen button");
+}
+
+fn three_boxes(name: &str) -> (Harness, Entity<CardsPanel>) {
+    let mut h = Harness::new(name);
+    let ws = h.open_workspace();
+    let mut card = agent_card(&ws, "card-one", "Add the backoff now?", 9);
+    card.options[0].label = "Alpha option".to_owned();
+    card.evidence.diff = true;
+    raise(&mut h, &[card]);
+    let panel = cards_panel(&h);
+    (h, panel)
+}
+
+fn assert_two_columns(h: &mut Harness, panel: &Entity<CardsPanel>) {
+    let right = texts_between(h, panel, RIGHT, &[100.0], BOXES);
+    assert!(right.contains("option"), "{right:?}");
+    let left = texts_between(h, panel, LEFT, &[40.0, 100.0], BOXES);
+    assert!(!left.contains("option"), "{left:?}");
+    assert!(left.contains("fixed wait"), "{left:?}");
+}
+
+#[test]
+fn the_button_draws_a_wide_decision_card_in_two_columns() {
+    let (mut h, panel) = three_boxes("card-columns-button");
+    press_widen(&mut h, &panel);
+    assert_two_columns(&mut h, &panel);
+    h.finish();
+}
+
+#[test]
+fn w_draws_a_wide_decision_card_in_two_columns() {
+    let (mut h, panel) = three_boxes("card-columns-key");
+    let narrow = texts_between(&mut h, &panel, LEFT, &[100.0], BOXES);
+    assert!(narrow.contains("option"), "{narrow:?}");
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card("card-one", window, pcx));
+    });
+    h.settle();
+    h.press("w");
+    h.settle();
+    assert_two_columns(&mut h, &panel);
+    h.finish();
+}
+
+fn wide_first_of_two(name: &str) -> (Harness, Entity<CardsPanel>) {
+    let mut h = Harness::new(name);
+    let ws = h.open_workspace();
+    let first = agent_card(&ws, "card-first", "Add the backoff now?", 9);
+    let second = agent_card(&ws, "card-second", "Cache the lookup?", 3);
+    raise(&mut h, &[first, second]);
+    let panel = cards_panel(&h);
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card("card-first", window, pcx));
+    });
+    h.settle();
+    h.press("w");
+    h.settle();
+    let wide = texts_between(&mut h, &panel, ALL, &[40.0], PANEL);
+    assert!(!wide.contains("the lookup"), "{wide:?}");
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card("card-first", window, pcx));
+    });
+    h.settle();
+    (h, panel)
+}
+
+fn assert_narrowed(h: &mut Harness, panel: &Entity<CardsPanel>) {
+    h.settle();
+    assert_eq!(panel.read_with(&h.cx, |p, _| p.look().wide.clone()), None);
+    let narrowed = texts_between(h, panel, ALL, &[40.0], PANEL);
+    assert!(narrowed.contains("the lookup"), "{narrowed:?}");
+}
+
+#[test]
+fn answering_a_wide_card_brings_the_others_back() {
+    let (mut h, panel) = wide_first_of_two("card-wide-answered");
+    h.press("1");
+    h.press("enter");
+    h.wait_for("the answer", |h| !stored(h, "card-first").is_open());
+    assert_narrowed(&mut h, &panel);
+    h.finish();
+}
+
+#[test]
+fn a_wide_card_answered_elsewhere_brings_the_others_back() {
+    let (mut h, panel) = wide_first_of_two("card-wide-elsewhere");
+    h.update(|_, cx| panel.update(cx, |p, pcx| p.set_show_resolved(true, pcx)));
+    h.settle();
+    CardStore::new(h.dirs.cards_file())
+        .append_resolved("card-first", "1", OffsetDateTime::now_utc())
+        .expect("resolved");
+    let terminal = area(&mut h);
+    h.wait_for("the answer to arrive", |h| {
+        terminal.read_with(&h.cx, |a, _| {
+            a.cards()
+                .iter()
+                .any(|c| c.id == "card-first" && !c.is_open())
+        })
+    });
+    assert_narrowed(&mut h, &panel);
     h.finish();
 }
 

@@ -148,6 +148,7 @@ fn head(view: &CardView) -> String {
     let parts = [
         Some(label_of(view.label).0),
         view.chatting.then_some("In conversation"),
+        view.ticket.as_deref(),
         Some(view.who.as_str()).filter(|w| !w.is_empty()),
         view.urgent.then_some("Urgent"),
         Some(view.age.as_str()),
