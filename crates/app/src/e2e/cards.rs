@@ -990,16 +990,25 @@ fn the_ticket_link_closes_the_panel_only_when_the_ticket_opens() {
     let mut h = Harness::new("card-ticket");
     let ws = h.open_workspace();
     // Written before the sidebar starts, so its first read has it, not only its watcher.
-    let ticket = create_ticket(&ws, "One", None).expect("Ticket").id.to_string();
+    let ticket = create_ticket(&ws, "One", None)
+        .expect("Ticket")
+        .id
+        .to_string();
     h.enable_tickets();
-    let linked =|id: &str, to: &str| {
+    let linked = |id: &str, to: &str| {
         let mut card = Card::new(CardKind::Info, "Retries back off", workspace_key_of(&ws));
         card.id = id.to_owned();
         card.ticket = Some(to.to_owned());
         card.result = Some(ResultRecord::default());
         card
     };
-    raise(&mut h, &[linked("card-real", &ticket), linked("card-lost", "kiln-999")]);
+    raise(
+        &mut h,
+        &[
+            linked("card-real", &ticket),
+            linked("card-lost", "kiln-999"),
+        ],
+    );
     let panel = cards_panel(&h);
     let terminal = area(&mut h);
     let open = |h: &Harness| panel.read_with(&h.cx, |p, cx| p.is_open(cx));

@@ -216,7 +216,11 @@ impl TicketsSidebar {
                 }
                 AreaEvent::OpenTicket(id) => {
                     this.open_detail(id, cx);
-                    if this.selected.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(id)) {
+                    if this
+                        .selected
+                        .as_ref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(id))
+                    {
                         area.update(cx, |a, cx| a.set_cards_open(false, cx));
                     }
                 }
