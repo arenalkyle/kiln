@@ -397,6 +397,42 @@ fn enter_on_a_result_card_says_got_it() {
 }
 
 #[test]
+fn w_widens_and_escape_narrows() {
+    let mut h = Harness::new("card-wide");
+    let ws = h.open_workspace();
+    let mut card = Card::new(CardKind::Info, "Retries back off", workspace_key_of(&ws));
+    card.id = "card-wide".to_owned();
+    let mut result = ResultRecord::default();
+    result.content.headline = "Retries back off".to_owned();
+    result.content.changed = vec!["the wait grows".to_owned()];
+    card.result = Some(result);
+    raise(&mut h, &[card]);
+    let window = h
+        .view
+        .read_with(&h.cx, |v, _| v.main_window().cloned())
+        .expect("main window");
+    let panel = window.read_with(&h.cx, |w, _| w.cards_panel().clone());
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card("card-wide", window, pcx));
+    });
+    h.settle();
+
+    let wide = |h: &Harness| panel.read_with(&h.cx, |p, _| p.look().wide.clone());
+    let open = |h: &Harness| panel.read_with(&h.cx, |p, cx| p.is_open(cx));
+    h.press("w");
+    h.settle();
+    assert_eq!(wide(&h).as_deref(), Some("card-wide"));
+    h.press("escape");
+    h.settle();
+    assert_eq!(wide(&h), None);
+    assert!(open(&h));
+    h.press("escape");
+    h.settle();
+    assert!(!open(&h));
+    h.finish();
+}
+
+#[test]
 fn a_proposed_skill_is_saved_only_once_its_end_was_shown() {
     let mut h = Harness::new("card-proposal");
     let ws = h.open_workspace();
