@@ -70,7 +70,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-pub const WIDTH: f32 = 320.0;
+const PREVIEW_MAX: f32 = 280.0;
 /// How often the file is looked at while the panel shows, and while it is closed (for the count).
 const OPEN_EVERY: Duration = Duration::from_secs(1);
 const CLOSED_EVERY: Duration = Duration::from_secs(3);
@@ -87,7 +87,7 @@ struct DragTodo {
 impl Render for DragTodo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .max_w(px(WIDTH - 40.0))
+            .max_w(px(PREVIEW_MAX))
             .px(space::SM)
             .py(space::XS)
             .rounded(radius::MD)

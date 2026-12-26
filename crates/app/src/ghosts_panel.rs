@@ -21,8 +21,6 @@ use crate::terminal_area::TerminalArea;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::paint_probe;
 
-pub const WIDTH: f32 = 320.0;
-
 pub enum GhostsEvent {
     Close,
     /// The user wants to turn Ghosts on.

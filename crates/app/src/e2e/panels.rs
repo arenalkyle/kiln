@@ -128,12 +128,6 @@ fn set_tickets(h: &mut Harness, open: bool) {
     h.settle();
 }
 
-fn close_diff(h: &mut Harness) {
-    let view = h.view.clone();
-    h.cx.update(|cx| view.update(cx, |v, cx| v.set_diff_panel_collapsed(true, cx)));
-    h.settle();
-}
-
 fn set_ghosts(h: &mut Harness, open: bool) {
     let view = h.view.clone();
     h.update(|window, cx| view.update(cx, |v, cx| v.set_ghosts_open(open, window, cx)));

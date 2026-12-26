@@ -23,7 +23,6 @@ pub const UI_STATE_VERSION: u64 = 6;
 pub const MIN_UI_STATE_VERSION: u64 = 1;
 pub const DIFF_SIDEBAR_DEFAULT_WIDTH: f32 = 360.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
-pub const SIDEBAR_MAX_WIDTH: f32 = 640.0;
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 300.0;
 const SIDE_PANEL_DEFAULT_WIDTH: f32 = 320.0;
 
@@ -39,15 +38,6 @@ impl Default for SidebarState {
             collapsed: false,
             width: SIDEBAR_DEFAULT_WIDTH,
         }
-    }
-}
-
-/// Keeps a width inside the allowed range; non-finite values give the default.
-pub fn clamp_sidebar_width(width: f32) -> f32 {
-    if width.is_finite() {
-        width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
-    } else {
-        SIDEBAR_DEFAULT_WIDTH
     }
 }
 
