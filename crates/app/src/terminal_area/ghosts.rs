@@ -13,8 +13,8 @@ use kiln_core::Workspace;
 use kiln_core::digest::DigestCache;
 use kiln_core::dirs::Dirs;
 use kiln_core::ghost::director::{
-    Director, Programs, Windowless, load_state_of, log_file, read_ghost_log, request_stop,
-    stop_requests, take_back_stop, take_start_requests,
+    Director, Programs, Windowless, directed, load_state_of, log_file, read_ghost_log,
+    request_stop, stop_requests, take_back_stop, take_start_requests,
 };
 use kiln_core::ghost::queue;
 use kiln_core::ghost::stage::{Run, Todo};
@@ -216,7 +216,7 @@ impl Worker {
         if director.is_none() && (settings.ghosts.on || left_working()) {
             match make() {
                 Ok(made) => *director = Some(made),
-                Err(e) if settings.ghosts.on => error = Some(e),
+                Err(e) if settings.ghosts.on || directed(&self.dirs).is_none() => error = Some(e),
                 Err(_) => {}
             }
         }
@@ -517,6 +517,7 @@ pub(crate) struct Ghosts {
     host: Option<Host>,
     /// Asked to end after a Workspace switch, and perhaps still ending their steps.
     retiring: Vec<Host>,
+    looked: Option<PathBuf>,
     view: Snapshot,
     /// Tickets being taken over, waiting for their step to end.
     opening: BTreeSet<String>,
@@ -641,10 +642,7 @@ impl TerminalArea {
 
     /// Watches for Ghosts to direct: now if Ghosts have run before, else once they are on.
     pub(super) fn start_ghosts(&mut self, cx: &mut Context<Self>) {
-        let saved = |ws| load_state_of(&self.dirs, ws).is_ok_and(|(s, _)| !s.runs.is_empty());
-        if self.workspace().is_some_and(saved) {
-            self.direct_ghosts();
-        }
+        self.direct_saved_ghosts();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(TAKE_EVERY).await;
@@ -654,6 +652,14 @@ impl TerminalArea {
             }
         })
         .detach();
+    }
+
+    fn direct_saved_ghosts(&mut self) {
+        self.ghosts.looked = self.workspace().map(|ws| ws.root().to_path_buf());
+        let saved = |ws| load_state_of(&self.dirs, ws).is_ok_and(|(s, _)| !s.runs.is_empty());
+        if self.workspace().is_some_and(saved) {
+            self.direct_ghosts();
+        }
     }
 
     fn direct_ghosts(&mut self) {
@@ -673,6 +679,12 @@ impl TerminalArea {
     fn follow_workspace(&mut self, cx: &mut Context<Self>) {
         let root = self.workspace().map(Workspace::root);
         let host = self.ghosts.host.as_ref();
+        if host.is_none() {
+            if root != self.ghosts.looked.as_deref() {
+                self.direct_saved_ghosts();
+            }
+            return;
+        }
         if !host.is_some_and(|h| root.is_some_and(|r| r != h.root)) {
             return;
         }
@@ -1207,6 +1219,28 @@ mod tests {
         assert!(!run.running, "{run:?}");
         assert_eq!(run.lost, 1);
         assert_eq!(bench.runner.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn with_ghosts_off_a_director_that_cannot_start_says_so_unless_another_directs() {
+        let bench = Bench::new("");
+        let mut run = Run::new("kiln-1");
+        run.running = true;
+        let saved = serde_json::json!({ "v": 2, "runs": [run] });
+        let file = bench.dirs.usage_file().with_file_name("ghosts.json");
+        std::fs::write(file, saved.to_string()).unwrap();
+        let broken = || Err("broken".to_owned());
+        let tick = |worker: &mut Worker| {
+            worker.tick(None, &mut None, &mut Settings::default(), &broken);
+        };
+        let mut worker = Worker::new(bench.ws.clone(), bench.dirs.clone());
+        tick(&mut worker);
+        assert_eq!(worker.last.error.as_deref(), Some("broken"));
+        let _other =
+            Director::new(bench.ws.clone(), bench.dirs.clone(), bench.runner.clone()).unwrap();
+        let mut worker = Worker::new(bench.ws.clone(), bench.dirs.clone());
+        tick(&mut worker);
+        assert_eq!(worker.last.error, None);
     }
 
     #[test]
