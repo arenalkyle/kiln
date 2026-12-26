@@ -467,7 +467,7 @@ pub fn notify(items: Vec<push::Item>, open: Vec<String>, cx: &App) {
         let vapid = match push::Vapid::load(&vapid_path) {
             Ok(vapid) => vapid,
             Err(e) => {
-                hub.link().note = Some(format!("No phone is notified: {e}"));
+                hub.link().push = Some(format!("No phone is notified: {e}"));
                 hub.changed();
                 return;
             }
@@ -765,6 +765,28 @@ mod tests {
         cx.update(|cx| pairing(true, cx));
         until(cx, |_| fake.ran.lock().unwrap().len() > before);
         sync_on(false, &dirs, &mut settings, &fake, cx);
+    }
+
+    #[gpui::test]
+    fn a_key_that_reads_again_clears_what_was_said_about_it(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let dirs = Dirs::new(dir.path().join("config"), data.clone());
+        let mut settings = Settings::default();
+        settings.phone.on = true;
+        cx.update(|cx| test_pair(&dirs, &mut settings, cx));
+        cx.update(|cx| test_subscribe("https://push.example.net/a", cx));
+        let key = data.join("push.json");
+        std::fs::write(&key, "x").unwrap();
+        let send = |cx: &mut TestAppContext| {
+            cx.update(|cx| notify(vec![push::Item::of_ghost("TIX-9")], Vec::new(), cx));
+        };
+        send(cx);
+        until(cx, |cx| status(cx).unwrap().note.is_some());
+        std::fs::remove_file(&key).unwrap();
+        cx.update(|cx| set_push(push::tests::Fake::new(201), cx));
+        send(cx);
+        until(cx, |cx| status(cx).unwrap().note.is_none());
     }
 
     #[test]
