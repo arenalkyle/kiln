@@ -231,6 +231,9 @@ fn hand_over(ws: &Workspace, dirs: &Dirs, ticket: Option<&str>, json: bool) -> R
     request_start(dirs, ws, ticket)?;
     let asked = Instant::now();
     while start_pending(dirs, ws) && asked.elapsed() < HAND_OVER {
+        if directed(dirs).is_none() && !take_start_requests(dirs, ws)?.is_empty() {
+            bail!("the director ended before it took the start: run `kiln ghost start` again");
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
     let taken = !start_pending(dirs, ws);
@@ -462,6 +465,28 @@ mod tests {
         let root = Some(ws.root().to_path_buf());
         let error = start(root, &dirs, Some(&id), true).unwrap_err().to_string();
         assert_eq!(error, format!("{id} is not allowed for Ghosts"));
+        assert!(!start_pending(&dirs, &ws));
+    }
+
+    #[test]
+    fn start_says_so_when_the_director_ends_before_taking_the_wish() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, dirs, id) = allowed_ticket(tmp.path());
+        let director = idle_director(&ws, &dirs);
+        let root = Some(ws.root().to_path_buf());
+        let asking = {
+            let dirs = dirs.clone();
+            std::thread::spawn(move || start(root, &dirs, Some(&id), true))
+        };
+        while !start_pending(&dirs, &ws) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(director);
+        let error = asking.join().unwrap().unwrap_err().to_string();
+        assert!(
+            error.contains("ended before it took the start"),
+            "{error}"
+        );
         assert!(!start_pending(&dirs, &ws));
     }
 
