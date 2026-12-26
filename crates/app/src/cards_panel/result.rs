@@ -21,9 +21,18 @@ use crate::selectable;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::wide_view::{Shot, columns, picture_name};
 
-pub(super) fn shots(r: &ResultView) -> impl Iterator<Item = &Picture> {
-    let parts = r.parts.iter().flat_map(|p| &p.content.pictures);
-    r.pictures.iter().chain(parts)
+pub(super) const PART_SHOTS: usize = 1 << 8;
+
+fn part_shot(at: usize) -> usize {
+    (at + 1) * PART_SHOTS
+}
+
+pub(super) fn shots(r: &ResultView) -> impl Iterator<Item = (usize, &Picture)> {
+    let parts = r.parts.iter().flat_map(|p| {
+        let pictures = p.content.pictures.iter().enumerate();
+        pictures.map(|(n, picture)| (part_shot(p.at) + n, picture))
+    });
+    r.pictures.iter().enumerate().chain(parts)
 }
 
 pub(super) fn state_of(state: PartState) -> (&'static str, &'static str) {
@@ -176,7 +185,7 @@ pub(super) fn render_result<V: 'static>(
         let mut b = boxed(box_label(*kind), theme);
         match kind {
             BoxKind::Pictures => {
-                b = b.children(pictures(v, &r.pictures, 0, focus, theme, cx, on));
+                b = b.children(pictures(v, &r.pictures, (0, 0), focus, theme, cx, on));
             }
             BoxKind::Changed => b = b.children(changed(&r.changed, theme)),
             BoxKind::Numbers => b = b.children(numbers(&r.numbers)),
@@ -187,9 +196,9 @@ pub(super) fn render_result<V: 'static>(
                 }
                 let mut first = r.pictures.len();
                 for part in &r.parts {
-                    let base = first;
-                    first += part.content.pictures.len();
                     let n = part.at;
+                    let base = (first, part_shot(n));
+                    first += part.content.pictures.len();
                     let open = v.part_open == Some(n);
                     b = b.child(part_row(&v.id, n, part, open, focus, theme, cx, on));
                     if open {
@@ -315,7 +324,7 @@ fn fact(id: &'static str, n: usize, line: String, theme: &Theme) -> Div {
 fn pictures<V: 'static>(
     v: &CardView,
     pictures: &[Picture],
-    first: usize,
+    (first, shot): (usize, usize),
     focus: &FocusHandle,
     theme: &Theme,
     cx: &mut Context<V>,
@@ -354,7 +363,7 @@ fn pictures<V: 'static>(
         .iter()
         .enumerate()
         .map(|(n, picture)| {
-            let index = first + n;
+            let index = shot + n;
             let grown = v.grown == Some(index);
             let (drawn, caption) = match picture {
                 Picture::One { file, caption } => (shown(file), caption),
@@ -373,7 +382,7 @@ fn pictures<V: 'static>(
                 ),
             };
             let spoken = if caption.is_empty() {
-                format!("Picture {}", index + 1)
+                format!("Picture {}", first + n + 1)
             } else {
                 caption.clone()
             };
@@ -558,7 +567,7 @@ fn part_body<V: 'static>(
     v: &CardView,
     n: usize,
     part: &PartRow,
-    first: usize,
+    base: (usize, usize),
     focus: &FocusHandle,
     theme: &Theme,
     cx: &mut Context<V>,
@@ -573,7 +582,7 @@ fn part_body<V: 'static>(
         .children(pictures(
             v,
             &part.content.pictures,
-            first,
+            base,
             focus,
             theme,
             cx,

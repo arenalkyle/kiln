@@ -32,7 +32,10 @@ impl CardsPanel {
                 .into_iter()
                 .find(|v| v.id == shot.card)
                 .and_then(|v| v.result)
-                .and_then(|r| shots(&r).nth(shot.index).cloned())
+                .and_then(|r| {
+                    let found = shots(&r).find(|(index, _)| *index == shot.index);
+                    found.map(|(_, picture)| picture.clone())
+                })
         });
         let Some(picture) = picture.filter(|_| self.is_open(cx)) else {
             self.look.open = None;

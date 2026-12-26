@@ -19,6 +19,7 @@ use kiln_core::proposals::{self, Kind, Outcome};
 use kiln_core::result_record::{Part, PartState, Picture, ResultRecord};
 use kiln_core::review::deliver::DeliveryStore;
 use kiln_core::session::{Binding, SessionId, SessionRecord, SessionState, workspace_key_of};
+use kiln_core::ticket::create_ticket;
 use kiln_core::time::OffsetDateTime;
 use serde_json::json;
 
@@ -876,11 +877,119 @@ fn folding_a_part_lets_go_of_its_picture() {
         index: 0,
     };
     ask(&mut h, &panel, fold.clone());
-    ask(&mut h, &panel, CardCmd::Press(first_shot("card-part")));
+    let in_part = Shot {
+        card: "card-part".to_owned(),
+        index: 256,
+    };
+    ask(&mut h, &panel, CardCmd::Press(in_part.clone()));
     let grown = |h: &Harness| panel.read_with(&h.cx, |p, _| p.look().grown.clone());
-    assert_eq!(grown(&h), Some(first_shot("card-part")));
+    assert_eq!(grown(&h), Some(in_part));
     ask(&mut h, &panel, fold);
     assert_eq!(grown(&h), None);
+    h.finish();
+}
+
+#[test]
+fn folding_a_part_leaves_a_top_picture_grown() {
+    let mut h = Harness::new("card-viewer-top");
+    let ws = h.open_workspace();
+    let mut card = pictured(&ws, "card-top");
+    let result = card.result.as_mut().expect("a result");
+    result.parts = vec![Part {
+        ticket: None,
+        label: Some("first".to_owned()),
+        state: PartState::Done,
+        content: Default::default(),
+        facts: Default::default(),
+    }];
+    raise(&mut h, &[card]);
+    let panel = cards_panel(&h);
+    ask(&mut h, &panel, CardCmd::Press(first_shot("card-top")));
+    let fold = CardCmd::TogglePart {
+        id: "card-top".to_owned(),
+        index: 0,
+    };
+    ask(&mut h, &panel, fold);
+    let grown = panel.read_with(&h.cx, |p, _| p.look().grown.clone());
+    assert_eq!(grown, Some(first_shot("card-top")));
+    h.finish();
+}
+
+#[test]
+fn a_part_row_unfolds_and_folds_from_the_keyboard() {
+    let mut h = Harness::new("card-part-key");
+    let ws = h.open_workspace();
+    let mut card = Card::new(CardKind::Info, "Retries back off", workspace_key_of(&ws));
+    card.id = "card-key".to_owned();
+    let mut result = ResultRecord::default();
+    result.content.headline = "Retries back off".to_owned();
+    result.parts = vec![Part {
+        ticket: None,
+        label: Some("first".to_owned()),
+        state: PartState::Done,
+        content: Default::default(),
+        facts: Default::default(),
+    }];
+    card.result = Some(result);
+    raise(&mut h, &[card]);
+    let panel = cards_panel(&h);
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card("card-key", window, pcx));
+    });
+    h.settle();
+    let open = |h: &Harness| panel.read_with(&h.cx, |p, cx| p.views(cx)[0].part_open);
+    for _ in 0..8 {
+        h.update(|window, cx| window.focus_next(cx));
+        h.settle();
+        enter(&mut h);
+        if open(&h).is_some() {
+            break;
+        }
+    }
+    assert_eq!(open(&h), Some(0));
+    enter(&mut h);
+    assert_eq!(open(&h), None);
+    h.finish();
+}
+
+#[test]
+fn the_ticket_link_closes_the_panel_only_when_the_ticket_opens() {
+    let mut h = Harness::new("card-ticket");
+    let ws = h.open_workspace();
+    let ticket = create_ticket(&ws, "One", None).expect("Ticket").id.to_string();
+    let linked = |id: &str, to: &str| {
+        let mut card = Card::new(CardKind::Info, "Retries back off", workspace_key_of(&ws));
+        card.id = id.to_owned();
+        card.ticket = Some(to.to_owned());
+        card.result = Some(ResultRecord::default());
+        card
+    };
+    raise(&mut h, &[linked("card-real", &ticket), linked("card-lost", "kiln-999")]);
+    let panel = cards_panel(&h);
+    let terminal = area(&mut h);
+    let open = |h: &Harness| panel.read_with(&h.cx, |p, cx| p.is_open(cx));
+    let follow = |h: &mut Harness, card: &str| {
+        h.update(|window, cx| {
+            panel.update(cx, |p, pcx| p.focus_card(card, window, pcx));
+        });
+        h.settle();
+        h.update(|window, cx| window.focus_next(cx));
+        h.settle();
+        enter(h);
+    };
+
+    follow(&mut h, "card-lost");
+    assert!(open(&h));
+    assert_eq!(
+        terminal.read_with(&h.cx, |a, _| a.detail_ticket().map(str::to_owned)),
+        None
+    );
+    follow(&mut h, "card-real");
+    assert_eq!(
+        terminal.read_with(&h.cx, |a, _| a.detail_ticket().map(str::to_owned)),
+        Some(ticket.clone())
+    );
+    assert!(!open(&h));
     h.finish();
 }
 

@@ -811,14 +811,13 @@ impl CardsPanel {
             CardCmd::Widen(id) => self.look.widen(&id),
             CardCmd::Press(shot) => self.look.press(shot),
             CardCmd::TogglePart { id, index } => {
-                self.look.grown.take_if(|s| s.card == id);
+                self.look
+                    .grown
+                    .take_if(|s| s.card == id && s.index >= result::PART_SHOTS);
                 self.state.toggle_part(&id, index);
             }
             CardCmd::OpenTicket(ticket) => {
-                self.area.update(cx, |a, acx| {
-                    a.open_ticket(&ticket, acx);
-                    a.set_cards_open(false, acx);
-                });
+                self.area.update(cx, |a, acx| a.open_ticket(&ticket, acx));
             }
             CardCmd::ShowSession(session) => {
                 self.live.update(cx, |l, lcx| l.open_session(session, lcx));
