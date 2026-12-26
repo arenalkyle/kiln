@@ -4,6 +4,8 @@ set -u
 scripts=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# Temp slot names, lock folder and settings: never the real ones.
+export KILN_SLOT_PREFIX="kiln-narrowing-test-$$-$RANDOM" XDG_RUNTIME_DIR="$tmp" KILN_CHECK_SETTINGS="$tmp/check.env"
 
 mkdir "$tmp/bin"
 cat > "$tmp/bin/cargo" <<'EOF'

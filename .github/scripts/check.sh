@@ -9,6 +9,16 @@ usage() {
 here=$(cd "$(dirname "$0")" && pwd) || exit 1
 . "$here/documents.sh"
 
+# The machine's own settings: slots, compile cache, resource compiler.
+settings=${KILN_CHECK_SETTINGS:-$HOME/.config/kiln-dev/check.env}
+[ ! -f "$settings" ] || . "$settings"
+case ${KILN_CARGO:-} in
+    *cargo-slot*)
+        echo "check.sh: unsetting KILN_CARGO: cargo-slot would take a second slot inside this one" >&2
+        unset KILN_CARGO
+        ;;
+esac
+
 packages=()
 workspace=
 steps=fmt,clippy,test
@@ -113,4 +123,12 @@ else
     narrow || crates=workspace
 fi
 
-exec bash "$here/steps.sh" "$crates" "$steps" ${rest[@]+"${rest[@]}"}
+waiting=
+while :; do
+    code=0
+    bash "$here/slot.sh" "${KILN_PC_SLOTS:-4}" bash "$here/steps.sh" "$crates" "$steps" ${rest[@]+"${rest[@]}"} || code=$?
+    [ "$code" = 75 ] || exit "$code"
+    [ -n "$waiting" ] || echo "check.sh: waiting for a slot on this PC"
+    waiting=1
+    sleep "${KILN_POLL:-10}"
+done
