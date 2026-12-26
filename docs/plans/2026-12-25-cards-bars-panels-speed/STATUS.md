@@ -3,7 +3,7 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running again, resumed on the user's word
-- **Running now:** SP-40 fix round 2 on 6134481 (lane-d); builders SP-43 (lane-a, local/sp-43), SP-46 (lane-b, local/sp-46), SP-29 (lane-c, local/sp-29), SP-36 (lane-e, local/sp-36)
+- **Running now:** SP-40 fix round 2 on 6134481 (lane-d); builders SP-43 (lane-a, local/sp-43), SP-46 is built at df95c51 (lane-b, local/sp-46; full remote check 2001 passed and smoke, phone tests 78 passed on Windows, clippy passes) and is in review, SP-29 (lane-c, local/sp-29), SP-36 (lane-e, local/sp-36)
 - **Landed 38 of 47; run head 0aad4cb** (later commits are docs only), not pushed since 8bad9a8: #20 is red there until the next push; the fix is landed
 - **Next push:** run the full Windows suite on this PC first, scan the diff for secrets and personal information, push, rewrite the body of #20, watch CI. The head commit must not have `[skip ci]`
 - **SP-40:** re-check of 6134481 found two must fix, now in fix round 2, the last one allowed: (P1) the Ticket prefs file is missing from `Stamp` in ghost/tree_card.rs, so switching a sub-Ticket off can be missed; (P2) held content of Sessions already on a resolved card is merged into a rerun's card. The other items passed. Next: the same checks re-run on the fix's diff only, then land
