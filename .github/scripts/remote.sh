@@ -16,8 +16,7 @@ here=$(cd "$(dirname "$0")" && pwd) || exit 76
 }
 
 top=$(git rev-parse --show-toplevel) && sha=$(git -C "$top" rev-parse HEAD) || exit 76
-lane=$(LC_ALL=C; name=${top##*/}; printf '%s' "${name//[!A-Za-z0-9_-]/-}")
-[[ $lane == [A-Za-z0-9]* ]] || lane=x$lane
+lane=$(lane_name "$top")
 
 tmp=$(mktemp -d) || exit 76
 trap 'rm -rf "$tmp"' EXIT
