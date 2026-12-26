@@ -9,6 +9,7 @@ use kiln_core::settings::Settings;
 
 use super::Harness;
 use super::scroll::{down, up};
+use crate::bar_menu::BarItem;
 use crate::ghosts_model::Snapshot;
 use crate::panel_sides::Panel;
 use crate::top_bar::TopItem::{self, Diff, Ghosts, Mute, Search, Settings as Gear, Todo};
@@ -325,4 +326,26 @@ fn a_dragged_button_is_saved_without_a_click_and_escape_restores() {
     up(&mut h, from);
     assert_eq!(file(&h).top_bar.order[0], "ghosts");
     assert_eq!(top(&mut h), [Ghosts, Search, Diff, Todo, Mute, Gear]);
+}
+
+#[test]
+fn the_menu_key_opens_the_list_of_a_focused_button() {
+    let mut h = Harness::new("top-bar-menu-key");
+    h.open_workspace();
+    let view = h.view.clone();
+    let diff = view.read_with(&h.cx, |v, _| v.top_focus[Diff as usize].clone());
+    let button = diff.clone();
+    h.update(|window, cx| window.focus(&button, cx));
+    h.settle();
+    let open = |h: &mut Harness| {
+        h.view
+            .read_with(&h.cx, |v, cx| v.bar_menu.read(cx).item())
+    };
+
+    h.press("shift-f10");
+    assert_eq!(open(&mut h), Some(Some(BarItem::Top(Diff))));
+    h.press("escape");
+    assert_eq!(open(&mut h), None);
+    let back = h.update(|window, _| diff.is_focused(window));
+    assert!(back, "Diff is focused again");
 }

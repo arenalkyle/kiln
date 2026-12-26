@@ -48,6 +48,10 @@ pub enum SettingsEvent {
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
 
+pub(crate) fn has_row(key: &str) -> bool {
+    registry::shown().any(|(row, _)| row.key == key)
+}
+
 /// How many buttons the section list has.
 #[cfg(test)]
 pub(crate) fn listed_sections() -> usize {

@@ -26,6 +26,7 @@ use kiln_core::ui_state::{
 use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::background;
+use crate::bar_menu::BarMenu;
 use crate::diff_sidebar::{DiffSidebar, ToggleDiffPanel};
 use crate::first_run::{FirstRunView, Opened};
 use crate::ghosts_panel::{GhostsEvent, GhostsPanel};
@@ -100,6 +101,8 @@ pub struct AppView {
     pub(crate) terminals: Option<Entity<TerminalArea>>,
     pub(crate) main_terminals: Option<Entity<TerminalWindow>>,
     pub(crate) top_drag: Option<top_bar::Drag>,
+    pub(crate) top_focus: Vec<FocusHandle>,
+    pub(crate) bar_menu: Entity<BarMenu>,
     #[cfg(test)]
     pub(crate) top_bounds: Rc<RefCell<HashMap<top_bar::TopItem, gpui::Bounds<gpui::Pixels>>>>,
     #[cfg(test)]
@@ -231,6 +234,7 @@ impl AppView {
         let diff_state = DiffSidebarState::load(&dirs);
         let panel_order = opening_order(&load_panel_order(&dirs));
         let panel_widths = PanelWidths::load(&dirs);
+        let bar_menu = cx.new(|_| BarMenu);
         let mut this = Self {
             dirs,
             settings,
@@ -245,6 +249,11 @@ impl AppView {
             sidebar: None,
             todo_panel: None,
             top_drag: None,
+            top_focus: top_bar::TOP_ITEMS
+                .iter()
+                .map(|_| cx.focus_handle().tab_index(0).tab_stop(true))
+                .collect(),
+            bar_menu,
             #[cfg(test)]
             top_bounds: Default::default(),
             #[cfg(test)]
