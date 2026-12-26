@@ -746,6 +746,165 @@ fn the_page_in_a_browser() {
     browser.kill();
 }
 
+fn result_card(body: &str, mock: Value, result: Value) -> Value {
+    let evidence =
+        json!({ "files": [], "diff": true, "image": false, "script": null, "mock": mock });
+    let more = json!({ "kind": "info", "body": body, "evidence": evidence, "result": result });
+    card("c9", "result", "Result", Vec::new(), more)
+}
+
+fn result(headline: &str, more: Value) -> Value {
+    let mut result = json!({
+        "headline": headline, "outcome": "done", "boxes": [], "added": [], "removed": [],
+        "changed": [], "numbers": [], "notes": [], "pictures": [], "quiet_facts": null,
+        "ticket": null, "message": null, "cost_lines": [], "check_lines": [], "tree": null,
+        "parts": [],
+    });
+    for (key, value) in more.as_object().unwrap() {
+        result[key] = value.clone();
+    }
+    result
+}
+
+fn only_card(page: &mut Page, card: &Value) {
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    page.eval(&format!(
+        "state.sessions = []; state.cards = [{card}]; render()"
+    ));
+    page.wait("document.querySelector('#needs article').getAttribute('aria-label') === 'Result'");
+}
+
+fn part(at: usize, label: &str, state: &str) -> Value {
+    json!({ "at": at, "ticket": null, "label": label, "state": state,
+            "headline": format!("{label} done"), "outcome": "done", "added": [], "removed": [],
+            "changed": [], "numbers": [], "notes": [], "pictures": [] })
+}
+
+#[test]
+fn an_unfolded_part_stays_unfolded_when_it_moves() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    let told = result(
+        "Result",
+        json!({ "boxes": ["parts"],
+                "parts": [part(0, "One", "done"), part(1, "Two", "done")] }),
+    );
+    only_card(&mut page, &result_card("", json!(null), told));
+    let of = |name: &str| {
+        format!(
+            "[...document.querySelectorAll('#needs details[name]')]\
+             .find(d => d.querySelector('summary').textContent.includes('{name}'))"
+        )
+    };
+    let (one, two) = (of("One"), of("Two"));
+    page.eval(&format!(
+        "{two}.querySelector('summary').focus(); {two}.querySelector('summary').click()"
+    ));
+    page.wait(&format!("{two}.open"));
+    page.eval(
+        "{ const [a, b] = state.cards[0].result.parts; \
+         state.cards[0].result.parts = [{ ...b, state: 'failed' }, a]; render() }",
+    );
+    page.wait("document.querySelector('#needs details[name] summary').textContent.includes('Two')");
+    assert_eq!(page.eval(&format!("{two}.open")), true);
+    assert_eq!(page.eval(&format!("{one}.open")), false);
+    assert_eq!(
+        page.eval(&format!(
+            "document.activeElement === {two}.querySelector('summary')"
+        )),
+        true
+    );
+    browser.kill();
+}
+
+#[test]
+fn a_replaced_picture_is_asked_for_again() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    let told = result(
+        "Result",
+        json!({ "boxes": ["pictures"], "pictures": [
+            { "caption": "Bar", "slot": "r-0-0-one", "number": 1 },
+            { "caption": "", "before": "r-0-1-before", "after": "r-0-1-after", "numbers": [2, 3] },
+        ] }),
+    );
+    only_card(&mut page, &result_card("", json!(null), told));
+    let sources = "[...document.querySelectorAll('#needs img')]\
+                   .map(i => i.getAttribute('src').split('/').pop()).join()";
+    page.wait(&format!(
+        "{sources} === 'r-0-0-one?v=1,r-0-1-before?v=2,r-0-1-after?v=3'"
+    ));
+    page.eval(
+        "state.cards[0].result.pictures[0].number = 4; \
+         state.cards[0].result.pictures[1].numbers = [2, 5]; render()",
+    );
+    page.wait(&format!(
+        "{sources} === 'r-0-0-one?v=4,r-0-1-before?v=2,r-0-1-after?v=5'"
+    ));
+    browser.kill();
+}
+
+#[test]
+fn a_result_card_reads_as_text_and_opens_one_part_at_a_time() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    let told = result(
+        MARKUP,
+        json!({ "outcome": "partial", "boxes": ["notes", "parts"], "notes": [MARKUP],
+                "parts": [part(0, "One", "failed"), part(1, "Two", "done")] }),
+    );
+    only_card(&mut page, &result_card(MARKUP, json!("New bar"), told));
+    markup_is_text(&mut page, "needs");
+    let text = "document.querySelector('#needs article').innerText";
+    page.wait(&format!("{text}.includes('Partial')"));
+    let part = |i: usize| format!("document.querySelector('[data-keep=\"part-{i}\"]')");
+    let open = |i: usize| format!("{}.querySelector('summary').click()", part(i));
+    page.eval(&open(0));
+    page.wait(&format!("{}.open", part(0)));
+    page.eval(&open(1));
+    page.wait(&format!("{}.open && !{}.open", part(1), part(0)));
+    let details = "document.querySelector('[data-keep=\"evidence\"]')";
+    page.eval(&format!("{details}.querySelector('summary').click()"));
+    page.wait(&format!(
+        "{details}.innerText.includes('The diff is on the computer')"
+    ));
+    page.wait(&format!(
+        "{details}.innerText.includes('New bar') && \
+         {details}.innerText.includes('open it on the computer')"
+    ));
+    assert_eq!(
+        page.eval(&format!("{details}.textContent.includes('true')")),
+        false
+    );
+    page.fits();
+    page.shot("result");
+    browser.kill();
+}
+
+#[test]
+fn an_empty_result_shows_its_last_message_and_facts() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    let told = result(
+        "Result",
+        json!({ "boxes": [], "message": "Done.", "quiet_facts": "3 min" }),
+    );
+    only_card(&mut page, &result_card("Done.", json!(null), told));
+    page.wait(
+        "[...document.querySelectorAll('#needs article > p')].map(p => p.textContent).join('|') \
+         === 'Done.|3 min'",
+    );
+    assert_eq!(
+        page.eval("document.querySelectorAll('#needs h3, #needs ul').length"),
+        0
+    );
+    browser.kill();
+}
+
 #[test]
 fn a_ghost_not_allowed_offers_allow_not_start() {
     let Some((browser, mut page, fake, _tmp)) = paired_page() else {

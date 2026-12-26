@@ -248,24 +248,78 @@ function enlarge(img) {
   viewer.showModal();
 }
 
-function picture(card, slot, name) {
+function picture(card, slot, name, loading, version) {
+  const query = version ? `?v=${version}` : "";
   const alt = `${name} of: ${card.title}`;
   return h("figure", {},
     h("button", {
       type: "button", class: "enlarge", "data-f": `picture-${slot}`, "aria-label": `Enlarge ${alt}`,
       onclick: (event) => enlarge(event.currentTarget.firstChild),
-    }, h("img", { src: `/api/cards/${encodeURIComponent(card.id)}/picture/${slot}`, alt })),
+    }, h("img", { loading, src: `/api/cards/${encodeURIComponent(card.id)}/picture/${slot}${query}`, alt })),
     h("figcaption", { class: "quiet" }, name));
 }
 
+const list = (title, lines) => lines.length > 0 && [h("h3", {}, title), h("ul", {}, lines.map((l) => h("li", {}, l)))];
+
+const pairs = (lines) => lines.map(([name, value]) => `${name}: ${value}`);
+
+function shown(card, told) {
+  return told.pictures.map((p) => h("div", { class: "pictures" },
+    p.slot
+      ? picture(card, p.slot, p.caption || "Picture", "lazy", p.number)
+      : [["Before", p.before], ["After", p.after]].map(([side, slot], i) =>
+        picture(card, slot, p.caption ? `${side}: ${p.caption}` : side, "lazy", p.numbers[i]))));
+}
+
+function resultBox(card, told, kind) {
+  if (kind === "pictures") {
+    const sign = JSON.stringify(told.pictures);
+    return h("div", { "data-keep": "result-pictures", "data-sign": sign }, shown(card, told));
+  }
+  if (kind === "changed") {
+    return [list("Added", told.added), list("Removed", told.removed), list("Changed", told.changed)]
+      .filter(Boolean).flat();
+  }
+  if (kind === "numbers") {
+    return list("Numbers", told.numbers.map((n) =>
+      `${n.label}: ${n.before === null ? n.after : `${n.before} → ${n.after}`}`));
+  }
+  if (kind === "notes") return list("Notes", told.notes);
+  if (kind === "cost") return list("Cost", pairs(told.cost_lines));
+  if (kind === "checks") return list("Checks", pairs(told.check_lines));
+  const { tree } = told;
+  return [
+    h("h3", {}, "Parts"),
+    tree && h("p", { class: "quiet" }, `${tree.finished} of ${tree.total} parts finished, ${tree.failed} failed`),
+    told.parts.map((part) => h("details",
+      { name: `parts-${card.id}`, "data-keep": `part-${part.at}`, "data-sign": JSON.stringify(part) },
+      h("summary", { "data-f": `part-${part.at}` },
+        [part.state, part.ticket || part.label, part.headline].filter(Boolean).join(" · ")),
+      [shown(card, part), ...["changed", "numbers", "notes"].map((k) => resultBox(card, part, k))].flat())),
+  ].flat();
+}
+
+function result(card) {
+  const told = card.result;
+  return [
+    told.outcome !== "done" &&
+      h("div", { class: "meta" }, h("span", { class: "tag" }, told.outcome === "failed" ? "Failed" : "Partial")),
+    told.headline !== card.title && h("p", { class: "text" }, told.headline),
+    told.boxes.map((kind) => resultBox(card, told, kind)),
+    told.message && h("p", { class: "text" }, told.message),
+    told.quiet_facts && h("p", { class: "quiet" }, told.quiet_facts),
+  ].flat(2);
+}
+
 function evidence(card) {
-  const { files, diff, image, script } = card.evidence;
-  if (!card.body && !files.length && !diff && !image && !script) return null;
+  const { files, diff, image, script, mock } = card.evidence;
+  if (!card.body && !files.length && !diff && !image && !script && !mock) return null;
   return h("details", { "data-keep": "evidence", "data-sign": JSON.stringify([card.body, card.evidence]) },
     h("summary", { "data-f": "evidence" }, "Details"),
     card.body && h("p", { class: "text" }, card.body),
     files.length > 0 && h("pre", {}, files.join("\n")),
-    diff && h("pre", {}, diff),
+    diff && h("p", { class: "quiet" }, "The diff is on the computer"),
+    mock && h("p", { class: "quiet" }, `${mock}: open it on the computer`),
     script && h("pre", {}, script),
     image && h("div", { class: "pictures" }, picture(card, "image", "Picture")));
 }
@@ -358,6 +412,7 @@ function cardElement(card) {
     head(card),
     h("h2", {}, card.title),
     card.answer && h("p", { class: "text" }, card.answer),
+    ...(card.result ? result(card) : []),
     ...(card.free_answer ? decision(card) : plain(card)).filter(Boolean),
     said.has(card.id) && h("p", { class: "warn", role: "status" }, said.get(card.id)),
     busy.has(card.id) && h("p", { class: "quiet", role: "status" }, "Sending"));
