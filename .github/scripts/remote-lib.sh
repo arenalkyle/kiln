@@ -3,6 +3,15 @@
 
 remote_options=(-o BatchMode=yes -o ConnectTimeout=10)
 
+# lane_name <worktree folder>: the lane that folder uses on the build machine.
+lane_name() (
+    LC_ALL=C
+    name=${1##*/}
+    name=${name//[!A-Za-z0-9_-]/-}
+    [[ $name == [A-Za-z0-9]* ]] || name=x$name
+    printf '%s' "$name"
+)
+
 # What the remote bash reads: the arguments, the slot functions, the script, then an empty line every 10 s.
 remote_input() {
     local script=$1 waited=0
