@@ -3,7 +3,7 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running again, resumed on the user's word
-- **Running now:** state check
+- **Running now:** re-check of SP-34 fix round 2 (lane-d, 60271f0); reviews of SP-22 (lane-e, 45e8996), SP-39 (lane-f, c361dc7) and SP-16 (lane-g, fe81dd3); all read only
 - **User message:** 2026-12-25 "continue this" (the close-out before it is over; the run goes on until all 47 have landed)
 - **User message:** 2026-12-25 "is it almost done? after it's done. give me a prompt"
 - **User message:** 2026-12-25 "this is the last of the sub-agents. begin closing out here."
@@ -21,9 +21,9 @@ updated: 2026-12-25
 - **For the owner, not blocking (SP-21):** a File tab's icon now sits at the left place; Ctrl+Shift+K with a real Claude Code is a manual check
 - **SP-35:** landed. docs/overview.html still needs the new "agents in use" Settings row, left for SP-47
 - **SP-38:** landed. SP-38 must not ship without SP-39, which closes its race when a card is resolved during a hand-in; SP-39 is built, not reviewed
-- **SP-22:** built; local/sp-22 at 45e8996 (lane-e), full remote checks pass (1919 tests, smoke), review not started. For the reviewer: ae834a3 and 11aca75 on the branch are not green on their own; the row click, limit colours, accessible names, Enter on Browse and Start, Esc from a list and the focus ring are not tested
+- **SP-22:** built; local/sp-22 at 45e8996 (lane-e), full remote checks pass (1919 tests, smoke), review running. For the reviewer: ae834a3 and 11aca75 on the branch are not green on their own; the row click, limit colours, accessible names, Enter on Browse and Start, Esc from a list and the focus ring are not tested
 - **For the owner, not blocking (SP-22):** the folder pin buttons can no longer be reached by Tab, as the plan's ring leaves them out; nobody has seen the box drawn (R-S2 asks for the owner's look)
-- **SP-39:** built; local/sp-39 at c361dc7 (lane-f, on local/sp-38 9687b96, which has landed), full remote checks pass (1919 tests, smoke), review not started; merge the run branch in first. Its 9 re-recorded Linux baselines add to the stale macOS ones
+- **SP-39:** built; local/sp-39 at c361dc7 (lane-f, on local/sp-38 9687b96, which has landed), full remote checks pass (1919 tests, smoke), review running; merge the run branch in first. Its 9 re-recorded Linux baselines add to the stale macOS ones
 - **SP-39, for the reviewer to judge against the plan:**
   - after a Scratch to Ticket rebind the Session's own Ticketless card is taken over by the first entry
   - a card whose first figures came from a shared Session never gets a cost
@@ -32,10 +32,10 @@ updated: 2026-12-25
   - after "Got it" a still-finished Session raises a card with its whole figures again
   - with default on, each sync runs a git diff for a finished, unchanged Scratch Session for up to 24 h
   - whether the app's dismiss holds the lock without blocking the UI thread
-- **SP-16:** built; local/sp-16 at fe81dd3 (lane-g), full remote checks pass (1908 tests, smoke), Windows core and app tests passed at 9e68261, before a non-Windows test line changed; review not started. For the reviewer: rows 17 and 18 got no change, as neither flake could be found in the last 60 failed CI runs or reproduced; the 250 ms smoke poll has no assertion and its gain is not measured; the second TerminalArea at smoke/docs.rs:119 keeps the 2 s poll
+- **SP-16:** built; local/sp-16 at fe81dd3 (lane-g), full remote checks pass (1908 tests, smoke), Windows core and app tests passed at 9e68261, before a non-Windows test line changed; review running. For the reviewer: rows 17 and 18 got no change, as neither flake could be found in the last 60 failed CI runs or reproduced; the 250 ms smoke poll has no assertion and its gain is not measured; the second TerminalArea at smoke/docs.rs:119 keeps the 2 s poll
 - **For SP-47:** docs/overview.html also needs `kiln result`
 - **For the owner, not blocking (SP-35):** the new Settings row says "a Session and a Ghost use", but a Ghost gets no Kit plugin, so a line reading "Kiln's" is not true for a Ghost (the plan's own wording)
-- **SP-34:** run branch merged in at e0e4437 (lane-e), full remote checks pass (1909 tests, smoke). The review at e0e4437 found 2 behaviour bugs (a Ticket added below a moved-in covered one neither starts nor asks; `covers` is never pruned on a move) and new doc comments; those fixes and the exception were built at dd3e4b2. The re-check there passed the exception but found one must fix (a sub-Ticket the user moved out is allowed again, with no card, when an agent moves it back below a covered moved-in Ticket). Fix round 2 is built at 60271f0 (lane-d, local/sp-34-except, which contains local/sp-34 e0e4437; full remote checks pass, 1922 tests, smoke); the re-check of dd3e4b2..60271f0 is not started. It checks M1 (a Ticket that left, or was outside when its parent was moved in, asks when an agent moves it back), M2 (an agent taking a Ticket out from under a switched-off one makes it ask), the sync test and the docs. Two fix rounds are used up: a further must fix goes to the user. To tell the user at the end: on upgrade an existing yes on a parent starts its unlabelled sub-Tickets at once.
+- **SP-34:** run branch merged in at e0e4437 (lane-e), full remote checks pass (1909 tests, smoke). The review at e0e4437 found 2 behaviour bugs (a Ticket added below a moved-in covered one neither starts nor asks; `covers` is never pruned on a move) and new doc comments; those fixes and the exception were built at dd3e4b2. The re-check there passed the exception but found one must fix (a sub-Ticket the user moved out is allowed again, with no card, when an agent moves it back below a covered moved-in Ticket). Fix round 2 is built at 60271f0 (lane-d, local/sp-34-except, which contains local/sp-34 e0e4437; full remote checks pass, 1922 tests, smoke); the re-check of dd3e4b2..60271f0 is running. It checks M1 (a Ticket that left, or was outside when its parent was moved in, asks when an agent moves it back), M2 (an agent taking a Ticket out from under a switched-off one makes it ask), the sync test and the docs. Two fix rounds are used up: a further must fix goes to the user. To tell the user at the end: on upgrade an existing yes on a parent starts its unlabelled sub-Tickets at once.
 - **For SP-40:** the agent-ready card does not say its yes covers the whole tree, nor that a move raised it
 - **Working notes:** server slots are the bottleneck (waits of 11 to 30 min), so re-check reviewers do not repeat a full remote check that passed at the same commit; plain `cargo test` fails for Ghost tests by design, use nextest.
 - **Next, in order:**
