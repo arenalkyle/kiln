@@ -3,7 +3,7 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running again, resumed on the user's word
-- **Running now:** none, landing done
+- **Running now:** builds of SP-25 (lane-g, local/sp-25) and SP-42 (lane-e, local/sp-42)
 - **User message:** 2026-12-25 "continue this" (the close-out before it is over; the run goes on until all 47 have landed)
 - **User message:** 2026-12-25 "is it almost done? after it's done. give me a prompt"
 - **User message:** 2026-12-25 "this is the last of the sub-agents. begin closing out here."
@@ -13,7 +13,7 @@ updated: 2026-12-25
 - **User message:** 2026-12-25 "Pick up where it left off. [...] Keep going until all 47 sub-plans have landed. Run as much in parallel as is safe, use `server` for Linux builds and tests, and update STATUS.md after every agent report."
 - **Agent brief:** .claude/worktrees/agent-brief.md (not tracked), every agent reads it first
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
-- **Checked:** run head 365d59f (SP-16, SP-22, SP-34 and SP-39 landed, 35 of 47): Linux on `server` build, clippy, fmt, 1965 tests (5 skipped), smoke all pass, no picture differs. Windows was last run at 722ea22: workspace clippy with -D warnings passes and the full nextest suite passes (1921 passed, 5 skipped). CI on #20 is green at the pushed head cc69b0f: `ci` run 51863359113 (lint and smoke on all three systems, tests on Ubuntu and Windows; macOS tests do not run on a draft, so they are not checked) and `spike` run 51863359201
+- **Checked:** run head 365d59f (SP-16, SP-22, SP-34 and SP-39 landed, 35 of 47): Linux on `server` build, clippy, fmt, 1965 tests (5 skipped), smoke all pass, no picture differs. Windows at the pushed head 8bad9a8: workspace clippy with -D warnings passes and the full nextest suite passes (1963 passed, 5 skipped). CI on #20 at 8bad9a8 is **red**: `ci` run 51874578965 fails only in test (windows-latest), job 160379415933, `kiln-core::ghost_director a_sub_ticket_switched_off_while_running_starts_no_further_step` (ghost_director.rs:1032, jobs empty; 1962 passed, 1 failed, 5 skipped; passed locally; reads the jobs right after a tick that starts them on a thread, so likely a test race from SP-34; not rerun, not fixed). Lint and smoke pass on all three systems, tests pass on Ubuntu; macOS tests do not run on a draft. `spike` run 51874578979 passes
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **Prompt for the next General:** read this file, never redo landed work (35 of 47); start SP-25 and SP-40 or SP-42 at once, then SP-36 and the rest as their dependencies in the map land; push, rewrite the body of #20 and watch CI. About four builders keep both server slots full. One status writer can be resumed for every update
 - **For the owner, not blocking (SP-33):** the user source also brings the user's permissions.allow and additionalDirectories to Ghosts
@@ -36,7 +36,7 @@ updated: 2026-12-25
 - **Main can move:** merge origin/main into the run branch when #20 conflicts, as CI does not start on a conflict
 - **Bless on Linux:** after a failed `remote-check.sh <lane> <branch> test`, run `bash .claude/worktrees/remote-bless.sh <lane> <branch>`; it re-records only the differing images and commits nothing. It worked on the SP-23 landing. Look at the pictures before committing
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; main (342b679) is merged in (e506999); pushed at cc69b0f; draft pull request #20 to main
+- **Run:** branch run/2026-12-25-cards-bars; main (342b679) is merged in (e506999); pushed at 8bad9a8; draft pull request #20 to main
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
 - **Landed (35):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-09, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-16, SP-17, SP-18, SP-19, SP-20, SP-21, SP-22, SP-23, SP-24, SP-27, SP-30, SP-31, SP-32, SP-33, SP-34, SP-35, SP-37, SP-38, SP-39, SP-41
