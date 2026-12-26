@@ -420,6 +420,18 @@ fn place_label(place: Place, f: &Focused) -> Option<String> {
 /// Longest a Ticket name may get.
 const PLACE_MAX: f32 = 220.0;
 
+pub fn strip_height(_text: u32) -> f32 {
+    STRIP_HEIGHT
+}
+
+pub fn meter_width(_text: u32) -> f32 {
+    METER_WIDTH
+}
+
+fn text_for_height(_height: f32) -> u32 {
+    12
+}
+
 fn text_width(text: &str) -> f32 {
     // Display-sized counts.
     #[allow(clippy::cast_precision_loss)]
@@ -588,7 +600,7 @@ fn rules_within(s: &Segment) -> usize {
 /// The width a segment takes without its reset time, its gap included.
 ///
 /// At `SegmentKey::TokensToday | SegmentKey::Models => …`: The button round the group.
-fn segment_width(s: &Segment) -> f32 {
+fn segment_width(s: &Segment, _size: u32) -> f32 {
     let inner = space::XS.as_f32();
     let parts: f32 = s.parts.iter().map(|p| text_width(&p.text) + inner).sum();
     let meter = s.meter.map_or(0.0, |_| METER_WIDTH + inner);
@@ -960,7 +972,7 @@ impl Render for Ticker {
             .chain(
                 segments
                     .iter()
-                    .map(|s| (s.key.priority(), segment_width(s))),
+                    .map(|s| (s.key.priority(), segment_width(s, 12))),
             )
             .chain(segments.iter().map(|s| {
                 let width = s.reset.as_ref().map_or(0.0, |r| text_width(r));
@@ -1212,9 +1224,71 @@ mod tests {
         let mut bare = tokens.clone();
         bare.key = SegmentKey::Models;
         let rules = 2.0 * (1.0 + space::XS.as_f32());
-        assert_eq!(segment_width(tokens), segment_width(&bare) + rules);
-        let item = [(tokens.key.priority(), segment_width(tokens))];
-        assert_eq!(fit(&item, segment_width(tokens)), [true]);
-        assert_eq!(fit(&item, segment_width(tokens) - 1.0), [false]);
+        assert_eq!(segment_width(tokens, 12), segment_width(&bare, 12) + rules);
+        let item = [(tokens.key.priority(), segment_width(tokens, 12))];
+        assert_eq!(fit(&item, segment_width(tokens, 12)), [true]);
+        assert_eq!(fit(&item, segment_width(tokens, 12) - 1.0), [false]);
+    }
+
+    #[test]
+    fn the_strip_and_meters_grow_with_the_text() {
+        assert!((strip_height(11) - 29.333).abs() < 0.001);
+        assert_eq!(strip_height(12), 32.0);
+        assert_eq!(strip_height(15), 40.0);
+        assert_eq!(strip_height(18), 48.0);
+    }
+
+    #[test]
+    fn the_limit_bars_are_72_px_at_the_default_size() {
+        assert_eq!([11, 12, 15, 18].map(meter_width), [66.0, 72.0, 90.0, 108.0]);
+    }
+
+    #[test]
+    fn a_drag_snaps_to_whole_text_sizes_and_stops_at_the_limits() {
+        let heights = [strip_height(10), strip_height(40), 38.0, 39.0];
+        assert_eq!(heights.map(text_for_height), [11, 18, 14, 15]);
+    }
+
+    #[test]
+    fn a_bigger_bar_drops_items_in_the_same_order() {
+        let segment = |key, text: &str, meter| Segment {
+            key,
+            parts: vec![status_bar_model::Part {
+                text: text.to_owned(),
+                tooltip: None,
+                model: None,
+            }],
+            meter,
+            level: Level::Normal,
+            reset: None,
+            colour: None,
+        };
+        let segments = [
+            segment(SegmentKey::FiveHour, "5h 93%", Some(93)),
+            segment(SegmentKey::SevenDay, "7d 41%", Some(41)),
+            segment(SegmentKey::Context, "context 78%", None),
+            segment(SegmentKey::Cache, "cache 42m", None),
+            segment(SegmentKey::CostToday, "$3.10 today", None),
+            segment(SegmentKey::Lines, "+156 -23", None),
+        ];
+        let shown = |size| {
+            let widths: Vec<(u8, f32)> = segments
+                .iter()
+                .map(|s| (s.key.priority(), segment_width(s, size)))
+                .collect();
+            segments
+                .iter()
+                .zip(fit(&widths, 420.0))
+                .filter_map(|(s, shown)| shown.then_some(s.key))
+                .collect::<Vec<_>>()
+        };
+        let (small, big) = (shown(11), shown(18));
+        assert!(big.len() < small.len(), "{small:?} {big:?}");
+        assert!(
+            big.iter().all(|key| small.contains(key)),
+            "{small:?} {big:?}"
+        );
+        assert!(small.contains(&SegmentKey::FiveHour));
+        assert!(big.contains(&SegmentKey::FiveHour));
     }
 }

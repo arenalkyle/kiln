@@ -1,7 +1,10 @@
 //! The status bar with a Claude Session and the usage Claude Code reports for it, and the folder
 //! line above each terminal.
 
-use gpui::{Entity, KeyDownEvent, KeyUpEvent, PlatformInput, point, px};
+use gpui::{
+    Bounds, Entity, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, point, px,
+};
 use kiln_core::cards::{Card, CardKind, CardStore};
 use kiln_core::layout::Axis;
 use kiln_core::session::{Binding, workspace_key_of};
@@ -12,7 +15,7 @@ use kiln_core::windows::MAIN_WINDOW;
 use super::Harness;
 use super::scroll::{down, up};
 use super::sessions::{
-    active, area, fake_claude, hook_beside_this_test, wait_agent, wait_greeting,
+    active, area, fake_claude, hook_beside_this_test, send, wait_agent, wait_greeting,
 };
 use super::settings::resize;
 use crate::cards_model::{CardFilter, PanelTarget};
@@ -100,6 +103,100 @@ pub(super) fn claude_with_usage(
         texts(h).iter().any(|t| t == "context 78%")
     });
     (h, ticker)
+}
+
+fn mouse_down(h: &mut Harness, position: Point<Pixels>, click_count: usize) {
+    send(
+        h,
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..MouseDownEvent::default()
+        }),
+    );
+}
+
+fn mouse_up(h: &mut Harness, position: Point<Pixels>, click_count: usize) {
+    send(
+        h,
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count,
+            ..MouseUpEvent::default()
+        }),
+    );
+}
+
+fn edge(h: &mut Harness) -> Entity<Ticker> {
+    let window = h
+        .view
+        .read_with(&h.cx, |v, _| v.main_window().cloned())
+        .expect("main window");
+    let ticker = window.read_with(&h.cx, |w, _| w.ticker().clone());
+    h.wait_for("the edge of the bar", |h| {
+        ticker.read_with(&h.cx, |t, _| t.painted("status-resize").is_some())
+    });
+    ticker
+}
+
+fn painted(h: &Harness, ticker: &Entity<Ticker>, key: &str) -> Bounds<Pixels> {
+    ticker
+        .read_with(&h.cx, |t, _| t.painted(key))
+        .unwrap_or_else(|| panic!("{key} is not painted"))
+}
+
+fn saved_size(h: &Harness) -> u32 {
+    Settings::load_from(&h.dirs)
+        .expect("settings")
+        .status_bar_text
+}
+
+#[test]
+fn dragging_the_top_edge_saves_the_size_once() {
+    let mut h = Harness::new("status-resize-drag");
+    h.open_workspace();
+    let ticker = edge(&mut h);
+    let from = painted(&h, &ticker, "status-resize").center();
+    mouse_down(&mut h, from, 1);
+    let mut to = from;
+    for _ in 0..2 {
+        to.y -= px(4.0);
+        send(
+            &mut h,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                ..MouseMoveEvent::default()
+            }),
+        );
+    }
+    assert_eq!(saved_size(&h), 12, "nothing saved before the release");
+    mouse_up(&mut h, to, 1);
+    h.wait_for("the saved size", |h| saved_size(h) == 15);
+    h.settle();
+    assert_eq!(painted(&h, &ticker, "strip").size.height, px(40.0));
+    h.finish();
+}
+
+#[test]
+fn a_double_click_on_the_edge_resets_the_size() {
+    let mut h = Harness::sized_with(
+        "status-resize-reset",
+        1000.0,
+        Some(|s| s.status_bar_text = 18),
+    );
+    h.open_workspace();
+    let ticker = edge(&mut h);
+    assert_eq!(saved_size(&h), 18);
+    let at = painted(&h, &ticker, "status-resize").center();
+    for count in [1, 2] {
+        mouse_down(&mut h, at, count);
+        mouse_up(&mut h, at, count);
+    }
+    h.wait_for("the default size", |h| saved_size(h) == 12);
+    h.finish();
 }
 
 /// At `let binding = Binding::External`: Bound, so that the bar has its place buttons, and with a
