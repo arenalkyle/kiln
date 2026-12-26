@@ -7,11 +7,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::decide::{check_image, inside, line, max_chars, plain};
 use crate::error::{Error, Result};
+use crate::page_shots::Comparison;
 use crate::session::SessionId;
 use crate::workspace::{KILN_DIR, Workspace};
 
 pub const MAX_PICTURE_FILES: usize = 12;
 pub const MAX_PICTURE_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_PAIRS: usize = 6;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -178,9 +180,55 @@ impl CheckedResult {
     pub(crate) fn ticket(&self) -> Option<&str> {
         self.draft.ticket.as_deref().filter(|t| !t.is_empty())
     }
+
+    pub(crate) fn part_tickets(&self) -> impl Iterator<Item = &str> {
+        let named = self.draft.parts.iter().filter_map(|p| p.ticket.as_deref());
+        named.filter(|t| !t.is_empty())
+    }
 }
 
-const HEADLINE_CHARS: usize = 80;
+pub(crate) fn merge_content(old: Content, new: Content) -> Content {
+    fn newest<T: PartialEq>(new: Vec<T>, old: Vec<T>, max: usize) -> Vec<T> {
+        let mut all = Vec::new();
+        for item in new.into_iter().chain(old) {
+            if all.len() < max && !all.contains(&item) {
+                all.push(item);
+            }
+        }
+        all
+    }
+    fn or_older<T>(new: Vec<T>, old: Vec<T>) -> Vec<T> {
+        if new.is_empty() { old } else { new }
+    }
+    Content {
+        headline: new.headline,
+        outcome: new.outcome,
+        added: newest(new.added, old.added, MAX_ITEMS),
+        removed: newest(new.removed, old.removed, MAX_ITEMS),
+        changed: newest(new.changed, old.changed, MAX_ITEMS),
+        numbers: or_older(new.numbers, old.numbers),
+        notes: newest(new.notes, old.notes, MAX_NOTES),
+        pictures: or_older(new.pictures, old.pictures),
+    }
+}
+
+pub(crate) fn merge_parts(mut old: Vec<Part>, new: Vec<Part>) -> Vec<Part> {
+    let same = |a: &Part, b: &Part| match (&a.ticket, &b.ticket) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (None, None) => a.label == b.label,
+        _ => false,
+    };
+    for part in new {
+        match old.iter_mut().find(|p| same(p, &part)) {
+            Some(found) => *found = part,
+            None => old.push(part),
+        }
+    }
+    old.drain(..old.len().saturating_sub(MAX_PARTS));
+    old
+}
+
+pub(crate) const HEADLINE_CHARS: usize = 80;
 const ITEM_CHARS: usize = 120;
 const MAX_ITEMS: usize = 8;
 const MAX_NOTES: usize = 5;
@@ -452,6 +500,37 @@ pub fn copy_pictures(ws: &Workspace, card: &str, checked: &CheckedResult) -> Res
         facts: ResultFacts::default(),
         tree: None,
     })
+}
+
+pub(crate) fn copy_pairs(ws: &Workspace, card: &str, pairs: &[Comparison]) -> Result<Vec<Picture>> {
+    let size = |path: &Path| fs::metadata(path).map_or(0, |m| m.len());
+    let mut sources = Vec::new();
+    let mut captions = Vec::new();
+    let mut bytes = 0;
+    for pair in pairs {
+        let Some(before) = &pair.before else { continue };
+        let more = size(&before.path) + size(&pair.after.path);
+        if captions.len() == MAX_PAIRS || bytes + more > MAX_PICTURE_BYTES {
+            continue;
+        }
+        bytes += more;
+        sources.extend([before.path.clone(), pair.after.path.clone()]);
+        captions.push(pair.url.chars().take(CAPTION_CHARS).collect::<String>());
+    }
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut names = copy_files(ws, card, &sources)?.into_iter();
+    Ok(captions
+        .into_iter()
+        .filter_map(|caption| {
+            Some(Picture::Pair {
+                before: names.next()?,
+                after: names.next()?,
+                caption,
+            })
+        })
+        .collect())
 }
 
 fn cards_dir(ws: &Workspace) -> PathBuf {

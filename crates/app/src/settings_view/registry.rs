@@ -152,7 +152,6 @@ mod tests {
             editor_command,
             done_retention_days,
             external_prefixes,
-            scratch_result_cards,
             notifications,
             notify_when_finished,
             claude_scrollback,

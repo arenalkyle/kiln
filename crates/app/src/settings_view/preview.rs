@@ -86,7 +86,7 @@ pub(super) fn picture(row: &Setting, s: &Settings) -> Option<Picture> {
             ReviewerCli::Copilot => Some("Review: copilot"),
             ReviewerCli::None => None,
         },
-        _ => s.scratch_result_cards.then_some("Result card"),
+        _ => s.result_cards.then_some("Result card"),
     };
     let notification = match row.key {
         "notify_when_finished" => {

@@ -341,12 +341,12 @@ fn preview_screenshots_in_both_themes() {
         ("sidebar", "tickets_enabled"),
         ("terminal", "terminal_font_size"),
         ("notification", "notifications"),
-        ("card", "scratch_result_cards"),
+        ("card", "result_cards"),
     ] {
         h.update(|window, cx| {
             page.update(cx, |p, cx| {
                 p.set_tickets_enabled(true, cx);
-                p.set_scratch_result_cards(true, cx);
+                p.set_result_cards(true, cx);
                 p.open_section_of(key, window, cx);
                 p.point_at(key, cx);
             });

@@ -379,7 +379,12 @@ pub fn answer_card(
     by_agent: bool,
 ) -> Result<Card> {
     let store = CardStore::new(dirs.cards_file());
-    let log = store.load()?;
+    let mut log = store.load()?;
+    let mut _lock = None;
+    if crate::result::is_result(log.find(id)?) {
+        _lock = Some(crate::decide::lock(&store)?);
+        log = store.load()?;
+    }
     let card = log.find(id)?.clone();
     if !card.is_open() {
         return Err(Error::Card(format!("card {} is already resolved", card.id)));

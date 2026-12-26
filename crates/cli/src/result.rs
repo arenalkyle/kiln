@@ -40,8 +40,10 @@ Only "headline" is required. Every text is one line.
 
 Pictures are PNG or JPEG files of at most 5 MB each, at most 12 files and 20 MB in all,
 inside the repository or the Workspace; relative paths start at the current folder.
-Other keys are refused. A refused result prints every broken rule, writes nothing and
-exits with code 2. Handing in again replaces this Session's open result card."#;
+Other keys are refused. A refused result writes nothing and exits with code 2. It prints
+every broken rule, but for an unknown key or a wrong type only the first problem.
+Handing in again replaces what this Session alone put on the open result card of the
+same Ticket; a card that other Sessions worked on is merged."#;
 
 #[derive(Args)]
 #[command(long_about = LONG)]

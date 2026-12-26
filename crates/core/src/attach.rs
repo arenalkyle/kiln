@@ -12,6 +12,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::cards::{Card, CardStore};
+use crate::decide;
 use crate::dirs::Dirs;
 use crate::drift::short_id;
 use crate::error::{Error, Result};
@@ -230,9 +231,10 @@ pub fn attach_card(ws: &Workspace, dirs: &Dirs, card: &Card) -> Result<Attached>
         ));
     }
     let session = card
-        .session
+        .result
         .as_ref()
-        .map(|s| s.as_str().to_owned())
+        .and_then(|r| r.facts.sessions.last().cloned())
+        .or_else(|| card.session.as_ref().map(|s| s.as_str().to_owned()))
         .ok_or_else(|| Error::Card("result card lacks its Session".into()))?;
     let binding = card
         .meta
@@ -263,6 +265,8 @@ pub fn attach_session(
     let found = result::extract_from_log(&dirs.events_dir().join(format!("{}.jsonl", s.id)))
         .ok_or_else(|| Error::Session(format!("Session {} left no final message", s.id)))?;
     let facts = result::facts_for(index, &s);
+    let store = CardStore::new(dirs.cards_file());
+    let _lock = decide::lock(&store)?;
     let attached = attach_result(
         index.workspace(),
         &s.binding,
@@ -271,7 +275,6 @@ pub fn attach_session(
         &found.text,
         &facts,
     )?;
-    let store = CardStore::new(dirs.cards_file());
     let log = store.load()?;
     if let Some(card) = result::card_of(&log, &s.id)
         && card.is_open()

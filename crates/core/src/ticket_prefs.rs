@@ -39,8 +39,7 @@ fn key(id: &str) -> String {
 }
 
 impl TicketPrefs {
-    /// Reads the file. A missing, unreadable or other-version file gives the defaults (every
-    /// toggle off).
+    /// Reads the file. A missing, unreadable or other-version file gives the defaults.
     pub fn load(dirs: &Dirs) -> Self {
         let parsed = fs::read_to_string(dirs.ticket_prefs_file())
             .ok()
@@ -58,7 +57,7 @@ impl TicketPrefs {
             .and_then(|t| t.get(key(id)))
             .and_then(|p| p.get("result_cards"))
             .and_then(Value::as_bool)
-            .unwrap_or(false)
+            .unwrap_or(true)
     }
 
     /// What the user allowed a Ghost to work on (ADR-0020), as stored; see
@@ -202,26 +201,26 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_means_everything_off_and_a_write_creates_it() {
+    fn a_missing_file_leaves_result_cards_on_and_a_write_creates_it() {
         let (_t, ws, dirs) = env();
         assert!(!dirs.ticket_prefs_file().exists());
-        assert!(!TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
-        set_result_cards(&dirs, &ws, "kiln-1", true).unwrap();
+        assert!(TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
+        set_result_cards(&dirs, &ws, "kiln-1", false).unwrap();
         let prefs = TicketPrefs::load(&dirs);
         assert!(
-            prefs.result_cards(&ws, "KILN-1"),
+            !prefs.result_cards(&ws, "KILN-1"),
             "ids compare ignoring case"
         );
-        assert!(!prefs.result_cards(&ws, "kiln-2"));
+        assert!(prefs.result_cards(&ws, "kiln-2"));
         let v: Value =
             serde_json::from_str(&fs::read_to_string(dirs.ticket_prefs_file()).unwrap()).unwrap();
         assert_eq!(v["v"], 1);
         assert_eq!(
             v["workspaces"][workspace_hash(&ws)]["kiln-1"]["result_cards"],
-            true
+            false
         );
-        set_result_cards(&dirs, &ws, "kiln-1", false).unwrap();
-        assert!(!TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
+        set_result_cards(&dirs, &ws, "kiln-1", true).unwrap();
+        assert!(TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
     }
 
     #[test]
@@ -250,9 +249,9 @@ mod tests {
         fs::create_dir_all(dirs.data_dir()).unwrap();
         for bad in ["not json", r#"{"v":2,"workspaces":{}}"#, r#"{"v":1}"#] {
             fs::write(dirs.ticket_prefs_file(), bad).unwrap();
-            assert!(!TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
-            set_result_cards(&dirs, &ws, "kiln-1", true).unwrap();
             assert!(TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
+            set_result_cards(&dirs, &ws, "kiln-1", false).unwrap();
+            assert!(!TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
         }
     }
 }
