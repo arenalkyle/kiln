@@ -2,8 +2,8 @@
 updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
-- **Stage:** closed out on the user's word, 43 of 47 landed; resume only when the user says so. Not pushed since 8bad9a8: #20 is red there; the fix has landed locally
-- **Running now:** nothing
+- **Stage:** resumed on the user's word; 43 of 47 landed. Not pushed since 8bad9a8: #20 is red there; the fix has landed locally
+- **Running now:** SP-26: run branch being merged in and checked (lane-d); SP-44: re-check of daa2b25 (lane-f)
 - **SP-44, built and reviewed, not landed:** local/sp-44 at daa2b25 (lane-f); the full remote check passes at 0f5f9d5 (2033 passed, 5 skipped, smoke; later commits are docs only), Windows clippy passes. No fix round used. The one must fix (no ADR named `.kiln/pages/`) is answered by ADR-0029, accepted by the user, commit daa2b25
 - **SP-26, built, not reviewed, not landed:** local/sp-26 at 168e5fd (lane-d), on top of SP-36 and SP-43 at 57367db (SP-43 tests only). Full check at 67ec800: 2034 passed, 4 failed in e2e::cards; the builder puts them down to the missing SP-43 fix eae77f9, by history, not proven. Windows clippy passes
   - For the reviewer to judge: focus after Hide has no target; `needs_you` has list entries but no element on the status bar; a choice from a detached window may be dropped when the main window is closed; on Linux a right click on the empty title bar opens this list in place of the system menu; right click, status bar and detached windows are untested
@@ -28,6 +28,7 @@ updated: 2026-12-25
   `/dictator Continue the cards-bars run from docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md (branch run/2026-12-25-cards-bars): land SP-26 and SP-44, then SP-45 and SP-47, then push and get #20 green.`
 - **For the owner, not blocking (SP-42):** nobody has seen the result card drawn; "Open" is gone from open result cards, Show Session replaces it and shows only for a Session that is live or ended within 24 hours; a long message pushes "Got it" below the fold and Markdown shows as plain text
 - **For the owner, not blocking (SP-25):** look at the bar at 12 and 18; at the default size button and running labels are now 12 px (were 14) and icons 16 px (were 14); the wider meters make the bar drop some items earlier (status-bar loses "+156 -23", the narrow one 7d and cache)
+- **User message:** 2026-12-25 "/dictator Continue the cards-bars run from .claude/worktrees/run-cards/docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md: land SP-26 and SP-44, then SP-45 and SP-47, then push and get #20 green."
 - **User message:** 2026-12-25 "where are we at now?" (answered)
 - **User message:** 2026-12-25 "where are we at in terms of progress?" (answered)
 - **User message:** 2026-12-25 "i dont want that split in section 9 of that doc. i want it in a new doc that can be grilled. i dont want it in this round. it'll be in a different set." (done on run/2026-12-25-cards-bars: the split topic moved out of docs/grilling-session.md into docs/grilling-app-split.md, untracked in the main checkout)
