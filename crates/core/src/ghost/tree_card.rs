@@ -47,13 +47,15 @@ fn bound<'a>(
         .filter(move |s| s.binding.id() == Some(ticket))
 }
 
+fn reported_on(log: &CardLog, key: &str, session: &str) -> bool {
+    log.cards
+        .iter()
+        .any(|c| c.workspace == key && is_result(c) && !c.is_open() && counted_on(c, session))
+}
+
 fn fresh<'a>(bound: &[&'a SessionRecord], log: &CardLog, key: &str) -> Vec<&'a SessionRecord> {
-    let counted = |id: &str| {
-        log.cards
-            .iter()
-            .any(|c| c.workspace == key && is_result(c) && !c.is_open() && counted_on(c, id))
-    };
-    bound.iter().copied().filter(|s| !counted(&s.id)).collect()
+    let new = bound.iter().copied();
+    new.filter(|s| !reported_on(log, key, &s.id)).collect()
 }
 
 fn unchanged(part: &Part, fresh: &[&SessionRecord]) -> bool {
@@ -173,6 +175,12 @@ impl Board<'_> {
         };
 
         let held = self.log.held.get(&(self.key.clone(), run.ticket.clone()));
+        let held = held
+            .into_iter()
+            .flatten()
+            .filter(|(session, _)| !reported_on(&self.log, &self.key, session))
+            .map(|(_, content)| content.clone())
+            .reduce(merge_content);
         let title = self.ticket(&run.ticket).map(|t| t.title.as_str());
         let content = content(run, held, title.unwrap_or(&run.ticket));
         let state = if run.failed || content.outcome == Outcome::Failed {
@@ -300,12 +308,7 @@ fn counted_on(card: &Card, session: &str) -> bool {
         .is_some_and(|r| r.facts.sessions.iter().any(|s| s == session))
 }
 
-fn content(run: &Run, held: Option<&Vec<(String, Content)>>, ticket_title: &str) -> Content {
-    let held = held.and_then(|h| {
-        h.iter()
-            .map(|(_, content)| content.clone())
-            .reduce(merge_content)
-    });
+fn content(run: &Run, held: Option<Content>, ticket_title: &str) -> Content {
     let mut content = held.unwrap_or_else(|| {
         let headline = if run.title.is_empty() {
             ticket_title
@@ -361,17 +364,22 @@ struct Stamp {
     runs: String,
     repos: String,
     cards: Option<(u64, Option<SystemTime>)>,
+    prefs: Option<(u64, Option<SystemTime>)>,
     tickets: Vec<FileStat>,
 }
 
 fn stamp(dirs: &Dirs, ws: &Workspace, repos: &[Repo], state: &State) -> Result<Stamp> {
-    let cards = std::fs::metadata(dirs.cards_file()).ok();
+    let stat = |file| {
+        let meta = std::fs::metadata(file).ok();
+        meta.map(|m| (m.len(), m.modified().ok()))
+    };
     let mut tickets = scan(&ws.tickets_dir())?;
     tickets.sort();
     Ok(Stamp {
         runs: serde_json::to_string(&state.runs.values().collect::<Vec<_>>()).unwrap_or_default(),
         repos: format!("{repos:?}"),
-        cards: cards.map(|m| (m.len(), m.modified().ok())),
+        cards: stat(dirs.cards_file()),
+        prefs: stat(dirs.ticket_prefs_file()),
         tickets,
     })
 }
@@ -514,7 +522,7 @@ mod tests {
     use crate::ghost::stage::Run;
     use crate::result_record::TreeState;
     use crate::session::{Binding, StartOptions, prepare_session_opts};
-    use crate::ticket::{allow_agent_ready, create_ticket, create_ticket_with};
+    use crate::ticket::{allow_agent_ready, create_ticket, create_ticket_with, switch_agent_ready};
 
     struct Env {
         _tmp: tempfile::TempDir,
@@ -573,7 +581,108 @@ mod tests {
         tick(env, &mut Watch::default(), runs);
     }
 
-    fn ghost_session(env: &Env, ticket: &str) {
+    fn switch_off(env: &Env, id: &str) {
+        let mut index = Index::open(&env.ws, &env.dirs).unwrap();
+        index.sync().unwrap();
+        let tickets = index.list(&Default::default()).unwrap();
+        let found = tickets.iter().find(|t| t.id.to_string() == id).unwrap();
+        let ticket = Ticket::read(&found.path).unwrap();
+        switch_agent_ready(&env.dirs, &env.ws, &ticket, false).unwrap();
+    }
+
+    fn hand_in(env: &Env, session: &str, headline: &str, note: &str) {
+        let content = Content {
+            headline: headline.to_owned(),
+            notes: vec![note.to_owned()],
+            ..Content::default()
+        };
+        store(env)
+            .append_ghost_result(&workspace_key_of(&env.ws), "ux-1.1", session, &content)
+            .unwrap();
+    }
+
+    fn rerun_after_got_it(hands_in: bool) -> Content {
+        let env = env(2);
+        let first = ghost_session(&env, "ux-1.1");
+        hand_in(&env, &first, "Built", "a");
+        go(&env, &[done("ux-1.1")]);
+        let id = only(&env).id;
+        store(&env)
+            .append_resolved(&id, "dismiss", OffsetDateTime::now_utc())
+            .unwrap();
+        let second = ghost_session(&env, "ux-1.1");
+        if hands_in {
+            hand_in(&env, &second, "Fixed", "b");
+        }
+        go(&env, &[done("ux-1.1")]);
+        let cards = cards(&env);
+        assert_eq!(cards.len(), 2);
+        cards[1].result.as_ref().unwrap().parts[0].content.clone()
+    }
+
+    #[test]
+    fn a_rerun_that_hands_nothing_in_shows_nothing_of_the_old_run() {
+        let content = rerun_after_got_it(false);
+        assert_eq!(content.headline, "part 1");
+        assert!(content.notes.is_empty(), "{content:?}");
+    }
+
+    #[test]
+    fn a_rerun_that_hands_in_gets_none_of_the_old_notes() {
+        let content = rerun_after_got_it(true);
+        assert_eq!(content.headline, "Fixed");
+        assert_eq!(content.notes, ["b"]);
+    }
+
+    #[test]
+    fn switching_a_sub_ticket_off_rebuilds_the_card() {
+        let env = env(2);
+        let runs = [done("ux-1.1")];
+        let mut watch = Watch::default();
+        for _ in 0..3 {
+            tick(&env, &mut watch, &runs);
+        }
+        assert_eq!(tree(&only(&env)).total, 2);
+        switch_off(&env, "ux-1.2");
+        tick(&env, &mut watch, &runs);
+        let tree = tree(&only(&env));
+        assert_eq!((tree.total, tree.ended), (1, true));
+    }
+
+    #[test]
+    fn a_watch_rebuilds_only_after_a_change() {
+        let env = env(3);
+        let mut settings = Settings::default();
+        let mut runs = vec![done("ux-1.1")];
+        let mut watch = Watch::default();
+        let mut after = |settings: &Settings, runs: &[Run]| {
+            let mut pass = || {
+                let before = watch.passes;
+                watch
+                    .refresh(&env.dirs, &env.ws, settings, &state(runs))
+                    .unwrap();
+                watch.passes - before
+            };
+            let first = pass();
+            pass();
+            (first, pass())
+        };
+        assert_eq!(after(&settings, &runs), (1, 0));
+        assert_eq!(after(&settings, &runs), (0, 0));
+        runs.push(done("ux-1.2"));
+        assert_eq!(after(&settings, &runs), (1, 0));
+        create_ticket(&env.ws, "other", None).unwrap();
+        assert_eq!(after(&settings, &runs), (1, 0));
+        switch_off(&env, "ux-1.3");
+        assert_eq!(after(&settings, &runs), (1, 0));
+        settings.repos.push(Repo {
+            path: env.ws.root().join("repo"),
+            ..Repo::default()
+        });
+        assert_eq!(after(&settings, &runs), (1, 0));
+    }
+
+    fn ghost_session(env: &Env, ticket: &str) -> String {
         let settings = Settings {
             agent_command: "claude".into(),
             ..Settings::default()
@@ -592,7 +701,9 @@ mod tests {
             env.ws.root(),
             &options,
         )
-        .unwrap();
+        .unwrap()
+        .id
+        .to_string()
     }
 
     #[test]

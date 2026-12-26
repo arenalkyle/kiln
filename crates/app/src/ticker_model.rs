@@ -681,8 +681,6 @@ mod tests {
         assert!(tickets_awaiting(&i).is_empty());
     }
 
-    /// At `let again = HashMap::from([("a".to_owned(), …`: The same Session asking again is news
-    /// again.
     #[test]
     fn an_unfinished_tree_card_is_in_no_chip() {
         use kiln_core::result_record::{ResultRecord, TreeState};
@@ -697,6 +695,8 @@ mod tests {
         assert!(keys[INFO].is_empty());
     }
 
+    /// At `let again = HashMap::from([("a".to_owned(), …`: The same Session asking again is news
+    /// again.
     #[test]
     fn only_new_items_pulse_their_chip() {
         let chips = [chip("a", "Scratch", 1)];
