@@ -590,6 +590,11 @@ impl AppView {
         self.columns()
     }
 
+    #[cfg(test)]
+    pub fn handle_focus_for_test(&self, panel: Panel) -> FocusHandle {
+        self.handle_focus[slot(panel)].clone()
+    }
+
     /// `[panel_sides]` as if saved in Settings.
     #[cfg(test)]
     pub fn set_panel_sides(

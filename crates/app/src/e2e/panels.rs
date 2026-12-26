@@ -311,6 +311,36 @@ fn a_double_click_shares_evenly() {
     assert_eq!(saved(&h, Panel::Diff).0, 480.0);
 }
 
+fn focus_handle(h: &mut Harness, panel: Panel) {
+    let view = h.view.clone();
+    h.update(|window, cx| {
+        let handle = view.read(cx).handle_focus_for_test(panel);
+        window.focus(&handle, cx);
+    });
+    h.settle();
+}
+
+#[test]
+fn a_focused_divider_takes_the_arrows_and_enter() {
+    let mut h = Harness::sized("panel-keys", 1920.0);
+    h.open_workspace();
+    h.enable_tickets();
+    assert_eq!(widths(&h, [Panel::Tickets]), [300.0]);
+    focus_handle(&mut h, Panel::Tickets);
+    h.press("right");
+    assert_eq!(widths(&h, [Panel::Tickets]), [316.0]);
+    assert_eq!(saved(&h, Panel::Tickets).0, 316.0);
+    h.press("left");
+    assert_eq!(widths(&h, [Panel::Tickets]), [300.0]);
+
+    open_diff(&mut h);
+    resize_panel(&mut h, Panel::Diff, 500.0);
+    focus_handle(&mut h, Panel::Tickets);
+    h.press("enter");
+    let [tickets, diff] = widths(&h, [Panel::Tickets, Panel::Diff]);
+    assert_eq!(tickets, diff);
+}
+
 #[test]
 fn the_older_panel_gives_way_in_a_narrow_window_and_comes_back() {
     let mut h = Harness::sized("panel-room", 900.0);
