@@ -1,28 +1,114 @@
 #!/usr/bin/env bash
-# Targeted checks for one package: fmt, clippy and nextest, with the time of each.
-# Usage: check.sh <package> [nextest filter...]
-# All three run even after a failure; the exit code is non-zero if any failed.
-# KILN_CARGO names the command run in place of cargo, such as a wrapper.
+set -u
 
-if [ $# -lt 1 ]; then
-    echo "usage: check.sh <package> [nextest filter...]" >&2
+usage() {
+    echo "usage: check.sh [-p <crate>]... [--workspace] [--steps <step,...>] [--on auto|here|build] [-- <nextest args>...]" >&2
     exit 2
-fi
-package=$1
-shift
-
-read -r -a cargo <<< "${KILN_CARGO:-cargo}"
-failed=0
-
-step() {
-    local name=$1 start=$SECONDS code=0
-    shift
-    "${cargo[@]}" "$@" || code=$?
-    echo "check: $name exit $code in $((SECONDS - start)) s"
-    [ "$code" -eq 0 ] || failed=1
 }
 
-step fmt fmt --all --check
-step clippy clippy -p "$package" --all-targets -- -D warnings
-step nextest nextest run -p "$package" "$@"
-exit "$failed"
+here=$(cd "$(dirname "$0")" && pwd) || exit 1
+. "$here/documents.sh"
+
+packages=()
+workspace=
+steps=fmt,clippy,test
+rest=()
+while [ $# -gt 0 ]; do
+    case $1 in
+        -p)
+            [ $# -ge 2 ] || usage
+            packages+=("$2")
+            shift 2
+            ;;
+        --workspace)
+            workspace=1
+            shift
+            ;;
+        --steps)
+            [ $# -ge 2 ] || usage
+            steps=$2
+            shift 2
+            ;;
+        --on)
+            [ $# -ge 2 ] || usage
+            case $2 in auto | here | build) ;; *) usage ;; esac
+            shift 2
+            ;;
+        --)
+            rest=("$@")
+            break
+            ;;
+        *) usage ;;
+    esac
+done
+
+top=$(git rev-parse --show-toplevel) || exit 2
+cd "$top" || exit 1
+
+narrow() {
+    local base changed path kind folder toml name dep set=" " grown=1 all=1
+    base=$(git merge-base HEAD origin/main 2>/dev/null) || return 1
+    changed=$(git -c core.quotepath=off diff --name-only --no-renames "$base" &&
+        git -c core.quotepath=off ls-files --others --exclude-standard) || return 1
+
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        kind=$(document_kind "$path")
+        case $kind in
+            document) continue ;;
+            "crate "*) folder=${kind#crate } ;;
+            *)
+                case $path in
+                    crates/*/*)
+                        folder=${path#crates/}
+                        folder=${folder%%/*}
+                        [ "$path" != "crates/$folder/Cargo.toml" ] || return 1
+                        ;;
+                    *) return 1 ;;
+                esac
+                ;;
+        esac
+        [ -f "crates/$folder/Cargo.toml" ] || return 1
+        [[ $set == *" kiln-$folder "* ]] || set="${set}kiln-$folder "
+    done <<< "$changed"
+
+    if [ "$set" = " " ]; then
+        crates=none
+        return 0
+    fi
+
+    while [ "$grown" = 1 ]; do
+        grown=0
+        for toml in crates/*/Cargo.toml; do
+            name=${toml#crates/}
+            name=kiln-${name%/Cargo.toml}
+            [[ $set != *" $name "* ]] || continue
+            for dep in $(sed -nE \
+                -e 's/^[[:space:]]*(kiln-[a-z0-9_-]+)[[:space:]]*[.=].*/\1/p' \
+                -e 's/^\[.*dependencies\.(kiln-[a-z0-9_-]+)\].*/\1/p' "$toml"); do
+                if [[ $set == *" $dep "* ]]; then
+                    set="$set$name "
+                    grown=1
+                    break
+                fi
+            done
+        done
+    done
+
+    for toml in crates/*/Cargo.toml; do
+        name=${toml#crates/}
+        [[ $set == *" kiln-${name%/Cargo.toml} "* ]] || all=0
+    done
+    [ "$all" = 0 ] || return 1
+    crates=$(printf '%s\n' $set | LC_ALL=C sort | paste -sd, -)
+}
+
+if [ -n "$workspace" ]; then
+    crates=workspace
+elif [ ${#packages[@]} -gt 0 ]; then
+    crates=$(IFS=,; echo "${packages[*]}")
+else
+    narrow || crates=workspace
+fi
+
+exec bash "$here/steps.sh" "$crates" "$steps" ${rest[@]+"${rest[@]}"}
