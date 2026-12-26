@@ -2,8 +2,9 @@
 updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
-- **Stage:** closing out on the user's word, handed to the next General
-- **Running now:** none
+- **Stage:** running again, resumed on the user's word
+- **Running now:** state check
+- **User message:** 2026-12-25 "continue this" (the close-out before it is over; the run goes on until all 47 have landed)
 - **User message:** 2026-12-25 "is it almost done? after it's done. give me a prompt"
 - **User message:** 2026-12-25 "this is the last of the sub-agents. begin closing out here."
 - **User message:** 2026-12-25 "So, pick up where it left off from."
