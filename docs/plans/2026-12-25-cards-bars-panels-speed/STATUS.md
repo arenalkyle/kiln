@@ -5,7 +5,7 @@ updated: 2026-12-25
 - **Stage:** 47 of 47 landed. Not pushed since 8bad9a8: #20 is red there; the fix has landed locally
 - **Running now:** follow-up fixes local/fix-phone (lane-b) and local/fix-ghosts (lane-c), both for the next pull request, **not to be merged into this run**
 - **Next:** the secret scan and the push; the full order is under "Next, in order"
-- **Waiting on the user:** grilling of docs/grilling-app-split.md and docs/grilling-session.md; the reply to the proposal to drop Phase 43 and keep decision 037; merging #20. Also the "For the owner" lines below
+- **Waiting on the user:** grilling of docs/grilling-app-split.md and docs/grilling-session.md; merging #20. Also the "For the owner" lines below
 - **Landed 47 of 47; run head c026d3a** (SP-47 merge 7a5b91a and the macOS baselines; later commits are status only), not pushed since 8bad9a8. Full check at 673d26c: `server` build, clippy, fmt pass, 2073 passed, 5 skipped, smoke OK; Windows clippy -D warnings passes. Since 673d26c only docs, *.md files and crates/app/e2e/macos/ changed
 - **macOS baselines:** recorded (57ebe0a on ci/macos-baselines, here c026d3a); CI first checks them when #20 leaves draft. Run 51893399836 on ci/macos-baselines: everything passed but the 49 screenshots and card_text's 90 s timeout on ubuntu, since fixed. docs/screenshots/*-macos.png and *-linux.png are still stale
 - **For the owner, not blocking (SP-45):** copied card text still says "(Recommended)" and lists every row's gives and gets, while the screen says "default" and shows the chosen row's only; with both Open and Decline, Decline wraps to a second line
@@ -29,7 +29,8 @@ updated: 2026-12-25
 - **For the owner, not blocking (SP-25):** look at the bar at 12 and 18; at the default size button and running labels are now 12 px (were 14) and icons 16 px (were 14); the wider meters make the bar drop some items earlier (status-bar loses "+156 -23", the narrow one 7d and cache)
 - **User message:** 2026-12-25 "/dictator Continue the cards-bars run from .claude/worktrees/run-cards/docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md: land SP-26 and SP-44, then SP-45 and SP-47, then push and get #20 green."
 - **User message:** 2026-12-25 "continue the res tof the project. what's left? what else can we parallelize?" (answered, and taken as the go for follow-up work after the run: built locally only, outside #20, no second pull request until #20 is merged)
-- **User message:** 2026-12-25 "why do we need wsl? whats 37?" (answered, with the proposal to drop Phase 43 and keep 037; waiting for the user's reply)
+- **User message:** 2026-12-25 "why do we need wsl? whats 37?" (answered, with the proposal to drop Phase 43 and keep 037)
+- **User message:** 2026-12-25 "i dont work in wsl. [the `server` machine is reachable over ssh]. 37 yes. we need to also fully tell me which claude settings have changed between ghost runs. so we dont accidentally fire something bad off" (Phase 43 dropped; 037 decided, the default stays; the new requirement is in decision 037, being designed, goes after #20)
 - **User message:** 2026-12-25 "where are we at now?" (answered)
 - **User message:** 2026-12-25 "where are we at in terms of progress?" (answered)
 - **User message:** 2026-12-25 "i dont want that split in section 9 of that doc. i want it in a new doc that can be grilled. i dont want it in this round. it'll be in a different set." (done on run/2026-12-25-cards-bars: the split topic moved out of docs/grilling-session.md into docs/grilling-app-split.md, untracked in the main checkout)
@@ -52,7 +53,7 @@ updated: 2026-12-25
 - **Approvals (the General's reading of the Go below):** the go for the whole plan covers pushing the run branch and editing draft #20. When all 47 have landed, reviews are clean and CI is green, mark #20 ready; only the owner merges it. macOS baselines go through a ci/ branch, as noted below
 - **Agent brief:** .claude/worktrees/agent-brief.md (not tracked), every agent reads it first
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
-- **Checked (Windows, older heads):** the Windows phone tests pass at 5a18075 (82). The full Windows suite passes at the code of cbadb98 (986cded): 2052 passed, 5 skipped. Windows at the pushed head 8bad9a8: workspace clippy with -D warnings passes and the full nextest suite passes (1963 passed, 5 skipped). CI on #20 at 8bad9a8 is **red**: `ci` run 51874578965 fails only in test (windows-latest), job 160379415933 (a test race, fixed since). Lint and smoke pass on all three systems, tests pass on Ubuntu; macOS tests do not run on a draft. `spike` run 51874578979 passes
+- **Checked:** the full Windows suite passes at 6025b91 (later commits are docs only): 2071 passed, 5 skipped, exit 0, no retries. Older heads: Windows at the pushed head 8bad9a8: workspace clippy with -D warnings passes and the full nextest suite passes (1963 passed, 5 skipped). CI on #20 at 8bad9a8 is **red**: `ci` run 51874578965 fails only in test (windows-latest), job 160379415933 (a test race, fixed since). Lint and smoke pass on all three systems, tests pass on Ubuntu; macOS tests do not run on a draft. `spike` run 51874578979 passes
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); four run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **For the owner, not blocking (SP-33):** the user source also brings the user's permissions.allow and additionalDirectories to Ghosts
 - **For the owner, not blocking (SP-33):** after a `.claude` change later steps run without the repository's CLAUDE.md
@@ -94,7 +95,7 @@ updated: 2026-12-25
   - Warm before/after comparison still needs pushes to ci/speed-before and ci/speed-after plus manual runs, as SP-15 describes (ci/ branches are allowed)
   - If the warm after-run is over 240 s, SP-15's notes say to restore the separate Windows build job
   - macOS test count waits for the pull request to leave draft or a manual run
-- **User decisions open:** Phase 43 and decision 037 (proposal: drop 43, keep 037; default is built); merging #20 at the end
+- **User decisions open:** merging #20 at the end
 - **User message:** 2026-12-25 "yes, that's the intention." and then, asked again, "yes the proposed fix you offered the first time, yes." Decided (SP-34): the proposed exception, so switching a covered sub-Ticket off keeps Ghosts away from it and everything below it, until it is switched on again. It has landed
 - **For the owner, not blocking (SP-34):** a Ticket below a switched-off one stays off even with its own yes, and its switch does not say why; `kiln update --remove-label agent-ready` does not switch a covered Ticket off, only the app's switch does
 - **For the owner, not blocking:** a drift card raised by the last events of an ended, not restorable Session goes straight to Passed and is never seen open
