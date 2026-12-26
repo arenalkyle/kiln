@@ -126,6 +126,7 @@ fn holds_message(terminal: &TerminalHandle) -> bool {
 
 fn spaced_screen(terminal: &TerminalHandle) -> String {
     let mut screen = String::new();
+    let cols = terminal.with_model(|m| m.size().cols);
     for row in terminal.snapshot(false, &Palette::default()).rows {
         let mut col = 0;
         for seg in row.segs {
@@ -133,6 +134,7 @@ fn spaced_screen(terminal: &TerminalHandle) -> String {
             screen.push_str(&seg.text);
             col = seg.col + seg.cells;
         }
+        screen.extend(std::iter::repeat_n(' ', cols.saturating_sub(col)));
     }
     screen
 }
