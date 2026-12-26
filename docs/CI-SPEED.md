@@ -174,12 +174,20 @@ Each sub-phase records its before and after times in this file.
 
 ### 67: smaller rebuilds (after ADR-0026 is accepted and open branches are merged)
 
-- **67.1** Create the crate and move the `cards`, `tickets` and `ghosts` models.
+Gate (ADR-0030): the time from a model edit to its test result, before and after the first batch of moves. At half or less (after x 2 <= before), `ticker_model`, `terminal_header` and `writes` move too; otherwise no more modules move and the moved ones stay.
+
+- **67.1** Create the crate and move the first batch of eleven modules: the `cards`, `tickets`, `ghosts`, `status_bar` and `warnings` models, `panel_sides`, `chips`, `diff_poll`, `console`, `result_view` and `wide_view`.
   - [ ] The crate has no `gpui` dependency; the dependency-direction test covers it.
   - [ ] Test count unchanged.
-- **67.2** Move the other listed modules; measure.
-  - [ ] `cargo build --timings` for a touched model file, before and after.
-  - [ ] Target: 10 s or more saved on that rebuild; if not, record it and do no further split.
+- **67.2** Time the same edit again and apply the gate.
+  - [x] Time before any move recorded (table below).
+  - [ ] Time after the first batch recorded.
+
+The edit changes one constant in `cards_model`, outside its tests, on a warm build. Each time is the wall clock from the start of the command to its result [M], with 4 build jobs, 4 test threads, below-normal priority and no other build or CI job on the machine. Median of five.
+
+| When | Commit | Machine | Command | Times (s) | Median (s) |
+| --- | --- | --- | --- | --- | --- |
+| Before the moves | `c8ccd58` | Windows 10, 16 threads | `cargo nextest run --locked -p kiln-app cards_model` | 11.734, 11.646, 11.601, 11.582, 11.515 | 11.601 |
 
 ## Expected result [E]
 
