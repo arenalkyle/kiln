@@ -9,9 +9,13 @@ fn root() -> PathBuf {
 }
 
 fn tracked() -> Vec<String> {
+    tracked_in(&root())
+}
+
+fn tracked_in(folder: &Path) -> Vec<String> {
     let out = Command::new("git")
         .args(["ls-files", "-z"])
-        .current_dir(root())
+        .current_dir(folder)
         .output()
         .unwrap();
     assert!(
@@ -22,6 +26,7 @@ fn tracked() -> Vec<String> {
     String::from_utf8(out.stdout)
         .unwrap()
         .split_terminator('\0')
+        .filter(|file| folder.join(file).exists())
         .map(str::to_owned)
         .collect()
 }
@@ -197,6 +202,26 @@ fn no_tracked_file_names_the_build_machine() {
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn a_deleted_file_is_not_listed() {
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(repo.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    for file in ["gone", "kept"] {
+        std::fs::write(repo.path().join(file), "x").unwrap();
+    }
+    git(&["add", "-A"]);
+    std::fs::remove_file(repo.path().join("gone")).unwrap();
+    assert_eq!(tracked_in(repo.path()), ["kept"]);
 }
 
 #[test]
