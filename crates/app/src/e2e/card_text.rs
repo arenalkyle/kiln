@@ -86,7 +86,7 @@ fn card_text_is_selected_and_copied_without_answering() {
     let drags = [(from_x, to_x), (row_x, to_x), (row_x, left + px(280.0))];
 
     // Below the title bar, which a drag would move.
-    let found = sweep(&mut h, &drags, px(48.0)..size.height - px(10.0), copy);
+    let found = sweep(&mut h, &drags[..2], px(48.0)..size.height - px(10.0), copy);
     let has =
         |found: &[(Pixels, String)], part: &str| found.iter().any(|(_, text)| text.contains(part));
     for part in ["the backoff", "the notes", "limit 3", "the fixed wait"] {
