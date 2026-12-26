@@ -1,6 +1,6 @@
 # Decision tree
 
-Stage: planned. 028 to 036 were decided by the planner; 037 waits for the owner and has a safe default.
+Stage: planned. 028 to 036 were decided by the planner; 037 waits for the owner and has a safe default; 038 was decided by the owner.
 
 Input for 007 to 010 (UX agents, 2026-12-25): boxes Pictures, Changed, Numbers, Notes, Parts, Cost and checks, empty ones not drawn; one column at 460 px, two in a wide view of about 960 px grown from the card; a picture opens large with a divider between before and after; agent text and Kiln facts look different; cost beside the usual cost of finished Tickets here, never a score; "Save as page" on request plus a setting for finished Ghost trees, off by default; Kiln already collects page pairs.
 
@@ -43,6 +43,7 @@ Input for 007 to 010 (UX agents, 2026-12-25): boxes Pictures, Changed, Numbers, 
 | 035 | When a result card appears, settles and counts | 003, 005 | decided (planner) |
 | 036 | How rtk is measured | 019 | decided (planner) |
 | 037 | Settings a run changed itself | 001, 006 | open, non-blocking, with a default |
+| 038 | A covered sub-Ticket can be switched off | 030 | decided |
 
 Facts found by the main session:
 - Haiku runs in auto mode: a run of `claude -p --model haiku --permission-mode auto` reported `permissionMode` auto and ran a shell command, no refusal (2026-12-25).

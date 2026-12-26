@@ -26,7 +26,8 @@ use kiln_core::index::{Index, SyncOptions, workspace_hash};
 use kiln_core::review::schema::Findings;
 use kiln_core::session::{Binding, SessionId, workspace_key_of};
 use kiln_core::settings::{Repo, Settings};
-use kiln_core::ticket::{AGENT_READY_LABEL, Ticket, allow_agent_ready, create_ticket};
+use kiln_core::ticket::switch_agent_ready;
+use kiln_core::ticket::{AGENT_READY_LABEL, Ticket, TicketId, allow_agent_ready, create_ticket};
 use kiln_core::{Dirs, Error, Result, Workspace};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -966,6 +967,88 @@ fn two_workspaces_with_the_same_ticket_id_get_their_own_worktrees() {
         let work = prepare_work(&e.ws, &e.dirs, &e.settings, &id, None).unwrap();
         assert_eq!((&work.worktree.path, &work.worktree.branch), (tree, branch));
     }
+}
+
+fn child(e: &Env, parent: &str) -> String {
+    let parent = TicketId::parse(parent).unwrap();
+    let made = create_ticket(&e.ws, "below", Some(&parent)).unwrap();
+    made.id.to_string()
+}
+
+#[test]
+fn the_queue_takes_an_unlabelled_descendant_and_not_its_parent() {
+    let e = Env::new();
+    let top = e.ticket("Top");
+    let middle = child(&e, &top);
+    let leaf = child(&e, &middle);
+    let read = queue::read(&e.ws, &e.dirs, &e.settings, &BTreeMap::new()).unwrap();
+    let ready: Vec<&str> = read.ready.iter().map(|c| c.ticket.as_str()).collect();
+    assert_eq!((leaf.as_str(), ready), ("kiln-1.1.1", vec!["kiln-1.1.1"]));
+}
+
+#[test]
+fn taking_the_label_off_the_parent_starts_nothing_new() {
+    let e = Env::new();
+    let top = e.ticket("Top");
+    let running = child(&e, &top);
+    let fake = Arc::new(Fake::default());
+    fake.hang.store(true, Ordering::SeqCst);
+    let mut director = e.director(&fake);
+    director.tick(&e.settings).unwrap();
+    assert!(director.busy());
+
+    let path = e.ws.tickets_dir().join(format!("{top}.md"));
+    let mut ticket = Ticket::read(&path).unwrap();
+    ticket.labels.clear();
+    ticket.save(&path).unwrap();
+    let later = child(&e, &top);
+    director.tick(&e.settings).unwrap();
+    fake.hang.store(false, Ordering::SeqCst);
+    e.until(&mut director, |d| !d.busy());
+    for _ in 0..5 {
+        director.tick(&e.settings).unwrap();
+    }
+    let jobs = fake.jobs.lock().unwrap().clone();
+    assert_eq!(jobs, [(running.clone(), Job::Build, false)]);
+    let runs = e.state().runs;
+    assert_eq!(runs[&running].todo, Todo::Check);
+    assert!(!runs[&running].running && !runs[&running].stopped);
+    assert_eq!(later, "kiln-1.2");
+    assert!(!runs.contains_key(&later), "{runs:?}");
+}
+
+#[test]
+fn a_sub_ticket_switched_off_while_running_starts_no_further_step() {
+    let e = Env::new();
+    let top = e.ticket("Top");
+    let running = child(&e, &top);
+    let below = child(&e, &running);
+    let fake = Arc::new(Fake::default());
+    fake.hang.store(true, Ordering::SeqCst);
+    let mut director = e.director(&fake);
+    director.tick(&e.settings).unwrap();
+    assert!(director.busy());
+    let jobs = fake.jobs.lock().unwrap().clone();
+    assert_eq!(jobs, [(below.clone(), Job::Build, false)]);
+
+    let path = e.ws.tickets_dir().join(format!("{running}.md"));
+    let ticket = Ticket::read(&path).unwrap();
+    switch_agent_ready(&e.dirs, &e.ws, &ticket, false).unwrap();
+    let later = child(&e, &running);
+    director.tick(&e.settings).unwrap();
+    fake.hang.store(false, Ordering::SeqCst);
+    e.until(&mut director, |d| !d.busy());
+    for _ in 0..5 {
+        director.tick(&e.settings).unwrap();
+    }
+    let jobs = fake.jobs.lock().unwrap().clone();
+    assert_eq!(jobs, [(below.clone(), Job::Build, false)]);
+    let runs = e.state().runs;
+    assert_eq!(runs[&below].todo, Todo::Check);
+    assert!(!runs[&below].running && !runs[&below].stopped);
+    assert!(!runs.contains_key(&later), "{runs:?}");
+    let read = queue::read(&e.ws, &e.dirs, &e.settings, &BTreeMap::new()).unwrap();
+    assert!(read.ready.is_empty(), "{:?}", read.ready.len());
 }
 
 #[test]

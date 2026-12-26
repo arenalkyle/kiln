@@ -1,6 +1,8 @@
 //! A Ticket's repository and the "agent-ready" switch in Ticket detail.
 
-use kiln_core::ticket::{AGENT_READY_LABEL, edit_ticket, is_agent_ready};
+use kiln_core::ticket::{
+    AGENT_READY_LABEL, create_ticket, edit_ticket, is_agent_ready, revoke_agent_ready,
+};
 
 use super::Harness;
 
@@ -65,4 +67,35 @@ fn agent_ready_and_repo_set_in_the_app_count_and_a_label_from_a_file_does_not() 
     });
     let text = std::fs::read_to_string(&path).expect("file");
     assert!(text.contains("repo: web"), "{text}");
+
+    let parent = sidebar
+        .read_with(&h.cx, |s, _| s.detail_ticket().cloned())
+        .expect("detail");
+    let child = create_ticket(&ws, "Below", Some(&parent.id)).expect("child");
+    h.cx.update(|cx| sidebar.update(cx, |s, cx| s.refresh(cx)));
+    let child_id = child.id.to_string();
+    h.wait_for("the sub-Ticket", |h| {
+        let open = sidebar.read_with(&h.cx, |s, _| {
+            s.detail_ticket().is_some_and(|t| t.id == child.id)
+        });
+        if !open {
+            h.cx.update(|cx| sidebar.update(cx, |s, cx| s.open_detail(&child_id, cx)));
+        }
+        sidebar.read_with(&h.cx, |s, _| s.agent_ready())
+    });
+    let allowed_by = sidebar.read_with(&h.cx, |s, _| s.allowed_by_line());
+    assert_eq!(allowed_by, Some(format!("Allowed by {}", parent.id)));
+    for on in [false, true] {
+        h.cx.update(|cx| sidebar.update(cx, |s, cx| s.set_agent_ready(on, cx)));
+        h.wait_for("the switch of the sub-Ticket", |h| {
+            sidebar.read_with(&h.cx, |s, _| s.agent_ready() == on && !s.saving())
+        });
+        assert_eq!(is_agent_ready(&h.dirs, &ws, &child), on);
+        assert!(is_agent_ready(&h.dirs, &ws, &parent));
+    }
+    revoke_agent_ready(&h.dirs, &ws, &parent.id.to_string()).expect("revoked");
+    assert!(
+        !is_agent_ready(&h.dirs, &ws, &child),
+        "back under the parent"
+    );
 }

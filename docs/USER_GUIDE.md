@@ -250,6 +250,8 @@ A message goes encrypted through the push service of the phone's browser (Apple,
 
 In the Ghosts panel, **Open** takes a Ticket over: the running step stops after its present tool call, and the conversation resumes in a pane in the Ghost's worktree, with a number like any Session. **Give back** (in the panel or the Session's menu), or closing the Session, lets the Ghost go on from what is in the worktree; uncommitted work is committed by it first. While a Ticket is taken over nothing is started for it.
 
+Letting a Ghost work on a parent Ticket (its **agent-ready** switch) covers the Tickets below it. Switching one of those off keeps Ghosts away from it and everything below it, until you switch it on again. A step already running there finishes and is recorded; no further step starts.
+
 ## Ghost pull requests
 
 After a clean review, `kiln ghost start` pushes the Ghost's `ghost/` branch and opens a pull request with the agent's title and body. It needs `gh`, signed in, and an `origin` on GitHub. It never pushes to `main`, `master`, `development` or `develop`, and runs no git hooks of the repository when it pushes.
