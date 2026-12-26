@@ -622,6 +622,7 @@ fn result_json(card: &Card, record: &ResultRecord, told: &dyn Fn(&str) -> String
             out["ticket"] = json!(part.ticket.as_deref().map(told));
             out["label"] = json!(part.label.as_deref().map(told));
             out["state"] = json!(part.state);
+            out["at"] = json!(row.at);
             Some(out)
         })
         .collect();
@@ -651,18 +652,27 @@ fn content_json(content: &Content, p: usize, told: &dyn Fn(&str) -> String) -> V
             })
         })
         .collect();
+    let number =
+        |file: &str| -> Option<u64> { Path::new(file).file_stem()?.to_str()?.parse().ok() };
     let pictures: Vec<Value> = content
         .pictures
         .iter()
         .enumerate()
         .map(|(n, picture)| match picture {
-            Picture::One { caption, .. } => {
-                json!({ "caption": told(caption), "slot": format!("r-{p}-{n}-one") })
-            }
-            Picture::Pair { caption, .. } => json!({
+            Picture::One { file, caption } => json!({
+                "caption": told(caption),
+                "slot": format!("r-{p}-{n}-one"),
+                "number": number(file),
+            }),
+            Picture::Pair {
+                before,
+                after,
+                caption,
+            } => json!({
                 "caption": told(caption),
                 "before": format!("r-{p}-{n}-before"),
                 "after": format!("r-{p}-{n}-after"),
+                "numbers": [number(before), number(after)],
             }),
         })
         .collect();
@@ -867,8 +877,11 @@ fn result_picture(folder: &Path, record: &ResultRecord, slot: &str) -> Option<Pa
 
 /// A picture of a card, named by the card and its place on it, never by a path.
 fn picture(hub: &Hub, id: &str, slot: &str) -> Result<Reply, Reply> {
-    let view = view(hub)?;
-    let card = card_of(&view, id)?;
+    slot_picture(&view(hub)?, id, slot)
+}
+
+fn slot_picture(view: &PhoneView, id: &str, slot: &str) -> Result<Reply, Reply> {
+    let card = card_of(view, id)?;
     let path = match slot {
         "image" => card.evidence.image.clone(),
         "before" => PrFacts::of(&card).and_then(|f| f.before),
@@ -971,6 +984,7 @@ mod tests {
     use kiln_core::cards::{CardKind, Mock};
     use kiln_core::pr_card::PrFacts;
     use kiln_core::result_record::{Part, PartState, ResultFacts};
+    use kiln_core::workspace::Workspace;
     use serde_json::json;
 
     use super::*;
@@ -1141,6 +1155,13 @@ mod tests {
             .map(|p| &p["state"])
             .collect();
         assert_eq!(states, ["failed", "open", "done"]);
+        let at: Vec<&Value> = told["result"]["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| &p["at"])
+            .collect();
+        assert_eq!(at, [1, 2, 0]);
         assert_eq!(told["result"]["added"], json!(["wrote a.rs"]));
         let view = result_view(&card, OffsetDateTime::now_utc());
         assert!(view.quiet_facts.is_some());
@@ -1170,6 +1191,88 @@ mod tests {
                 "{file}"
             );
         }
+    }
+
+    #[test]
+    fn a_replaced_picture_changes_what_is_sent() {
+        let sent = |picture: Picture| {
+            let card = result_card(ResultRecord {
+                content: Content {
+                    pictures: vec![picture],
+                    ..Content::default()
+                },
+                ..ResultRecord::default()
+            });
+            card_json(&card, &Roots::new(Vec::new(), None))["result"]["pictures"][0].clone()
+        };
+        let one = |file: &str| Picture::One {
+            file: file.to_owned(),
+            caption: "Bar".to_owned(),
+        };
+        assert_eq!(
+            sent(one("card/1.png")),
+            json!({ "caption": "Bar", "slot": "r-0-0-one", "number": 1 })
+        );
+        assert_eq!(sent(one("card/2.png"))["number"], 2);
+        let pair = Picture::Pair {
+            before: "card/3.png".to_owned(),
+            after: "card/4.jpg".to_owned(),
+            caption: String::new(),
+        };
+        assert_eq!(
+            sent(pair),
+            json!({ "caption": "", "before": "r-0-0-before", "after": "r-0-0-after",
+                    "numbers": [3, 4] })
+        );
+    }
+
+    #[test]
+    fn a_result_picture_up_to_5_mib_is_served_by_its_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let view = PhoneView {
+            ws: Workspace::init(dir.path().join("ws"), "tix").unwrap(),
+            dirs: Dirs::new(dir.path().join("config"), dir.path().join("data")),
+            workspace: "ws".to_owned(),
+            tickets: false,
+            waiting: Vec::new(),
+            limits: Vec::new(),
+        };
+        let mut card = result_card(ResultRecord::default());
+        let folder = view.ws.root().join(KILN_DIR).join("cards").join(&card.id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut pictures = Vec::new();
+        for (name, size) in [
+            ("1.png", 4 * 1024 * 1024 + 1),
+            ("2.png", 5 * 1024 * 1024 + 1),
+        ] {
+            let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+            bytes.resize(size, 0);
+            std::fs::write(folder.join(name), bytes).unwrap();
+            pictures.push(Picture::One {
+                file: format!("{}/{name}", card.id),
+                caption: String::new(),
+            });
+        }
+        card.result = Some(ResultRecord {
+            content: Content {
+                pictures,
+                ..Content::default()
+            },
+            ..ResultRecord::default()
+        });
+        let store = CardStore::new(view.dirs.cards_file());
+        store.append_created(&card).unwrap();
+        store.append_result(&card).unwrap();
+        let served = |slot: &str| {
+            slot_picture(&view, &card.id, slot)
+                .ok()
+                .map(|reply| (reply.content_type, reply.body.len()))
+        };
+        assert_eq!(
+            served("r-0-0-one"),
+            Some(("image/png", 4 * 1024 * 1024 + 1))
+        );
+        assert_eq!(served("r-0-1-one"), None);
     }
 
     #[test]

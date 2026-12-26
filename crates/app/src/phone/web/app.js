@@ -248,13 +248,14 @@ function enlarge(img) {
   viewer.showModal();
 }
 
-function picture(card, slot, name, loading) {
+function picture(card, slot, name, loading, version) {
+  const query = version ? `?v=${version}` : "";
   const alt = `${name} of: ${card.title}`;
   return h("figure", {},
     h("button", {
       type: "button", class: "enlarge", "data-f": `picture-${slot}`, "aria-label": `Enlarge ${alt}`,
       onclick: (event) => enlarge(event.currentTarget.firstChild),
-    }, h("img", { loading, src: `/api/cards/${encodeURIComponent(card.id)}/picture/${slot}`, alt })),
+    }, h("img", { loading, src: `/api/cards/${encodeURIComponent(card.id)}/picture/${slot}${query}`, alt })),
     h("figcaption", { class: "quiet" }, name));
 }
 
@@ -265,9 +266,9 @@ const pairs = (lines) => lines.map(([name, value]) => `${name}: ${value}`);
 function shown(card, told) {
   return told.pictures.map((p) => h("div", { class: "pictures" },
     p.slot
-      ? picture(card, p.slot, p.caption || "Picture", "lazy")
-      : [["Before", p.before], ["After", p.after]].map(([side, slot]) =>
-        picture(card, slot, p.caption ? `${side}: ${p.caption}` : side, "lazy"))));
+      ? picture(card, p.slot, p.caption || "Picture", "lazy", p.number)
+      : [["Before", p.before], ["After", p.after]].map(([side, slot], i) =>
+        picture(card, slot, p.caption ? `${side}: ${p.caption}` : side, "lazy", p.numbers[i]))));
 }
 
 function resultBox(card, told, kind) {
@@ -290,9 +291,9 @@ function resultBox(card, told, kind) {
   return [
     h("h3", {}, "Parts"),
     tree && h("p", { class: "quiet" }, `${tree.finished} of ${tree.total} parts finished, ${tree.failed} failed`),
-    told.parts.map((part, i) => h("details",
-      { name: `parts-${card.id}`, "data-keep": `part-${i}`, "data-sign": JSON.stringify(part) },
-      h("summary", { "data-f": `part-${i}` },
+    told.parts.map((part) => h("details",
+      { name: `parts-${card.id}`, "data-keep": `part-${part.at}`, "data-sign": JSON.stringify(part) },
+      h("summary", { "data-f": `part-${part.at}` },
         [part.state, part.ticket || part.label, part.headline].filter(Boolean).join(" · ")),
       [shown(card, part), ...["changed", "numbers", "notes"].map((k) => resultBox(card, part, k))].flat())),
   ].flat();
