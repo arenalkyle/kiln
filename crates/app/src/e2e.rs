@@ -39,6 +39,7 @@ mod cards;
 mod checks;
 mod clipboard;
 mod closing;
+mod diff_wrap;
 mod drop;
 mod files;
 mod find;

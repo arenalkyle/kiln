@@ -36,7 +36,7 @@ const ROW_HEIGHT: f32 = 20.0;
 /// A "so far" patch reloads this often while its tab is painted.
 pub const LIVE_REFRESH: Duration = Duration::from_secs(5);
 /// Width of one monospace character at the diff's text size.
-const CHAR_W: f32 = 7.2;
+pub(crate) const CHAR_W: f32 = 7.2;
 /// A narrower diff tab shows one column whatever was chosen.
 pub const SPLIT_MIN_WIDTH: f32 = 700.0;
 
@@ -60,7 +60,7 @@ impl LineSelection {
 }
 
 /// A line's text as painted.
-fn shown_text(line: &patch::PatchLine) -> String {
+pub(crate) fn shown_text(line: &patch::PatchLine) -> String {
     if line.kind == LineKind::NoNewline {
         "No newline at end of file".to_owned()
     } else {
@@ -68,7 +68,7 @@ fn shown_text(line: &patch::PatchLine) -> String {
     }
 }
 
-fn num_width(patch: &FilePatch) -> Pixels {
+pub(crate) fn num_width(patch: &FilePatch) -> Pixels {
     px(CHAR_W * patch::number_width(patch) as f32 + 10.0)
 }
 
@@ -98,6 +98,12 @@ pub enum ViewState {
     Unavailable(String),
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LineCut {
+    pub shift: f32,
+    pub part: Option<Range<usize>>,
+}
+
 /// One painted row of a patch, shared with the diff sidebar's unfolded files.
 pub(crate) fn patch_row(
     id: (&'static str, usize),
@@ -105,6 +111,7 @@ pub(crate) fn patch_row(
     row: Row,
     height: f32,
     theme: &Theme,
+    cut: &LineCut,
 ) -> AnyElement {
     let base = div()
         .h(px(height))
@@ -144,19 +151,24 @@ pub(crate) fn patch_row(
                     .text_color(theme.muted_foreground)
                     .child(n.map_or_else(String::new, |n| n.to_string()))
             };
-            let text = shown_text(l);
+            let mut text = shown_text(l);
+            let mut first = true;
+            if let Some(part) = &cut.part {
+                first = part.start == 0;
+                text = text.get(part.clone()).unwrap_or_default().to_owned();
+            }
             let mut row = base;
             if let Some(bg) = bg {
                 row = row.bg(bg);
             }
-            row.child(num(l.old_no))
-                .child(num(l.new_no))
+            row.child(num(l.old_no.filter(|_| first)))
+                .child(num(l.new_no.filter(|_| first)))
                 .child(
                     div()
                         .flex_none()
                         .w(px(CHAR_W * 2.0))
                         .text_color(color)
-                        .child(marker),
+                        .child(if first { marker } else { "" }),
                 )
                 .child(
                     div()
@@ -164,7 +176,7 @@ pub(crate) fn patch_row(
                         .min_w_0()
                         .overflow_hidden()
                         .text_color(color)
-                        .child(text),
+                        .child(div().relative().left(px(-cut.shift)).child(text)),
                 )
                 .into_any_element()
         }
@@ -630,6 +642,7 @@ impl DiffView {
                     row,
                     ROW_HEIGHT,
                     &theme,
+                    &LineCut::default(),
                 ))
                 .child(
                     div()
@@ -652,10 +665,18 @@ impl DiffView {
                     row,
                     ROW_HEIGHT,
                     &theme,
+                    &LineCut::default(),
                 ));
                 self.selectable(line, ("line", ix), None, ix, cx)
             }
-            Row::Hunk { .. } => patch_row(("row", ix), &loaded.patch, row, ROW_HEIGHT, &theme),
+            Row::Hunk { .. } => patch_row(
+                ("row", ix),
+                &loaded.patch,
+                row,
+                ROW_HEIGHT,
+                &theme,
+                &LineCut::default(),
+            ),
         }
     }
 

@@ -44,6 +44,10 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 
 **One column** and **Two columns** in the header, 28 px, one choice for all diff tabs; the diff sidebar stays in one column. Two columns are one list, so the sides cannot drift apart: removed lines left, added right, paired by position, a side without a line hatched; headers and gaps go across. Both sides scroll sideways together. Under 700 px the tab shows one column and the header says so.
 
+## Diff sidebar lines
+
+A long line of an unfolded file stays inside the panel. A sideways wheel or trackpad move, or Shift with the wheel, moves that file's lines and not the list; each file keeps its place, and line numbers stay. The panel is a tab stop with visible focus: Left and Right move the file last unfolded or clicked by 8 columns, Home returns to the start. **Wrap** in the header ("Wrap long lines", 28 px, one choice, remembered) shows each line whole over as many rows as it needs. Nothing animates.
+
 ## Panel sides
 
 The Session bar, Tickets, diff, Todo and Ghosts can each be on the left or the right (Settings, **Layout**; applies on Save), with no free docking. Outermost first: Session bar, Tickets, diff, Todo, Ghosts, mirrored on the right. The Session bar moves in detached windows too, and its border faces the terminals. Its start box, entry menus and card panel open towards the middle of the window. The Layout preview draws every panel on its side at once.
