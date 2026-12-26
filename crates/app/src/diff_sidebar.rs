@@ -40,8 +40,6 @@ const CLOSED_EVERY: Duration = Duration::from_secs(10);
 const COMMITS_SHOWN: usize = 6;
 /// Rows of one unfolded file; the rest is for a tab.
 const PATCH_CAP: usize = 500;
-/// The width the sidebar takes while a file is unfolded.
-pub const UNFOLDED_WIDTH: f32 = 720.0;
 
 /// One row of the list. Numbers index the repositories and their commits and files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,7 +284,7 @@ impl DiffSidebar {
         &self.repos
     }
 
-    /// A file is unfolded, so the sidebar wants to be wide.
+    /// A file is unfolded.
     pub fn is_unfolded(&self) -> bool {
         self.rows
             .iter()

@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
@@ -23,7 +24,6 @@ pub const UI_STATE_VERSION: u64 = 6;
 pub const MIN_UI_STATE_VERSION: u64 = 1;
 pub const DIFF_SIDEBAR_DEFAULT_WIDTH: f32 = 360.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
-pub const SIDEBAR_MAX_WIDTH: f32 = 640.0;
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 300.0;
 const SIDE_PANEL_DEFAULT_WIDTH: f32 = 320.0;
 
@@ -39,15 +39,6 @@ impl Default for SidebarState {
             collapsed: false,
             width: SIDEBAR_DEFAULT_WIDTH,
         }
-    }
-}
-
-/// Keeps a width inside the allowed range; non-finite values give the default.
-pub fn clamp_sidebar_width(width: f32) -> f32 {
-    if width.is_finite() {
-        width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
-    } else {
-        SIDEBAR_DEFAULT_WIDTH
     }
 }
 
@@ -109,6 +100,8 @@ fn read_panel(dirs: &Dirs, key: &str, default: (bool, f32)) -> (bool, f32) {
 /// Writes `key` atomically, keeping any other keys already in the file. An older file is
 /// upgraded to the current version; a newer one is left as it is.
 fn write_key(dirs: &Dirs, key: &str, value: Value) -> Result<()> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let path = dirs.ui_state_file();
     let newer = fs::read_to_string(&path)
         .ok()
@@ -440,6 +433,33 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let d = Dirs::new(t.path().join("c"), t.path().join("d"));
         (t, d)
+    }
+
+    #[test]
+    fn writes_from_many_threads_keep_every_key() {
+        let (_t, d) = dirs();
+        write_key(&d, "first", json!(0)).unwrap();
+        std::thread::scope(|s| {
+            let writers: Vec<_> = (0..8)
+                .map(|n| {
+                    let d = &d;
+                    s.spawn(move || {
+                        for i in 0..25 {
+                            write_key(d, &format!("key{n}"), json!(i)).unwrap();
+                        }
+                    })
+                })
+                .collect();
+            while !writers.iter().all(|w| w.is_finished()) {
+                let text = fs::read_to_string(d.ui_state_file()).unwrap();
+                serde_json::from_str::<Value>(&text).unwrap();
+            }
+        });
+        let doc = read_doc(&d).unwrap();
+        assert_eq!(doc["first"], json!(0));
+        for n in 0..8 {
+            assert_eq!(doc[format!("key{n}")], json!(24), "key{n}");
+        }
     }
 
     #[test]

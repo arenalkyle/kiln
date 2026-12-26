@@ -5,7 +5,7 @@ use kiln_core::ui_state::{SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MIN_WIDTH};
 
 /// What the terminals keep while panels are open.
 pub const TERMINAL_MIN: f32 = 480.0;
-/// The resize handle of the Tickets and diff panels.
+/// The resize handle of a panel.
 pub const DIVIDER: f32 = 4.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,8 +41,8 @@ impl Panel {
     /// The width of its resize handle; 0 where it has none.
     pub fn divider(self) -> f32 {
         match self {
-            Self::Tickets | Self::Diff => DIVIDER,
-            Self::Sessions | Self::Todo | Self::Ghosts => 0.0,
+            Self::Tickets | Self::Diff | Self::Todo | Self::Ghosts => DIVIDER,
+            Self::Sessions => 0.0,
         }
     }
 
@@ -106,52 +106,20 @@ impl Columns {
     pub fn all(&self) -> impl Iterator<Item = &Column> {
         self.left.iter().chain(&self.right)
     }
-
-    /// The widest `panel` can be while the terminals keep their room beside the other columns.
-    pub fn widest(&self, panel: Panel, window: f32) -> f32 {
-        let others: f32 = self
-            .all()
-            .filter(|c| c.panel != panel)
-            .map(|c| c.width + c.panel.divider())
-            .sum();
-        window - TERMINAL_MIN - others - panel.divider()
-    }
 }
 
 /// The columns to draw. `bar` is the Session bar's width, and `open` holds the open panels with
-/// their widths, the one opened longest ago first.
-///
-/// While the terminals would get less than [`TERMINAL_MIN`], the panel opened longest ago on the
-/// side of the newest one is left out (on the other side once that one has no other). It comes
-/// back as soon as it fits. The newest is never left out: alone and still too wide, it is drawn
-/// narrower, down to the least width of a sidebar.
+/// their shares, the one opened longest ago first.
 pub fn arrange(
     sides: &PanelSides,
     bar: Option<f32>,
-    open: &[(Panel, f32)],
+    open: &[(Panel, Share)],
     window: f32,
 ) -> Columns {
-    let room = window - bar.unwrap_or(0.0) - TERMINAL_MIN;
-    let taken = |list: &[(Panel, f32)]| -> f32 { list.iter().map(|(p, w)| w + p.divider()).sum() };
-    let mut shown = open.to_vec();
-    let mut left_out = Vec::new();
-    while shown.len() > 1 && taken(&shown) > room {
-        let newest = shown[shown.len() - 1].0.side(sides);
-        let victim = shown[..shown.len() - 1]
-            .iter()
-            .position(|(p, _)| p.side(sides) == newest)
-            .unwrap_or(0);
-        left_out.push(shown.remove(victim));
-    }
-    for (panel, width) in left_out.into_iter().rev() {
-        if taken(&shown) + width + panel.divider() <= room {
-            shown.push((panel, width));
-        }
-    }
-    if let [(panel, width)] = shown.as_mut_slice() {
-        let fits = room - panel.divider();
-        *width = width.min(fits.max(SIDEBAR_MIN_WIDTH));
-    }
+    let taken = bar.unwrap_or(0.0);
+    let count = fits(window, taken, open.len());
+    let newest = &open[open.len() - count..];
+    let mut shown = drawn(newest, limit(window, taken, count));
     if let Some(width) = bar {
         shown.push((Panel::Sessions, width));
     }
@@ -178,19 +146,29 @@ pub fn dragged_width(side: Side, x: f32, window: f32, outer: f32) -> f32 {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Share {
     pub width: f32,
     pub had: f32,
 }
 
-#[allow(dead_code)]
+pub fn even(open: &[(Panel, Share)], limit: f32) -> Vec<(Panel, Share)> {
+    let count = open.len() as f32;
+    let used: f32 = open.iter().map(|(_, s)| s.width).sum();
+    let width = used.max(SIDEBAR_DEFAULT_WIDTH * count).min(limit) / count;
+    let width = width.max(SIDEBAR_MIN_WIDTH);
+    open.iter()
+        .map(|&(panel, s)| {
+            let had = s.had.max(width);
+            (panel, Share { width, had })
+        })
+        .collect()
+}
+
 pub fn limit(window: f32, bar: f32, panels: usize) -> f32 {
     (window / 2.0).min(window - bar - TERMINAL_MIN - DIVIDER * panels as f32)
 }
 
-#[allow(dead_code)]
 pub fn fits(window: f32, bar: f32, open: usize) -> usize {
     (1..=open)
         .rev()
@@ -198,7 +176,6 @@ pub fn fits(window: f32, bar: f32, open: usize) -> usize {
         .unwrap_or(open.min(1))
 }
 
-#[allow(dead_code)]
 pub fn opened(open: &[(Panel, Share)], new: Panel, saved: f32, limit: f32) -> Vec<(Panel, Share)> {
     let mut first = 0;
     while first < open.len() && limit / ((open.len() - first + 1) as f32) < SIDEBAR_MIN_WIDTH {
@@ -223,7 +200,6 @@ pub fn opened(open: &[(Panel, Share)], new: Panel, saved: f32, limit: f32) -> Ve
     out
 }
 
-#[allow(dead_code)]
 pub fn closed(open: &[(Panel, Share)], gone: Panel) -> Vec<(Panel, Share)> {
     let mut out = open.to_vec();
     let Some(at) = out.iter().position(|(p, _)| *p == gone) else {
@@ -245,7 +221,6 @@ pub fn closed(open: &[(Panel, Share)], gone: Panel) -> Vec<(Panel, Share)> {
     out
 }
 
-#[allow(dead_code)]
 pub fn dragged(
     open: &[(Panel, Share)],
     panel: Panel,
@@ -288,7 +263,6 @@ pub fn dragged(
     out
 }
 
-#[allow(dead_code)]
 pub fn drawn(open: &[(Panel, Share)], limit: f32) -> Vec<(Panel, f32)> {
     let sum: f32 = open.iter().map(|(_, s)| s.width).sum();
     if sum <= limit {
@@ -359,9 +333,15 @@ mod tests {
         columns.iter().map(|c| c.panel).collect()
     }
 
+    fn wide(open: &[(Panel, f32)]) -> Vec<(Panel, Share)> {
+        open.iter()
+            .map(|&(panel, width)| share(panel, width, width))
+            .collect()
+    }
+
     #[test]
     fn every_combination_of_sides_gives_each_open_panel_once_in_order() {
-        let open = PANELS.map(|p| (p, 300.0));
+        let open = wide(&PANELS.map(|p| (p, 300.0)));
         for bits in 0..32 {
             let sides = sides(bits);
             let columns = arrange(&sides, Some(68.0), &open, 10_000.0);
@@ -382,64 +362,44 @@ mod tests {
 
     #[test]
     fn the_default_sides_keep_the_window_as_it_was() {
-        let open = [
+        let open = wide(&[
             (Panel::Tickets, 300.0),
             (Panel::Diff, 360.0),
             (Panel::Todo, 320.0),
-        ];
+        ]);
         let columns = arrange(&PanelSides::default(), Some(68.0), &open, 2000.0);
         assert_eq!(names(&columns.left), [Panel::Sessions, Panel::Tickets]);
         assert_eq!(names(&columns.right), [Panel::Diff, Panel::Todo]);
     }
 
     #[test]
-    fn the_oldest_panel_on_the_newest_ones_side_makes_room_and_comes_back() {
-        let sides = PanelSides::default();
-        let open = [
+    fn the_oldest_panel_makes_room_and_comes_back() {
+        let open = wide(&[
             (Panel::Tickets, 300.0),
             (Panel::Diff, 300.0),
-            (Panel::Todo, 320.0),
-        ];
-        let fits = TERMINAL_MIN + 304.0 + 304.0 + 320.0;
-        assert!(arrange(&sides, None, &open, fits).contains(Panel::Diff));
-        let narrow = arrange(&sides, None, &open, fits - 1.0);
-        assert!(
-            !narrow.contains(Panel::Diff),
-            "not the older one on the left"
-        );
-        assert!(narrow.contains(Panel::Tickets) && narrow.contains(Panel::Todo));
-        assert!(arrange(&sides, None, &open, fits).contains(Panel::Diff));
-    }
-
-    #[test]
-    fn the_other_side_gives_way_when_the_newest_ones_side_has_no_other() {
-        let open = [(Panel::Tickets, 300.0), (Panel::Diff, 360.0)];
-        let columns = arrange(&PanelSides::default(), Some(68.0), &open, 1000.0);
-        assert!(!columns.contains(Panel::Tickets));
+            (Panel::Todo, 300.0),
+        ]);
+        let shown = |window| -> Vec<(Panel, f32)> {
+            arrange(&PanelSides::default(), Some(68.0), &open, window)
+                .all()
+                .filter(|c| c.panel != Panel::Sessions)
+                .map(|c| (c.panel, c.width))
+                .collect()
+        };
+        assert_eq!(shown(1000.0), [(Panel::Diff, 222.0), (Panel::Todo, 222.0)]);
         assert_eq!(
-            columns.right,
-            [Column {
-                panel: Panel::Diff,
-                width: 360.0
-            }]
+            shown(1920.0),
+            [
+                (Panel::Tickets, 300.0),
+                (Panel::Diff, 300.0),
+                (Panel::Todo, 300.0)
+            ]
         );
-    }
-
-    #[test]
-    fn a_panel_left_out_returns_when_a_smaller_one_still_fits() {
-        let open = [
-            (Panel::Diff, 200.0),
-            (Panel::Todo, 600.0),
-            (Panel::Tickets, 200.0),
-        ];
-        let columns = arrange(&sides(0b11100), None, &open, 900.0);
-        assert!(columns.contains(Panel::Diff) && columns.contains(Panel::Tickets));
-        assert!(!columns.contains(Panel::Todo));
     }
 
     #[test]
     fn a_lone_panel_narrows_and_is_never_left_out() {
-        let open = [(Panel::Diff, 360.0)];
+        let open = wide(&[(Panel::Diff, 360.0)]);
         let width = |window| arrange(&PanelSides::default(), None, &open, window).right[0].width;
         assert_eq!(width(TERMINAL_MIN + 364.0), 360.0);
         assert_eq!(width(TERMINAL_MIN + 304.0), 300.0);
@@ -447,16 +407,10 @@ mod tests {
     }
 
     #[test]
-    fn a_handle_drags_from_either_edge_up_to_the_terminals_room() {
+    fn a_handle_drags_from_either_edge() {
         assert_eq!(dragged_width(Side::Left, 368.0, 2000.0, 68.0), 300.0);
         assert_eq!(dragged_width(Side::Right, 1700.0, 2000.0, 0.0), 300.0);
         assert_eq!(dragged_width(Side::Right, 1400.0, 2000.0, 320.0), 280.0);
-        let open = [(Panel::Tickets, 300.0), (Panel::Diff, 300.0)];
-        let columns = arrange(&PanelSides::default(), Some(68.0), &open, 1400.0);
-        assert_eq!(
-            columns.widest(Panel::Diff, 1400.0),
-            1400.0 - 480.0 - 68.0 - 304.0 - 4.0
-        );
     }
 
     #[test]
@@ -592,6 +546,17 @@ mod tests {
         );
         assert_eq!(dragged(&open, Panel::Diff, None, f32::NAN, 960.0), open);
         assert_eq!(dragged(&open, Panel::Todo, None, 300.0, 960.0), open);
+    }
+
+    #[test]
+    fn sharing_evenly_never_goes_below_the_least_width() {
+        let open = [share(Panel::Diff, 360.0, 360.0)];
+        let narrow = limit(500.0, 68.0, 1);
+        assert!(narrow < 0.0);
+        assert_eq!(
+            even(&open, narrow),
+            [share(Panel::Diff, SIDEBAR_MIN_WIDTH, 360.0)]
+        );
     }
 
     #[test]

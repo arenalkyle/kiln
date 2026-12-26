@@ -48,6 +48,8 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 
 The Session bar, Tickets, diff, Todo and Ghosts can each be on the left or the right (Settings, **Layout**; applies on Save), with no free docking. Outermost first: Session bar, Tickets, diff, Todo, Ghosts, mirrored on the right. The Session bar moves in detached windows too, and its border faces the terminals. Its start box, entry menus and card panel open towards the middle of the window. The Layout preview draws every panel on its side at once.
 
+Tickets, diff, Todo and Ghosts each have a divider on the side facing the terminals, and together take at most half the window. Opening one shares the room and closing one gives it back; each keeps its width. A smaller window draws them narrower and keeps the saved widths. Where not all fit at 200 px, the one opened longest ago is left out until there is room. A divider between two panels moves width from one to the other; past a limit it stretches and springs back. A double-click shares the half evenly. A divider is a tab stop named "Resize <panel>", with visible focus: Left and Right move it 16 px, Enter shares evenly. Unfolding a file changes no width.
+
 ## Title bar
 
 One button component (`toolbar.rs`): icon and label on a bordered surface, accent while its panel is open, all 28 px high. Buttons are Search, Diff, Tickets, Todo, Ghosts, the mute bell and Settings (`top_bar.rs`); the last two are icon only with a tooltip, and a thin rule stands before them while either is at the end. Drag a button past 4 px to move it: the others make room as the pointer crosses them, the release saves the order and does not click, Esc restores the old order. **Settings, Layout** has a line per button (check box, **Move left**, **Move right**), the keyboard way; Settings cannot be hidden. The bell is one click, no menu; its icon crossfades to a struck-through bell while muted. Below 820 px of window width every button is icon only, with a tooltip.
@@ -72,13 +74,13 @@ One line above the panes of the main window, revealed with a mask, when the last
 
 ## Todo panel
 
-Docked right of the terminals, 320 px, revealed with a mask. Edits show at once and are written through the write queue; a row pulses once its write lands. Dragging highlights where the item goes. Delete and Clear done are undone from a bar at the bottom instead of asking first.
+Docked right of the terminals, revealed with a mask. Edits show at once and are written through the write queue; a row pulses once its write lands. Dragging highlights where the item goes. Delete and Clear done are undone from a bar at the bottom instead of asking first.
 
 The quick-add line has one control of three segments beside it, H, M and L, each 28 px with a tooltip and an accessible name (`High priority`). Medium at first; the choice lasts until the panel closes; Up and Down in the line change it, and a typed `!low` wins for that line only. The priority colours (`tokens::priority_high`, `priority_medium`, `priority_low`) go on the group headings and fill the chosen segment, never without the letter or word; rows keep their text colour.
 
 ## Ghosts panel
 
-320 px on the side Settings gives it (right at first), revealed with a mask. Its title bar button is there unless hidden, whether Ghosts are on or off, with "3 Ghosts working" as its tooltip. While one or more work it has their number and a 6 px dot on its icon that pulses in opacity (still with reduced motion).
+On the side Settings gives it (right at first), revealed with a mask. Its title bar button is there unless hidden, whether Ghosts are on or off, with "3 Ghosts working" as its tooltip. While one or more work it has their number and a 6 px dot on its icon that pulses in opacity (still with reduced motion).
 
 A row per Ticket: a stage icon, ID and title; then stage in words, repository, pull request number, time in the stage and tokens ("about"); a queued one says why. Order: waiting for you, failed, working, pull requests open, queued, finished today. A press grows the row, and again shrinks it: the stages passed with time and tokens, a thin bar of their token shares, branch, base and stack, what it does now, **Start** (stopped and failed ones), **Stop** (also on an open pull request, which holds back the merge), **Pull request**, **Open** (while it has a worktree and is not finished) and, once it is taken over, **Give back**, which the Session's menu has too. A taken one says "Taken over" and offers only those two and Pull request. A stopped one says "stopped".
 
@@ -100,7 +102,7 @@ A running Ghost is work: it keeps Kiln running without a window, keeps the compu
 
 ## Status
 
-Hit targets are at least 28 px (`HIT_TARGET`): `small` and `xsmall` buttons take `.h(HIT_TARGET)`. In fixed-height rows the target reaches over plain neighbouring lines (diff expand row, markdown task box). Exception: split, sidebar and diff dividers keep a narrow grab area so they do not take text selection or clicks from the panes beside them.
+Hit targets are at least 28 px (`HIT_TARGET`): `small` and `xsmall` buttons take `.h(HIT_TARGET)`. In fixed-height rows the target reaches over plain neighbouring lines (diff expand row, markdown task box). Exception: split and panel dividers keep a narrow grab area so they do not take text selection or clicks from the panes beside them.
 
 Checked in 9B.2. GPUI 0.3.0 has no element blur, so icons crossfade with opacity and scale. Not met: rubber band on virtualised lists (ticket list, diff rows) and terminal scrollback.
 
