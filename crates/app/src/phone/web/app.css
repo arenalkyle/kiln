@@ -56,7 +56,8 @@ article {
 .viewer .frame { flex: 1; min-height: 0; display: flex; overflow: auto; }
 .viewer .size { flex: none; margin: auto; padding: 0; background: none; }
 .viewer img { display: block; margin: auto; max-width: calc(100vw - 32px); max-height: calc(100dvh - 100px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
-.viewer .size[aria-pressed="true"] img { max-width: none; max-height: none; }details summary { min-height: 44px; display: flex; align-items: center; color: var(--muted); }
+.viewer .size[aria-pressed="true"] img { max-width: none; max-height: none; }
+details summary { min-height: 44px; display: flex; align-items: center; color: var(--muted); }
 pre { white-space: pre-wrap; font: 13px ui-monospace, monospace; margin: 4px 0; }
 article ul { margin: 4px 0; padding-left: 20px; }
 .option {
