@@ -21,7 +21,7 @@ echo "$*" >> "$STAND_LOG"
 [ -z "${STAND_LINE:-}" ] || echo "$STAND_LINE"
 exit "${STAND_CODE:-0}"
 EOF
-for name in cargo ssh gh; do
+for name in cargo gh ssh; do
     cat > "$tmp/bin/$name" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >> "$tmp/$name.log"
