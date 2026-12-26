@@ -156,6 +156,7 @@ pub fn even(open: &[(Panel, Share)], limit: f32) -> Vec<(Panel, Share)> {
     let count = open.len() as f32;
     let used: f32 = open.iter().map(|(_, s)| s.width).sum();
     let width = used.max(SIDEBAR_DEFAULT_WIDTH * count).min(limit) / count;
+    let width = width.max(SIDEBAR_MIN_WIDTH);
     open.iter()
         .map(|&(panel, s)| {
             let had = s.had.max(width);

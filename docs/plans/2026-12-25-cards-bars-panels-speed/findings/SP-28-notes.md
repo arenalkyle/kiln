@@ -5,3 +5,4 @@
 - SP-29: the diff no longer widens on unfold, so long lines are cut at the stored width (see linux/diff-sidebar.png).
 - SP-36: the Ghosts column is as wide as its share (200 px up), no longer 320.
 - macOS baselines diff-sidebar.png and todo.png are stale.
+- Open: turning Tickets on or off in Settings skips `opened` and `closed`.

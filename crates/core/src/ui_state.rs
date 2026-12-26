@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
@@ -99,6 +100,8 @@ fn read_panel(dirs: &Dirs, key: &str, default: (bool, f32)) -> (bool, f32) {
 /// Writes `key` atomically, keeping any other keys already in the file. An older file is
 /// upgraded to the current version; a newer one is left as it is.
 fn write_key(dirs: &Dirs, key: &str, value: Value) -> Result<()> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let path = dirs.ui_state_file();
     let newer = fs::read_to_string(&path)
         .ok()
