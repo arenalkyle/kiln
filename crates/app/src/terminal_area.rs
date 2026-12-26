@@ -286,6 +286,8 @@ pub struct TerminalArea {
     session_labels: HashMap<TerminalId, String>,
     /// Cards of the Workspace as of the last poll: every open one and the latest resolved ones.
     cards: Vec<Card>,
+    /// Finished writes that patched `cards`: a poll that started before one brings stale cards.
+    card_writes_done: u64,
     /// The Ticket open in the sidebar's detail view (the cards panel can filter by it).
     detail_ticket: Option<String>,
     /// Every Session in the index, as of the last poll.
@@ -431,6 +433,7 @@ impl TerminalArea {
             pruned: false,
             session_labels: HashMap::new(),
             cards: Vec::new(),
+            card_writes_done: 0,
             detail_ticket: None,
             sessions: Vec::new(),
             cards_open: false,
