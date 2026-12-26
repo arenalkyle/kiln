@@ -484,10 +484,7 @@ mod tests {
         }
         drop(director);
         let error = asking.join().unwrap().unwrap_err().to_string();
-        assert!(
-            error.contains("ended before it took the start"),
-            "{error}"
-        );
+        assert!(error.contains("ended before it took the start"), "{error}");
         assert!(!start_pending(&dirs, &ws));
     }
 

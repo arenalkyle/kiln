@@ -596,9 +596,8 @@ fn save_wishes(dirs: &Dirs, all: &[Wish]) -> Result<()> {
 }
 
 fn remove_wishes(dirs: &Dirs, key: &str) -> Result<Vec<Option<String>>> {
-    let (own, others): (Vec<Wish>, Vec<Wish>) = read_wishes(dirs)
-        .into_iter()
-        .partition(|w| w.is_for(key));
+    let (own, others): (Vec<Wish>, Vec<Wish>) =
+        read_wishes(dirs).into_iter().partition(|w| w.is_for(key));
     if !own.is_empty() {
         save_wishes(dirs, &others)?;
     }

@@ -1236,12 +1236,8 @@ mod tests {
         let mut worker = Worker::new(bench.ws.clone(), bench.dirs.clone());
         tick(&mut worker);
         assert_eq!(worker.last.error.as_deref(), Some("broken"));
-        let _other = Director::new(
-            bench.ws.clone(),
-            bench.dirs.clone(),
-            bench.runner.clone(),
-        )
-        .unwrap();
+        let _other =
+            Director::new(bench.ws.clone(), bench.dirs.clone(), bench.runner.clone()).unwrap();
         let mut worker = Worker::new(bench.ws.clone(), bench.dirs.clone());
         tick(&mut worker);
         assert_eq!(worker.last.error, None);

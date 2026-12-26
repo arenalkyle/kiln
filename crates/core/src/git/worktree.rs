@@ -244,8 +244,7 @@ impl Worktrees {
         ticket: &str,
         branch: String,
         workspace: &str,
-        held: &[PathBuf],
-        same_ticket: &[(PathBuf, PathBuf)],
+        elsewhere: &[(PathBuf, Option<PathBuf>)],
     ) -> Result<(PathBuf, String)> {
         let info = repo_info(repo)?.ok_or_else(|| refused(repo, "is not a git repository"))?;
         let main = info.main_checkout();
@@ -253,13 +252,13 @@ impl Worktrees {
         let suffix = &workspace[..8];
         let own = self.path_for(name, &format!("{ticket}-{suffix}"));
         let known = self.list()?;
-        let holds = |tree: &Path| held.iter().any(|h| same(h, tree));
+        let holds = |tree: &Path| elsewhere.iter().any(|(h, _)| same(h, tree));
         let others =
             |w: &Worktree| holds(&w.path) || w.workspace.as_ref().is_some_and(|o| o != workspace);
-        let left_branch = same_ticket
-            .iter()
-            .any(|(r, tree)| same(r, &main) && tree.file_name() == path.file_name())
-            && commit_of(&main, &format!("refs/heads/{branch}")).is_some();
+        let left_branch = elsewhere.iter().any(|(tree, of_ticket)| {
+            of_ticket.as_ref().is_some_and(|r| same(r, &main))
+                && tree.file_name() == path.file_name()
+        }) && commit_of(&main, &format!("refs/heads/{branch}")).is_some();
         let taken = holds(&path)
             || left_branch
             || known.iter().any(|w| {
@@ -282,7 +281,14 @@ impl Worktrees {
         branch: &str,
         base: &str,
     ) -> Result<Worktree> {
-        self.add_at(self.path_for(name, ticket), repo, ticket, branch, base, None)
+        self.add_at(
+            self.path_for(name, ticket),
+            repo,
+            ticket,
+            branch,
+            base,
+            None,
+        )
     }
 
     pub(crate) fn set_start(&self, path: &Path, start: &str) -> Result<()> {
