@@ -439,7 +439,23 @@ impl AppView {
                         }
                         GhostsEvent::SetOn(_)
                         | GhostsEvent::SetBuild(_)
-                        | GhostsEvent::SetReview(_) => {}
+                        | GhostsEvent::SetReview(_) => {
+                            this.change_settings(
+                                |s| match event {
+                                    GhostsEvent::SetOn(on) => s.ghosts.on = *on,
+                                    GhostsEvent::SetBuild(model) => {
+                                        s.models.build.clone_from(model);
+                                    }
+                                    GhostsEvent::SetReview(model) => {
+                                        s.models.review.clone_from(model);
+                                    }
+                                    _ => {}
+                                },
+                                window,
+                                cx,
+                            );
+                            area.update(cx, |_, cx| cx.notify());
+                        }
                     }
                 }),
             ]);

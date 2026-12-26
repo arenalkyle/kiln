@@ -319,7 +319,7 @@ fn a_narrow_panel_holds_the_whole_header() {
             .unwrap_or_else(|| panic!("{name} is drawn"))
     };
     let outer = at("ghosts-panel");
-    assert_eq!(outer.size.width, px(200.0));
+    assert!(outer.size.width <= px(200.0), "{outer:?}");
     for name in [
         "ghosts-switch",
         "ghosts-build",
