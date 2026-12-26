@@ -4,9 +4,9 @@ _Last updated: 2026-12-25_
 
 Plan: [docs/PLAN.md](docs/PLAN.md) · Phases: [docs/PHASES.md](docs/PHASES.md) · ADRs: [docs/adr/](docs/adr/) · CI: [docs/CI.md](docs/CI.md) · Speed: [docs/CI-SPEED.md](docs/CI-SPEED.md), [speed page](docs/speed-tracking.html) · Manual checks: [MANUAL-CHECKS.md](MANUAL-CHECKS.md)
 
-Current run (not merged): cards, bars, panels, Ghosts and speed; 45 of 47 sub-plans landed, the decision card and this run's improvements and docs are finishing. Draft PR #20 is red until the next push. State and next steps: [plan status](docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md).
+Current run (not merged): cards, bars, panels, Ghosts and speed; 47 of 47 sub-plans landed (run head c026d3a plus status commits), not pushed yet. Draft PR #20 is red until the next push. State and next steps: [plan status](docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md).
 
-Speed targets still open: CI wall median under 240 s (no green run on a ready PR yet to count); tokens per sub-phase 1.44 M weighted against a 0.91 M target. macOS screenshot baselines are stale.
+Speed targets still open: CI wall median under 240 s (no green run on a ready PR yet to count); tokens per sub-phase 1.44 M weighted against a 0.91 M target. macOS screenshot baselines are re-recorded; CI first checks them when #20 leaves draft.
 
 ## Done (on `main`)
 

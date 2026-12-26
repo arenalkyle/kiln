@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-01, SP-08, SP-12, SP-14, SP-15, SP-16, SP-17, SP-22, SP-26, SP-29, SP-30, SP-32, SP-35, SP-36, SP-45, SP-46]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 
