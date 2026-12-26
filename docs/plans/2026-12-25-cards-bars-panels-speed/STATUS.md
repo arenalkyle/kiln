@@ -3,7 +3,7 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** resumed on the user's word; 45 of 47 landed. Not pushed since 8bad9a8: #20 is red there; the fix has landed locally
-- **Running now:** SP-45 fix round 1 in lane-a (review found: answering a card while wide leaves the panel wide with the other cards hidden)
+- **Running now:** SP-45 fix round 2 in lane-a (P1 fixed and confirmed; test sweeps too slow for CI's 90 s limit), SP-47 build in lane-f, macOS baselines through ci/macos-baselines in lane-d
 - **Next:** SP-47 (docs, last)
 - **Waiting on the user:** merging #20 at the end, and the "For the owner" lines below
 - **Landed 45 of 47; run head 6aa26b0** (SP-26 merge; later commits are docs only), not pushed since 8bad9a8: #20 is red there until the next push; the fix is landed. Check of local/sp-26 at 259b957: full check 2062 passed, 5 skipped, smoke, Windows clippy pass. Check of local/sp-44 at 986cded: `server` build, clippy, fmt pass, 2054 passed, 5 skipped, smoke OK; Windows clippy -D warnings passes
@@ -26,6 +26,7 @@ updated: 2026-12-25
 - **For the owner, not blocking (SP-42):** nobody has seen the result card drawn; "Open" is gone from open result cards, Show Session replaces it and shows only for a Session that is live or ended within 24 hours; a long message pushes "Got it" below the fold and Markdown shows as plain text
 - **For the owner, not blocking (SP-25):** look at the bar at 12 and 18; at the default size button and running labels are now 12 px (were 14) and icons 16 px (were 14); the wider meters make the bar drop some items earlier (status-bar loses "+156 -23", the narrow one 7d and cache)
 - **User message:** 2026-12-25 "/dictator Continue the cards-bars run from .claude/worktrees/run-cards/docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md: land SP-26 and SP-44, then SP-45 and SP-47, then push and get #20 green."
+- **User message:** 2026-12-25 "continue the res tof the project. what's left? what else can we parallelize?" (being answered)
 - **User message:** 2026-12-25 "where are we at now?" (answered)
 - **User message:** 2026-12-25 "where are we at in terms of progress?" (answered)
 - **User message:** 2026-12-25 "i dont want that split in section 9 of that doc. i want it in a new doc that can be grilled. i dont want it in this round. it'll be in a different set." (done on run/2026-12-25-cards-bars: the split topic moved out of docs/grilling-session.md into docs/grilling-app-split.md, untracked in the main checkout)
