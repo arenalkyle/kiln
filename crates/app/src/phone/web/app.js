@@ -58,6 +58,8 @@ function age(since) {
   return minutes < 1440 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 1440)} d`;
 }
 
+let refocusing = false;
+
 /** Makes `box` hold one element for each item, building anew only those that changed. */
 function sync(box, items) {
   const old = new Map([...box.children].map((c) => [c.dataset.key, c]));
@@ -83,7 +85,9 @@ function sync(box, items) {
       was.replaceWith(element);
       const again = active && element.querySelector(`[data-f="${active.dataset.f}"]`);
       if (again) {
+        refocusing = true;
         again.focus({ preventScroll: true });
+        refocusing = false;
         if (range) again.setSelectionRange(...range);
       }
       old.set(key, element);
@@ -99,10 +103,26 @@ function sync(box, items) {
     const place = i ? next[i - 1].nextSibling : box.firstChild;
     if (place !== next[i]) box.insertBefore(next[i], place);
   }
+  const aside = box.id === "needs" && byId("aside-list").contains(document.activeElement);
+  if (aside) announce(items, old);
   if (at < 0) return;
-  if (items.slice(0, at).some((item) => item.urgent && !old.has(item.key))) {
-    byId("said").textContent = "New urgent card above.";
-  }
+  announce(items.slice(0, at), old);
+}
+
+const URGENT_ABOVE = "New urgent card above.";
+const announced = new Set();
+
+function announce(above, old) {
+  const fresh = above.filter((item) => item.urgent && !old.has(item.key));
+  if (!fresh.length) return;
+  for (const item of fresh) announced.add(item.key);
+  byId("said").textContent = URGENT_ABOVE;
+}
+
+function unannounce(open) {
+  const urgent = new Set(open.filter((card) => card.urgent).map((card) => `card-${card.id}`));
+  for (const key of announced) if (!urgent.has(key)) announced.delete(key);
+  if (!announced.size && byId("said").textContent === URGENT_ABOVE) byId("said").textContent = "";
 }
 
 function holding(update) {
@@ -313,10 +333,11 @@ function result(card) {
 
 function evidence(card) {
   const { files, diff, image, script, mock } = card.evidence;
-  if (!card.body && !files.length && !diff && !image && !script && !mock) return null;
-  return h("details", { "data-keep": "evidence", "data-sign": JSON.stringify([card.body, card.evidence]) },
+  const body = card.result ? "" : card.body;
+  if (!body && !files.length && !diff && !image && !script && !mock) return null;
+  return h("details", { "data-keep": "evidence", "data-sign": JSON.stringify([body, card.evidence]) },
     h("summary", { "data-f": "evidence" }, "Details"),
-    card.body && h("p", { class: "text" }, card.body),
+    body && h("p", { class: "text" }, body),
     files.length > 0 && h("pre", {}, files.join("\n")),
     diff && h("p", { class: "quiet" }, "The diff is on the computer"),
     mock && h("p", { class: "quiet" }, `${mock}: open it on the computer`),
@@ -359,7 +380,7 @@ function decision(card) {
       otherButton.dataset.off = text() ? "" : "1";
       offs();
     },
-    onfocus: () => setTimeout(() => box.scrollIntoView({ block: "center" }), 300),
+    onfocus: () => refocusing || setTimeout(() => box.scrollIntoView({ block: "center" }), 300),
   });
   box.value = drafts.get(card.id) || "";
   return [
@@ -467,6 +488,7 @@ function renderNeeds() {
     ].sort((a, b) => order(a.card, b.card)).map(({ item }) => item),
   ];
   sync(byId("needs"), items.length ? items : [empty("Nothing needs you.")]);
+  unannounce(open);
   byId("aside").hidden = !aside.length;
   byId("aside-count").textContent = `Put aside (${aside.length})`;
   sync(byId("aside-list"), aside.map(cardItem));

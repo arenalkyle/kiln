@@ -969,6 +969,50 @@ fn two_workspaces_with_the_same_ticket_id_get_their_own_worktrees() {
     }
 }
 
+#[test]
+fn a_worktree_stays_its_workspaces_after_that_run_is_dropped() {
+    let a = Env::new();
+    let id = a.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.hang.store(true, Ordering::SeqCst);
+    let first = started(&a, &id, &fake);
+    git(&first.0, &["commit", "-qm", "work", "--allow-empty"]);
+    let runs = a.dirs.usage_file().with_file_name("ghosts.json");
+    fs::write(runs, r#"{"v":2,"runs":[]}"#).unwrap();
+    let b = a.other();
+    assert_eq!(b.ticket("One"), id);
+    let second = started(&b, &id, &fake);
+
+    assert_ne!(second.0, first.0);
+    let suffix = &workspace_hash(&b.ws)[..8];
+    assert_eq!(second.1, format!("{}-{suffix}", first.1));
+}
+
+#[test]
+fn a_branch_another_workspace_left_behind_is_not_checked_out_again() {
+    let a = Env::new();
+    let id = a.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.hang.store(true, Ordering::SeqCst);
+    let first = started(&a, &id, &fake);
+    Worktrees::new(&a.dirs).remove(&first.0).unwrap();
+    let mut b = a.other();
+    b.settings.repos[0].name = "app2".into();
+    b.settings.save_to(&b.dirs).unwrap();
+    let made = create_ticket(&b.ws, "One", None).unwrap();
+    assert_eq!(made.id.to_string(), id);
+    let path = b.ws.tickets_dir().join(format!("{id}.md"));
+    let mut ticket = Ticket::read(&path).unwrap();
+    ticket.repo = Some("app2".into());
+    ticket.labels = vec![AGENT_READY_LABEL.into()];
+    ticket.save(&path).unwrap();
+    allow_agent_ready(&b.dirs, &b.ws, &ticket).unwrap();
+    let second = started(&b, &id, &fake);
+
+    let suffix = &workspace_hash(&b.ws)[..8];
+    assert_eq!(second.1, format!("{}-{suffix}", first.1));
+}
+
 fn child(e: &Env, parent: &str) -> String {
     let parent = TicketId::parse(parent).unwrap();
     let made = create_ticket(&e.ws, "below", Some(&parent)).unwrap();
