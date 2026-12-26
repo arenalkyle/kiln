@@ -537,6 +537,13 @@ fn cards_dir(ws: &Workspace) -> PathBuf {
     ws.root().join(KILN_DIR).join("cards")
 }
 
+pub fn picture_path(workspace: &Path, file: &str) -> Option<PathBuf> {
+    let (card, name) = file.split_once('/')?;
+    let plain = |part: &str| !matches!(part, "" | "." | "..") && !part.contains(['/', '\\', ':']);
+    (plain(card) && plain(name))
+        .then(|| workspace.join(KILN_DIR).join("cards").join(card).join(name))
+}
+
 fn copy_files(ws: &Workspace, card: &str, sources: &[PathBuf]) -> Result<Vec<String>> {
     let cards = cards_dir(ws);
     let staging = cards.join(format!(".staging-{}", SessionId::generate()));
@@ -848,6 +855,27 @@ mod tests {
         fs::write(f.card_dir("01a2").join("9.png"), PNG).unwrap();
         prune_pictures(&f.ws, "01a2", &record);
         assert_eq!(names(&f.card_dir("01a2")), ["1.png", "2.jpg"]);
+    }
+
+    #[test]
+    fn a_picture_path_stays_in_its_cards_folder() {
+        let ws = Path::new("ws");
+        assert_eq!(
+            picture_path(ws, "card/1.png"),
+            Some(ws.join(".kiln").join("cards").join("card").join("1.png"))
+        );
+        for outside in [
+            "1.png",
+            "../1.png",
+            "card/..",
+            "card/../1.png",
+            "card/a/1.png",
+            "card\\1.png",
+            "c:/1.png",
+            "/1.png",
+        ] {
+            assert_eq!(picture_path(ws, outside), None, "{outside}");
+        }
     }
 
     #[test]

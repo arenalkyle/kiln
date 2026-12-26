@@ -148,13 +148,19 @@ pub(super) async fn result_cards(
         fail(&format!("drift card options: {keys:?}"));
     }
     let option_keys: Vec<&str> = info.options.iter().map(|o| o.key.as_str()).collect();
-    if option_keys != ["attach", "dismiss"] || !info.expandable || info.expanded {
+    if option_keys != ["attach", "dismiss"] || info.expandable || info.expanded {
         fail(&format!("result card view: {info:?}"));
     }
-    if info.body.text.contains("Fifth.") || !info.body.text.starts_with("Smoke final message.") {
+    let said = info
+        .result
+        .as_ref()
+        .map(|r| (r.headline.as_str(), r.message.as_deref()));
+    if !said.is_some_and(|(headline, message)| {
+        headline == "Smoke final message."
+            && message.is_some_and(|m| m.starts_with("Second paragraph.") && m.contains("Fifth."))
+    }) {
         fail(&format!(
-            "the Info body is not condensed: {:?}",
-            info.body.text
+            "the result card does not show the whole message: {said:?}"
         ));
     }
     let facts = info.facts.clone().unwrap_or_default();
@@ -166,21 +172,7 @@ pub(super) async fn result_cards(
     if !facts.contains(want) {
         fail(&format!("facts line {facts:?} lacks {want:?}"));
     }
-    panel.update(cx, |p, cx| {
-        p.handle(CardCmd::ToggleExpand(info.id.clone()), cx)
-    });
-    let expanded = views(cx);
-    let full = expanded
-        .iter()
-        .find(|v| v.id == info.id)
-        .map(|v| v.body.text.clone());
-    if !full.is_some_and(|t| t.contains("Fifth.")) {
-        fail("Show full did not expand the Info card");
-    }
-    panel.update(cx, |p, cx| {
-        p.handle(CardCmd::ToggleExpand(info.id.clone()), cx);
-        p.set_filter(CardFilter::Info, cx);
-    });
+    panel.update(cx, |p, cx| p.set_filter(CardFilter::Info, cx));
     if views(cx).iter().any(|v| v.kind != CardKind::Info) {
         fail("the Info filter lists other cards");
     }
@@ -205,7 +197,7 @@ pub(super) async fn result_cards(
     area.update(cx, |a, acx| a.set_detail_ticket(None, acx));
     panel.update(cx, |p, cx| p.set_ticket_only(false, cx));
     println!(
-        "smoke: result Info card and drift Decision card listed (Decisions first, condensed, filters work)"
+        "smoke: result Info card and drift Decision card listed (Decisions first, whole message, filters work)"
     );
 
     panel.update(cx, |p, cx| {

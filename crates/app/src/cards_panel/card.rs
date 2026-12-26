@@ -16,6 +16,7 @@ use super::answer::render_answer;
 use super::evidence::render_evidence;
 use super::pr::tag;
 use super::proposal::render_proposal;
+use super::result::render_result;
 use super::{
     CardChat, CardChoose, CardCmd, CardCopy, CardEscape, CardHandler, CardLater, CardPrimary,
     CardScroll,
@@ -27,7 +28,7 @@ use crate::selectable;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 
 /// How far the pointer may move between press and release and still click an option.
-const DRAG_SLOP: gpui::Pixels = px(2.0);
+pub(super) const DRAG_SLOP: gpui::Pixels = px(2.0);
 
 /// What a card draws besides its view.
 pub struct CardUi<'a> {
@@ -201,6 +202,9 @@ pub fn render_card<V: 'static>(
         )
         .bg(theme.popover);
 
+    if let Some(r) = &v.result {
+        return render_result(card, v, r, ui.pulse, focus, theme, cx, on);
+    }
     let muted = theme.muted_foreground;
     let mut head = div()
         .flex()
@@ -244,24 +248,7 @@ pub fn render_card<V: 'static>(
     }
     head = head
         .child(div().flex_1())
-        .child(
-            Button::new(SharedString::from(format!("card-copy-{}", v.id)))
-                .xsmall()
-                .h(HIT_TARGET)
-                // A taller target than the line, without moving what is below.
-                .my(px(-5.0))
-                .ghost()
-                .label("Copy")
-                // For the pointer, like the selection: Tab goes on to the card's own controls.
-                .tab_stop(false)
-                .tooltip("Copy the card's text")
-                .on_click(cx.listener({
-                    let id = id.clone();
-                    move |this, _: &ClickEvent, w, cx| {
-                        on(this, CardCmd::CopyText(id.clone()), w, cx);
-                    }
-                })),
-        )
+        .child(copy_button(&v.id, cx, on))
         .child(div().flex_none().child(v.age.clone()));
     card = card.child(head).child(
         div()
@@ -355,18 +342,7 @@ pub fn render_card<V: 'static>(
     }
 
     if let Some(done) = &v.resolved {
-        let said = if v.kind == CardKind::Decision {
-            "Answered"
-        } else {
-            "Resolved"
-        };
-        card = card.child(
-            div()
-                .min_w_0()
-                .text_size(text::SMALL)
-                .text_color(theme.muted_foreground)
-                .child(selectable::text("card-resolved", format!("{said}: {done}"))),
-        );
+        card = card.child(resolved_line(v.kind, done, theme));
     }
     if let Some(d) = &v.delivery {
         card = card.child(
@@ -381,6 +357,40 @@ pub fn render_card<V: 'static>(
     render_answer(card, v, ui.note, focus, theme, cx, on)
         .children(pulse("card-pulse", ui.pulse, theme.success))
         .into_any_element()
+}
+
+pub(super) fn copy_button<V: 'static>(
+    card: &str,
+    cx: &mut Context<V>,
+    on: CardHandler<V>,
+) -> Button {
+    let id = card.to_owned();
+    Button::new(SharedString::from(format!("card-copy-{card}")))
+        .xsmall()
+        .h(HIT_TARGET)
+        // A taller target than the line, without moving what is below.
+        .my(px(-5.0))
+        .ghost()
+        .label("Copy")
+        // For the pointer, like the selection: Tab goes on to the card's own controls.
+        .tab_stop(false)
+        .tooltip("Copy the card's text")
+        .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+            on(this, CardCmd::CopyText(id.clone()), w, cx);
+        }))
+}
+
+pub(super) fn resolved_line(kind: CardKind, done: &str, theme: &Theme) -> gpui::Div {
+    let said = if kind == CardKind::Decision {
+        "Answered"
+    } else {
+        "Resolved"
+    };
+    div()
+        .min_w_0()
+        .text_size(text::SMALL)
+        .text_color(theme.muted_foreground)
+        .child(selectable::text("card-resolved", format!("{said}: {done}")))
 }
 
 pub(crate) fn markdown(text_md: &str, id: &str, theme: &Theme) -> gpui::Div {
