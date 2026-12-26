@@ -13,8 +13,8 @@ use kiln_core::Workspace;
 use kiln_core::digest::DigestCache;
 use kiln_core::dirs::Dirs;
 use kiln_core::ghost::director::{
-    Director, Programs, Windowless, load_state_of, log_file, read_ghost_log, request_stop,
-    stop_requests, take_back_stop, take_start_requests,
+    Director, Programs, Windowless, directed, load_state_of, log_file, read_ghost_log,
+    request_stop, stop_requests, take_back_stop, take_start_requests,
 };
 use kiln_core::ghost::queue;
 use kiln_core::ghost::stage::{Run, Todo};
@@ -216,7 +216,7 @@ impl Worker {
         if director.is_none() && (settings.ghosts.on || left_working()) {
             match make() {
                 Ok(made) => *director = Some(made),
-                Err(e) if settings.ghosts.on => error = Some(e),
+                Err(e) if settings.ghosts.on || directed(&self.dirs).is_none() => error = Some(e),
                 Err(_) => {}
             }
         }
@@ -1207,6 +1207,32 @@ mod tests {
         assert!(!run.running, "{run:?}");
         assert_eq!(run.lost, 1);
         assert_eq!(bench.runner.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn with_ghosts_off_a_director_that_cannot_start_says_so_unless_another_directs() {
+        let bench = Bench::new("");
+        let mut run = Run::new("kiln-1");
+        run.running = true;
+        let saved = serde_json::json!({ "v": 2, "runs": [run] });
+        let file = bench.dirs.usage_file().with_file_name("ghosts.json");
+        std::fs::write(file, saved.to_string()).unwrap();
+        let broken = || Err("broken".to_owned());
+        let tick = |worker: &mut Worker| {
+            worker.tick(None, &mut None, &mut Settings::default(), &broken);
+        };
+        let mut worker = Worker::new(bench.ws.clone(), bench.dirs.clone());
+        tick(&mut worker);
+        assert_eq!(worker.last.error.as_deref(), Some("broken"));
+        let _other = Director::new(
+            bench.ws.clone(),
+            bench.dirs.clone(),
+            bench.runner.clone(),
+        )
+        .unwrap();
+        let mut worker = Worker::new(bench.ws.clone(), bench.dirs.clone());
+        tick(&mut worker);
+        assert_eq!(worker.last.error, None);
     }
 
     #[test]
