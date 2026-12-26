@@ -1278,9 +1278,10 @@ impl Render for Ticker {
             |_, _, _, _| {},
         )
         .absolute()
-        .top_0()
+        .top(px(-1.0))
+        .bottom_0()
         .left_0()
-        .size_full();
+        .w_full();
         let (moved, released) = (cx.entity().downgrade(), cx.entity().downgrade());
         let follow_pointer = canvas(
             |_, _, _| (),

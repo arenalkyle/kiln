@@ -90,6 +90,10 @@ fn the_status_bar_text_size_steps_and_saves() {
             .read_with(&h.cx, |v, _| v.settings_view().cloned())
             .expect("settings view");
         h.update(|window, cx| {
+            page.update(cx, |p, cx| p.open_section_of("status_bar_text", window, cx));
+        });
+        h.settle();
+        h.update(|window, cx| {
             page.update(cx, |p, cx| p.focus_row("status_bar_text", window, cx));
         });
         h.settle();
@@ -120,14 +124,7 @@ fn the_status_bar_text_size_steps_and_saves() {
     }
     assert_eq!(save(&mut h), 18);
 
-    let page = open(&mut h);
-    space(&mut h);
-    h.update(|window, cx| {
-        page.update(cx, |p, cx| p.focus_row("status_bar_text", window, cx));
-    });
-    h.settle();
-    h.press("tab");
-    h.press("tab");
+    open(&mut h);
     space(&mut h);
     assert_eq!(
         save(&mut h),
