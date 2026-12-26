@@ -400,7 +400,7 @@ pub fn local_image(url: &str, dir: &Path) -> Option<PathBuf> {
 }
 
 /// Where a picture of `w` by `h` goes in `area`: centred, scaled down to fit, never up.
-fn fit(w: f32, h: f32, area: Bounds<Pixels>) -> Bounds<Pixels> {
+pub(crate) fn fit(w: f32, h: f32, area: Bounds<Pixels>) -> Bounds<Pixels> {
     let (aw, ah) = (f32::from(area.size.width), f32::from(area.size.height));
     let scale = (aw / w).min(ah / h).clamp(0.0, 1.0);
     let (w, h) = (w * scale, h * scale);

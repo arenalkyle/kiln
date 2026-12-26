@@ -779,8 +779,19 @@ fn a_picture_opens_and_escape_steps_back() {
 
     drag(&mut h, (40.0, 30.0), (300.0, 30.0));
     assert_eq!(look(&h).split, 0.5);
-    drag(&mut h, (500.0, 368.0), (700.0, 368.0));
-    assert!(look(&h).split > 0.6);
+    let width = h.update(|window, _| window.viewport_size()).width.as_f32();
+    let labels = sweep(
+        &mut h,
+        &[(px(4.0), px(width - 4.0))],
+        px(36.0)..px(90.0),
+        COPY,
+    );
+    let labels: String = labels.into_iter().map(|(_, text)| text).collect();
+    assert!(labels.contains("Before"), "{labels:?}");
+    assert!(labels.contains("After"), "{labels:?}");
+    let middle = width / 2.0;
+    drag(&mut h, (middle, 368.0), (middle + 150.0, 368.0));
+    assert!((look(&h).split - 0.75).abs() < 0.01, "{}", look(&h).split);
 
     h.press("escape");
     h.settle();
