@@ -537,6 +537,27 @@ fn an_urgent_card_is_announced_from_a_box_put_aside() {
 }
 
 #[test]
+fn a_card_built_anew_under_the_keyboard_does_not_scroll_the_page() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    fake.lock().unwrap().silent = true;
+    std::thread::sleep(Duration::from_millis(300));
+    page.eval("document.querySelector('[data-key=card-c1] textarea').focus()");
+    std::thread::sleep(Duration::from_millis(600));
+    page.eval("window.was = document.activeElement; scrollBy(0, was.getBoundingClientRect().top)");
+    let before = page.eval("scrollY").as_f64().unwrap();
+    assert!(before > 0.0);
+    page.eval("state.cards[0].session = 'fedcba9876543210'; render()");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(page.eval("document.activeElement !== was"), true);
+    assert_eq!(page.eval("document.activeElement.tagName"), "TEXTAREA");
+    assert_eq!(page.eval("scrollY").as_f64().unwrap(), before);
+    browser.kill();
+}
+
+#[test]
 fn an_answered_card_falls_below_the_urgent_ones() {
     let Some((browser, mut page, fake, _tmp)) = paired_page() else {
         return;

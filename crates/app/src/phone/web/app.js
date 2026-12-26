@@ -58,6 +58,8 @@ function age(since) {
   return minutes < 1440 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 1440)} d`;
 }
 
+let refocusing = false;
+
 /** Makes `box` hold one element for each item, building anew only those that changed. */
 function sync(box, items) {
   const old = new Map([...box.children].map((c) => [c.dataset.key, c]));
@@ -83,7 +85,9 @@ function sync(box, items) {
       was.replaceWith(element);
       const again = active && element.querySelector(`[data-f="${active.dataset.f}"]`);
       if (again) {
+        refocusing = true;
         again.focus({ preventScroll: true });
+        refocusing = false;
         if (range) again.setSelectionRange(...range);
       }
       old.set(key, element);
@@ -375,7 +379,7 @@ function decision(card) {
       otherButton.dataset.off = text() ? "" : "1";
       offs();
     },
-    onfocus: () => setTimeout(() => box.scrollIntoView({ block: "center" }), 300),
+    onfocus: () => refocusing || setTimeout(() => box.scrollIntoView({ block: "center" }), 300),
   });
   box.value = drafts.get(card.id) || "";
   return [
