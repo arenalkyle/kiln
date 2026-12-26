@@ -138,3 +138,74 @@ fn hook_stays_small(g: &Graph) {
     let bad: Vec<_> = heavy.iter().filter(|h| all.contains(**h)).collect();
     assert!(bad.is_empty(), "kiln-hook pulls in heavy deps: {bad:?}");
 }
+
+/// Workspace member names from `cargo metadata`, so a crate added later is covered too.
+fn workspace_crates() -> Vec<String> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = Command::new(cargo)
+        .args(["metadata", "--no-deps", "--format-version", "1", "--locked"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let meta: Value = serde_json::from_slice(&out.stdout).unwrap();
+    meta["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// R-E6: a crate checked alone builds serde_json with the same features as the workspace.
+/// Host tools (build deps, proc macros) are left out on purpose: they are not shipped code.
+#[test]
+fn serde_json_has_the_same_features_in_every_crate() {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let mut seen = 0;
+    for krate in workspace_crates() {
+        let out = Command::new(&cargo)
+            .args([
+                "tree",
+                "--locked",
+                "--color",
+                "never",
+                "-p",
+                &krate,
+                "-e",
+                "normal,dev,no-proc-macro",
+                "--prefix",
+                "none",
+                "-f",
+                "{p} [{f}]",
+            ])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "cargo tree failed for {krate}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for line in stdout.lines().filter(|l| l.starts_with("serde_json v")) {
+            seen += 1;
+            // cargo tree marks repeated nodes with a trailing " (*)".
+            let features = line
+                .trim_end_matches(" (*)")
+                .rsplit_once('[')
+                .and_then(|(_, f)| f.strip_suffix(']'))
+                .unwrap_or("");
+            let has = |want: &str| features.split(',').any(|f| f == want);
+            assert!(
+                has("preserve_order") && has("raw_value"),
+                "{krate} has serde_json without preserve_order and raw_value: {line}"
+            );
+        }
+    }
+    assert!(seen > 0, "no serde_json line seen in any crate");
+}

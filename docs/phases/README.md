@@ -73,6 +73,10 @@ On the dev PC (16 threads) at most 4 builders run at once, and at most 4 cargo r
 
 - One run branch and one pull request to `main`. Each builder has its own local worktree and branch, and never pushes. Merge one at a time into the run branch, checks green after each merge. Push in batches, at the end of a step.
 - "Files" is what the parallel steps rest on. A builder that needs another source file says so before touching it. Free for all: one-line `mod` additions, icons in `crates/app/src/assets.rs`, one-line registrations in `crates/cli/src/main.rs`, each phase's own section of the docs, `GLOSSARY.md` and `MANUAL-CHECKS.md`.
+  - For the struct, `new`, `render` and dispatch functions of `crates/app/src/app.rs`, `settings_view.rs`, `terminal_area.rs`, `cards_panel.rs`, `ticker.rs`, `sidebar.rs`, `cards_model.rs` and `phone/api.rs`, each change is one self-contained call or field, plus import lines, except where order matters.
+  - Two branches that both made such changes are merged by hand, and tests run after each merge.
+  - The two exceptions where order matters keep one writer: the widths in `render` of `ticker.rs`, and the early returns of `handle` in `cards_panel.rs`.
+- Pull request branches do not use `[skip ci]`.
 - 44.2 adds every new settings key of this round, so no later sub-phase changes `crates/core/src/settings.rs`.
 - Agents: `builder` (Sonnet) builds, `reviewer` (Sonnet) checks, `runner` (Haiku) runs the checks and reads CI, `finder` (Haiku) searches. "(haiku)" after a sub-phase means a builder on Haiku.
 - Every sub-phase ends with fmt, and clippy and nextest for the crates it touched, green, docs updated and a local commit. The reviewer runs the targeted tests; the merger runs nextest `--workspace`, doctests, clippy `--workspace` and fmt once per merge batch. New window tests go into the sub-phase's own `crates/app/src/e2e/` file; screenshot baselines come from CI.
