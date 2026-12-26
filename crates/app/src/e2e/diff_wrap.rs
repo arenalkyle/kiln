@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Entity, KeyUpEvent, Keystroke, Modifiers, PlatformInput, Point, ScrollDelta, ScrollWheelEvent,
+    Entity, KeyUpEvent, Keystroke, Modifiers, PlatformInput, Point, ScrollDelta, ScrollEvent,
     point, px,
 };
 use kiln_core::ui_state::load_diff_wrap;
@@ -105,14 +105,14 @@ impl Diff {
     fn wheel(&mut self, at: Point<gpui::Pixels>, x: f32, y: f32, shift: bool) {
         self.h.update(|window, cx| {
             window.dispatch_event(
-                PlatformInput::ScrollWheel(ScrollWheelEvent {
+                PlatformInput::Scroll(ScrollEvent {
                     position: at,
                     delta: ScrollDelta::Pixels(point(px(x), px(y))),
                     modifiers: Modifiers {
                         shift,
                         ..Modifiers::default()
                     },
-                    ..ScrollWheelEvent::default()
+                    ..ScrollEvent::default()
                 }),
                 cx,
             );
