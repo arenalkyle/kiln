@@ -262,19 +262,14 @@ pub fn relative_time(created: OffsetDateTime, now: OffsetDateTime) -> String {
     }
 }
 
-/// "Session 3 \u{b7} kiln-1": the number of the Session's terminal while it is open, else the end
-/// of its ID, then the Ticket or External ID. Either part is left out when the card has none.
+/// "Session 3": the number of the Session's terminal while it is open, else the end of its ID.
+/// Empty when the card has no Session.
 pub fn who_line(card: &Card, number: Option<u32>) -> String {
     let session = number.map(|n| n.to_string()).or_else(|| {
         let s = card.session.as_ref()?;
         Some(id_end(s.as_str()).to_owned())
     });
-    let parts = [session.map(|s| format!("Session {s}")), card.ticket.clone()];
-    parts
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ")
+    session.map(|s| format!("Session {s}")).unwrap_or_default()
 }
 
 /// Names the Session in the header and in a title that named it by its ID the same way: the
@@ -324,6 +319,46 @@ pub fn outgoing(
         Some(key) => Some((key.to_owned(), text.map(str::to_owned))),
         None if from_box => text.map(|t| (OTHER.to_owned(), Some(t.to_owned()))),
         None => None,
+    }
+}
+
+pub fn effective_choice(rows: &[OptionRow], stored: Option<&str>) -> Option<String> {
+    stored
+        .filter(|key| rows.iter().any(|r| r.key == *key))
+        .map(str::to_owned)
+}
+
+pub fn stepped(rows: &[OptionRow], current: Option<&str>, by: i32) -> Option<String> {
+    let at = current.and_then(|key| rows.iter().position(|r| r.key == key));
+    let to = match at {
+        Some(at) => at.saturating_add_signed(by as isize).min(rows.len() - 1),
+        None => rows.iter().position(|r| r.recommended).unwrap_or(0),
+    };
+    rows.get(to).map(|r| r.key.clone())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    Send,
+    FromBox,
+    Other,
+    Decline,
+}
+
+pub fn answer_for(
+    agent: bool,
+    how: How,
+    chosen: Option<&str>,
+    text: &str,
+) -> Option<(String, Option<String>)> {
+    match how {
+        How::Other => outgoing(agent, None, text, true),
+        How::Decline if agent => Some((
+            DECLINE.to_owned(),
+            outgoing(agent, Some(OTHER), text, false)?.1,
+        )),
+        How::Decline => None,
+        How::Send | How::FromBox => outgoing(agent, chosen, text, how == How::FromBox),
     }
 }
 
@@ -494,8 +529,9 @@ pub struct CardView {
     /// An open pull request card.
     pub pr: Option<PrLines>,
     pub title: String,
-    /// Session and Ticket, at the top left (see [`who_line`]).
+    /// The Session, at the top left (see [`who_line`]).
     pub who: String,
+    pub ticket: Option<String>,
     /// The age, at the top right.
     pub age: String,
     pub urgent: bool,
@@ -668,6 +704,12 @@ pub struct OptionRow {
     pub gets: Option<String>,
     pub effect: Option<String>,
     pub recommended: bool,
+}
+
+impl OptionRow {
+    pub fn tag(&self) -> Option<&'static str> {
+        self.recommended.then_some("default")
+    }
 }
 
 impl From<&CardOption> for OptionRow {
@@ -876,6 +918,7 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         chatting: false,
         title: card.title.clone(),
         who: who_line(card, None),
+        ticket: card.ticket.clone(),
         age: relative_time(card.created, now),
         urgent: card.urgent && card.is_open(),
         answer: card.answer.clone().filter(|_| !folded),
@@ -1232,13 +1275,14 @@ mod tests {
         c.session = Some(SessionId::parse("0000aaaaaaaa00000001").unwrap());
         c.title = "Is Session 0000aaaaaaaa now working on kiln-2?".into();
         let v = card_view(&c, false, at(5 * 60 + 3));
-        assert_eq!(v.who, "Session 000001 \u{b7} kiln-3");
+        assert_eq!(v.who, "Session 000001");
+        assert_eq!(v.ticket.as_deref(), Some("kiln-3"));
         assert_eq!(v.age, "5m ago");
         let ended = with_session(v.clone(), &c, None);
-        assert_eq!(ended.who, "Session 000001 \u{b7} kiln-3");
+        assert_eq!(ended.who, "Session 000001");
         assert_eq!(ended.title, "Is Session 000001 now working on kiln-2?");
         let v = with_session(v, &c, Some((3, TerminalId(7))));
-        assert_eq!(v.who, "Session 3 \u{b7} kiln-3");
+        assert_eq!(v.who, "Session 3");
         assert_eq!(v.title, "Is Session 3 now working on kiln-2?");
         c.ticket = None;
         c.session = None;
@@ -1436,6 +1480,67 @@ mod tests {
         assert_eq!(send(true, None, "  ", true), None);
         assert_eq!(send(false, Some("keep"), "x", false), owned("keep", None));
         assert_eq!(send(false, None, "x", true), None);
+    }
+
+    fn rows(keys: &[&str], recommended: &str) -> Vec<OptionRow> {
+        keys.iter()
+            .map(|k| {
+                OptionRow::from(&CardOption {
+                    key: (*k).into(),
+                    label: (*k).into(),
+                    recommended: *k == recommended,
+                    ..Default::default()
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_default_is_marked_and_not_chosen() {
+        let mut c = card(CardKind::Decision, "d", 0, None);
+        c.options = ["1", "2"]
+            .map(|k| CardOption {
+                key: k.into(),
+                label: k.into(),
+                recommended: k == "2",
+                ..Default::default()
+            })
+            .to_vec();
+        let v = card_view(&c, false, at(0));
+        let tags: Vec<_> = v.rows.iter().map(OptionRow::tag).collect();
+        assert_eq!(tags, [None, Some("default")]);
+        assert_eq!(v.chosen, None);
+        assert_eq!(effective_choice(&v.rows, None), None);
+        assert_eq!(effective_choice(&v.rows, Some("9")), None);
+        assert_eq!(effective_choice(&v.rows, Some("1")).as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn arrows_move_the_choice_and_stop_at_the_ends() {
+        let three = rows(&["1", "2", "3"], "2");
+        let to = |from, by| stepped(&three, from, by);
+        assert_eq!(to(Some("2"), 1).as_deref(), Some("3"));
+        assert_eq!(to(Some("3"), 1).as_deref(), Some("3"));
+        assert_eq!(to(Some("1"), -1).as_deref(), Some("1"));
+        assert_eq!(to(None, 1).as_deref(), Some("2"));
+        let none = rows(&["1", "2", "3"], "");
+        assert_eq!(stepped(&none, None, 1).as_deref(), Some("1"));
+        assert_eq!(stepped(&[], None, 1), None);
+    }
+
+    #[test]
+    fn the_other_answers_are_as_before() {
+        let owned = |k: &str, t: Option<&str>| Some((k.to_owned(), t.map(str::to_owned)));
+        assert_eq!(
+            answer_for(true, How::Other, None, " rather not "),
+            owned("other", Some("rather not"))
+        );
+        assert_eq!(
+            answer_for(true, How::Decline, None, ""),
+            owned("decline", None)
+        );
+        assert_eq!(answer_for(true, How::Send, Some("2"), ""), owned("2", None));
+        assert_eq!(answer_for(false, How::Decline, None, ""), None);
     }
 
     #[test]

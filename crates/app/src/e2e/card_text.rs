@@ -29,6 +29,34 @@ fn clipboard(h: &mut Harness) -> String {
         .unwrap_or_default()
 }
 
+pub(super) fn sweep(
+    h: &mut Harness,
+    drags: &[(Pixels, Pixels)],
+    height: Pixels,
+    copy: &'static str,
+) -> Vec<(Pixels, String)> {
+    let mut found = Vec::new();
+    // Below the title bar, which a drag would move.
+    let mut y = px(48.0);
+    while y < height - px(10.0) {
+        for &(x, end) in drags {
+            clear_clipboard(h);
+            drag(h, point(x, y), point(end, y));
+            // With nothing selected the key would copy a focused card instead.
+            if h.update(gpui_base::TextSelection::selected_text).is_empty() {
+                continue;
+            }
+            h.press(copy);
+            let text = clipboard(h);
+            if !text.is_empty() {
+                found.push((y, text));
+            }
+        }
+        y += px(6.0);
+    }
+    found
+}
+
 #[test]
 fn card_text_is_selected_and_copied_without_answering() {
     let mut h = Harness::new("card-text");
@@ -45,48 +73,24 @@ fn card_text_is_selected_and_copied_without_answering() {
     let panel = window.read_with(&h.cx, |w, _| w.cards_panel().clone());
     let size = h.update(|window, _| window.viewport_size());
     let left = size.width - px(PANEL_WIDTH);
-    // Card text starts at the first, the text of an option row further in, past its radio mark.
-    let (from_x, row_x, to_x) = (left + px(40.0), left + px(72.0), size.width - px(40.0));
+    // Card text starts at the first, the text of an option row further in, past its radio mark
+    // and number.
+    let (from_x, row_x, to_x) = (left + px(40.0), left + px(100.0), size.width - px(40.0));
     let copy = if cfg!(target_os = "macos") {
         "cmd-c"
     } else {
         "ctrl-c"
     };
+    // The last ends inside the second of two texts side by side, a row's "Gets".
+    let drags = [(from_x, to_x), (row_x, to_x), (row_x, left + px(280.0))];
 
-    // Drags along each line, inside the option rows too.
-    let mut found: Vec<(Pixels, String)> = Vec::new();
-    // Below the title bar, which a drag would move.
-    let mut y = px(48.0);
-    while y < size.height - px(10.0) {
-        // The last ends inside the second of two texts side by side, a row's "Gets".
-        for (x, end) in [(from_x, to_x), (row_x, to_x), (row_x, left + px(260.0))] {
-            clear_clipboard(&mut h);
-            drag(&mut h, point(x, y), point(end, y));
-            // With nothing selected the key would copy a focused card instead.
-            if h.update(gpui_base::TextSelection::selected_text).is_empty() {
-                continue;
-            }
-            h.press(copy);
-            let text = clipboard(&mut h);
-            if !text.is_empty() {
-                found.push((y, text));
-            }
-        }
-        y += px(6.0);
+    let found = sweep(&mut h, &drags, size.height, copy);
+    let has =
+        |found: &[(Pixels, String)], part: &str| found.iter().any(|(_, text)| text.contains(part));
+    for part in ["the backoff", "the notes", "limit 3", "the fixed wait"] {
+        assert!(has(&found, part), "{part:?} is not in {found:?}");
     }
-    for part in [
-        "the backoff",
-        "the notes",
-        "limit 3",
-        "the fixed wait",
-        "faster retries",
-        "Gets a simple",
-    ] {
-        assert!(
-            found.iter().any(|(_, text)| text.contains(part)),
-            "{part:?} is not in {found:?}"
-        );
-    }
+    assert!(!has(&found, "faster retries"), "{found:?}");
     let chosen = |h: &Harness| panel.read_with(&h.cx, |p, cx| p.views(cx)[0].chosen.clone());
     assert_eq!(chosen(&h), None);
     assert!(stored(&h, "card-text").is_open());
@@ -142,5 +146,10 @@ fn card_text_is_selected_and_copied_without_answering() {
     assert!(!copied.contains("example.com"), "{copied:?}");
     assert_eq!(h.update(|window, cx| window.focused(cx)), focused);
     assert!(stored(&h, "card-text").is_open());
+
+    let found = sweep(&mut h, &drags, size.height, copy);
+    for part in ["faster retries", "Gets a simple"] {
+        assert!(has(&found, part), "{part:?} is not in {found:?}");
+    }
     h.finish();
 }
