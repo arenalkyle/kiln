@@ -365,6 +365,80 @@ fn a_card_is_answered_and_put_aside_with_the_keyboard() {
     h.finish();
 }
 
+fn one_agent_card(name: &str) -> (Harness, Workspace) {
+    let mut h = Harness::new(name);
+    let ws = h.open_workspace();
+    let card = agent_card(&ws, "card-one", "Add the backoff now?", 9);
+    raise(&mut h, &[card]);
+    (h, ws)
+}
+
+#[test]
+fn enter_alone_sends_nothing() {
+    let (mut h, _ws) = one_agent_card("card-enter-alone");
+    h.press("enter");
+    assert!(stored(&h, "card-one").is_open());
+    h.finish();
+}
+
+#[test]
+fn an_option_goes_with_its_note() {
+    let (mut h, _ws) = one_agent_card("card-note");
+    h.press("2");
+    for _ in 0..3 {
+        h.press("tab");
+    }
+    h.type_text("with a test");
+    h.press(if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    });
+    h.wait_for("the answer", |h| !stored(h, "card-one").is_open());
+    let answer = stored(&h, "card-one").resolved.expect("resolved");
+    assert_eq!(answer.option_key, "2");
+    assert_eq!(answer.text.as_deref(), Some("with a test"));
+    h.finish();
+}
+
+#[test]
+fn later_puts_the_card_aside() {
+    let (mut h, _ws) = one_agent_card("card-later");
+    h.press("l");
+    h.wait_for("the card to be put aside", |h| {
+        stored(h, "card-one").put_aside
+    });
+    assert!(stored(&h, "card-one").is_open());
+    h.finish();
+}
+
+#[test]
+fn down_starts_at_the_default() {
+    let mut h = Harness::new("card-arrows");
+    let ws = h.open_workspace();
+    let first = agent_card(&ws, "card-first", "Add the backoff now?", 9);
+    let second = agent_card(&ws, "card-second", "Log each failed attempt?", 4);
+    raise(&mut h, &[first, second]);
+    h.press("down");
+    h.press("enter");
+    h.wait_for("the first answer", |h| !stored(h, "card-first").is_open());
+    let answer = stored(&h, "card-first").resolved.expect("resolved");
+    assert_eq!(answer.option_key, "1");
+
+    let panel = cards_panel(&h);
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card("card-second", window, pcx));
+    });
+    h.settle();
+    h.press("down");
+    h.press("down");
+    h.press("enter");
+    h.wait_for("the second answer", |h| !stored(h, "card-second").is_open());
+    let answer = stored(&h, "card-second").resolved.expect("resolved");
+    assert_eq!(answer.option_key, "2");
+    h.finish();
+}
+
 #[test]
 fn enter_on_a_result_card_says_got_it() {
     let mut h = Harness::new("card-result");
