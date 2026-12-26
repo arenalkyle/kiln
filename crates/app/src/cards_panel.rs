@@ -11,15 +11,17 @@
 //! only once it does. A pull request card (53.2) has Merge, Chat and Discard: `M` twice (or `M`,
 //! Enter) merges, `C` chats; its checks are asked every 30 s while it is drawn.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::usage_line::{Subject, usage_line};
 use gpui::{
-    Action, AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, IntoElement,
-    KeyBinding, Pixels, Point, Render, ScrollHandle, SharedString, Subscription, Window, actions,
-    div, prelude::*, px,
+    Action, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
+    IntoElement, KeyBinding, Pixels, Point, Render, ScrollHandle, SharedString, Subscription,
+    Window, actions, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -306,6 +308,7 @@ pub struct CardsPanel {
     drawn_width: f32,
     viewer_focus: FocusHandle,
     dragging: bool,
+    fitted: Rc<Cell<Bounds<Pixels>>>,
     _sub: Subscription,
 }
 
@@ -361,6 +364,7 @@ impl CardsPanel {
             drawn_width: PANEL_WIDTH,
             viewer_focus: cx.focus_handle(),
             dragging: false,
+            fitted: Rc::default(),
             _sub: sub,
         }
     }
@@ -807,14 +811,13 @@ impl CardsPanel {
             CardCmd::Widen(id) => self.look.widen(&id),
             CardCmd::Press(shot) => self.look.press(shot),
             CardCmd::TogglePart { id, index } => {
-                self.look.grown.take_if(|s| s.card == id);
+                self.look
+                    .grown
+                    .take_if(|s| s.card == id && s.index >= result::PART_SHOTS);
                 self.state.toggle_part(&id, index);
             }
             CardCmd::OpenTicket(ticket) => {
-                self.area.update(cx, |a, acx| {
-                    a.open_ticket(&ticket, acx);
-                    a.set_cards_open(false, acx);
-                });
+                self.area.update(cx, |a, acx| a.open_ticket(&ticket, acx));
             }
             CardCmd::ShowSession(session) => {
                 self.live.update(cx, |l, lcx| l.open_session(session, lcx));

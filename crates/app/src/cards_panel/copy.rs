@@ -29,8 +29,8 @@ pub(super) fn card_text(view: &CardView) -> String {
     out.extend(view.facts.clone());
     for row in &view.rows {
         let mut lines = row.label.clone();
-        if row.recommended {
-            lines.push_str(" (Recommended)");
+        if let Some(tag) = row.tag() {
+            lines.push_str(&format!(" ({tag})"));
         }
         let gives = row.gives.as_ref().map(|g| format!("Gives up {g}"));
         let gets = row.gets.as_ref().map(|g| format!("Gets {g}"));
@@ -316,7 +316,7 @@ mod tests {
         let label = label_of(v.label).0;
         let shown = format!(
             "{label} \u{b7} Session 3 \u{b7} now\n\nTitle\n\nBody.\n\n\
-             Do it (Recommended)\nGives up speed\nGets safety"
+             Do it (default)\nGives up speed\nGets safety"
         );
         assert_eq!(card_text(&v), format!("{shown}\n\nNothing is chosen yet."));
         v.chosen = Some("a".into());

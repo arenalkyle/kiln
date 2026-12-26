@@ -131,13 +131,11 @@ fn guarded_stamp(path: &Path) -> Option<Stamp> {
 }
 
 /// The file a card's evidence names, when it may be shown: cards are written by agents, so only
-/// a full path on a local drive, reached without a link to a server.
+/// a full path on a local drive. It touches no file, so a render may call it; a link to a server
+/// is refused where the file is read.
 pub fn card_image(path: &str) -> Option<PathBuf> {
     let path = Path::new(path);
-    if !path.has_root() || is_remote(path) {
-        return None;
-    }
-    followable(path)
+    (path.has_root() && !is_remote(path)).then(|| path.to_path_buf())
 }
 
 /// Reads and decodes the picture at `path`. Blocks: call it off the UI thread.
@@ -400,7 +398,7 @@ pub fn local_image(url: &str, dir: &Path) -> Option<PathBuf> {
 }
 
 /// Where a picture of `w` by `h` goes in `area`: centred, scaled down to fit, never up.
-fn fit(w: f32, h: f32, area: Bounds<Pixels>) -> Bounds<Pixels> {
+pub(crate) fn fit(w: f32, h: f32, area: Bounds<Pixels>) -> Bounds<Pixels> {
     let (aw, ah) = (f32::from(area.size.width), f32::from(area.size.height));
     let scale = (aw / w).min(ah / h).clamp(0.0, 1.0);
     let (w, h) = (w * scale, h * scale);
@@ -772,7 +770,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = std::fs::canonicalize(dir.path()).unwrap().join("shot.png");
         std::fs::write(&path, "x").unwrap();
-        assert_eq!(card_image(&path.to_string_lossy()), Some(path));
+        assert_eq!(card_image(&path.to_string_lossy()), Some(path.clone()));
+        let unread = path.with_file_name("not-there.png");
+        assert_eq!(card_image(&unread.to_string_lossy()), Some(unread));
         for bad in [
             "",
             "shot.png",
