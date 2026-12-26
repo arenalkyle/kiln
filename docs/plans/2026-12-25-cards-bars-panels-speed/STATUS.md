@@ -3,12 +3,13 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** resumed on the user's word; 44 of 47 landed. Not pushed since 8bad9a8: #20 is red there; the fix has landed locally
-- **Running now:** SP-26: run branch being merged in and checked (lane-d); SP-45: being built in lane-a on top of SP-44, so lane-a is not free
-- **SP-26, built, not reviewed, not landed:** local/sp-26 at 168e5fd (lane-d), on top of SP-36 and SP-43 at 57367db (SP-43 tests only). Full check at 67ec800: 2034 passed, 4 failed in e2e::cards; the builder puts them down to the missing SP-43 fix eae77f9, by history, not proven. Windows clippy passes
-  - For the reviewer to judge: focus after Hide has no target; `needs_you` has list entries but no element on the status bar; a choice from a detached window may be dropped when the main window is closed; on Linux a right click on the empty title bar opens this list in place of the system menu; right click, status bar and detached windows are untested
-- **Not landed:** SP-45 (being built on top of SP-44), then SP-47 (docs, last)
+- **Running now:** SP-26 fix round 1 in lane-d; SP-45 first review in lane-a
+- **SP-26, reviewed, not landed:** merged with the run branch at 5f9afed: full check 2053 passed, 5 skipped, smoke, Windows clippy pass; the 4 old failures came from the missing SP-43 fix. Review found two must fix (an open Settings page's Save reverts a choice made in the bar's list from a detached window; a new code comment), being fixed
+- **SP-45, built, in review, not landed:** local/sp-45 at 717b31c: full check 2061 passed, 5 skipped, smoke, Windows clippy pass
+- **Not started:** SP-47 only (docs, last)
 - **Waiting on the user:** merging #20 at the end, and the "For the owner" lines below
 - **Landed 44 of 47; run head cbadb98** (SP-44 merge; later commits are docs only), not pushed since 8bad9a8: #20 is red there until the next push; the fix is landed. Check of local/sp-44 at 986cded: `server` build, clippy, fmt pass, 2054 passed, 5 skipped, smoke OK; Windows clippy -D warnings passes
+- **For the owner, not blocking (SP-45):** copied card text still says "(Recommended)" and lists every row's gives and gets, while the screen says "default" and shows the chosen row's only; with both Open and Decline, Decline wraps to a second line
 - **For the owner, not blocking (SP-36):** Stop all stops working Ghosts only, so with Ghosts on a queued Ticket may start in a freed slot; nobody has seen its menus or Stop all drawn
 - **For the owner, not blocking (SP-29):** a click on a plain part of the diff panel now takes the keyboard from the terminal; nobody has seen wrapped lines or the focus ring drawn
 - **For the owner, not blocking (SP-40):** after the upgrade every finished old Ghost run gets a card at the first tick; tree cards ignore the result cards switch; attaching one Ghost Session resolves the whole tree card
@@ -50,7 +51,7 @@ updated: 2026-12-25
 - **Approvals (the General's reading of the Go below):** the go for the whole plan covers pushing the run branch and editing draft #20. When all 47 have landed, reviews are clean and CI is green, mark #20 ready; only the owner merges it. macOS baselines go through a ci/ branch, as noted below
 - **Agent brief:** .claude/worktrees/agent-brief.md (not tracked), every agent reads it first
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
-- **Checked:** run head 43edf71 (43 of 47): Linux on `server` build, clippy, fmt, 2046 tests (5 skipped), smoke all pass; Windows workspace clippy with -D warnings passes there; the Windows phone tests pass at 5a18075 (82). The full Windows suite has not run since 8bad9a8. Windows at the pushed head 8bad9a8: workspace clippy with -D warnings passes and the full nextest suite passes (1963 passed, 5 skipped). CI on #20 at 8bad9a8 is **red**: `ci` run 51874578965 fails only in test (windows-latest), job 160379415933 (a test race, fixed since). Lint and smoke pass on all three systems, tests pass on Ubuntu; macOS tests do not run on a draft. `spike` run 51874578979 passes
+- **Checked:** run head 43edf71 (43 of 47): Linux on `server` build, clippy, fmt, 2046 tests (5 skipped), smoke all pass; Windows workspace clippy with -D warnings passes there; the Windows phone tests pass at 5a18075 (82). The full Windows suite passes at the code of cbadb98 (986cded): 2052 passed, 5 skipped. Windows at the pushed head 8bad9a8: workspace clippy with -D warnings passes and the full nextest suite passes (1963 passed, 5 skipped). CI on #20 at 8bad9a8 is **red**: `ci` run 51874578965 fails only in test (windows-latest), job 160379415933 (a test race, fixed since). Lint and smoke pass on all three systems, tests pass on Ubuntu; macOS tests do not run on a draft. `spike` run 51874578979 passes
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); four run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **For the owner, not blocking (SP-33):** the user source also brings the user's permissions.allow and additionalDirectories to Ghosts
 - **For the owner, not blocking (SP-33):** after a `.claude` change later steps run without the repository's CLAUDE.md
@@ -70,9 +71,9 @@ updated: 2026-12-25
 - **Landed (44):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-09, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-16, SP-17, SP-18, SP-19, SP-20, SP-21, SP-22, SP-23, SP-24, SP-25, SP-27, SP-28, SP-29, SP-30, SP-31, SP-32, SP-33, SP-34, SP-35, SP-36, SP-37, SP-38, SP-39, SP-40, SP-41, SP-42, SP-43, SP-44, SP-46
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
 - **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-16, SP-22, SP-25, SP-28, SP-30, SP-31, SP-32, SP-34, SP-35, SP-36, SP-38, SP-39, SP-29, SP-42, SP-43, SP-44 and SP-46:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
-- **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) of SP-21 (27 Linux files re-recorded) of SP-39 (9 Linux files re-recorded) and of SP-25 (41 Linux files re-recorded; the list is the PNGs changed by merge 28e9d74), diff-sidebar.png and todo.png (SP-28), diff-sidebar.png and warnings.png (SP-29), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
+- **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) of SP-21 (27 Linux files re-recorded) of SP-39 (9 Linux files re-recorded) and of SP-25 (41 Linux files re-recorded; the list is the PNGs changed by merge 28e9d74), diff-sidebar.png and todo.png (SP-28), diff-sidebar.png and warnings.png (SP-29), SP-45's six (card-agent, card-agent-light, card-finding, card-finding-light, cards-panel, light-theme), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** lane-a, lane-b, lane-c, lane-e, lane-g, lane-h
+- **Free lanes:** lane-a and lane-d are in use; lane-f is free
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 44, 45, 47
 - **Working notes for agents:**
