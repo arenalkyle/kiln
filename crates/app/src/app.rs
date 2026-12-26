@@ -437,6 +437,25 @@ impl AppView {
                         GhostsEvent::Open(ticket) => {
                             area.update(cx, |a, cx| a.open_ghost(MAIN_WINDOW, ticket, cx));
                         }
+                        GhostsEvent::SetOn(_)
+                        | GhostsEvent::SetBuild(_)
+                        | GhostsEvent::SetReview(_) => {
+                            this.change_settings(
+                                |s| match event {
+                                    GhostsEvent::SetOn(on) => s.ghosts.on = *on,
+                                    GhostsEvent::SetBuild(model) => {
+                                        s.models.build.clone_from(model);
+                                    }
+                                    GhostsEvent::SetReview(model) => {
+                                        s.models.review.clone_from(model);
+                                    }
+                                    _ => {}
+                                },
+                                window,
+                                cx,
+                            );
+                            area.update(cx, |_, cx| cx.notify());
+                        }
                     }
                 }),
             ]);

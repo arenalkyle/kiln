@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, point, px};
-use kiln_core::ghost::director::{Runner, load_state_of};
+use kiln_core::ghost::director::{Runner, load_state_of, stop_requests};
 use kiln_core::ghost::run::{Outcome, Step, StepResult};
 use kiln_core::session::SessionId;
 use kiln_core::settings::{Repo, Settings};
@@ -20,7 +20,7 @@ use super::sessions::area;
 use crate::background;
 use crate::close_prompt::Target;
 use crate::ghosts_model::{Group, Passed, Row, Snapshot};
-use crate::ghosts_panel::GhostsPanel;
+use crate::ghosts_panel::{GhostsEvent, GhostsPanel};
 use crate::terminal_area::TerminalArea;
 
 fn row(n: usize) -> Row {
@@ -266,4 +266,118 @@ fn a_ghost_at_work_outlives_the_window_and_is_asked_about_on_quit() {
     });
     h.cx.run_until_parked();
     assert!(!h.cx.update(|cx| background::has_quit(cx)));
+}
+
+fn emit(h: &mut Harness, panel: &Entity<GhostsPanel>, event: GhostsEvent) {
+    h.update(|_, cx| panel.update(cx, |_, cx| cx.emit(event)));
+    h.cx.run_until_parked();
+}
+
+#[test]
+fn the_panels_switch_is_the_settings_value() {
+    let mut h = Harness::new("ghosts-switch-value");
+    h.open_workspace();
+    let area = area(&mut h);
+    let panel = open_panel(&mut h);
+    for on in [true, false] {
+        emit(&mut h, &panel, GhostsEvent::SetOn(on));
+        assert_eq!(
+            Settings::load_from(&h.dirs).expect("settings").ghosts.on,
+            on
+        );
+        let shown = area.read_with(&h.cx, |a, _| a.settings().expect("Settings"));
+        assert_eq!(shown.ghosts.on, on);
+    }
+}
+
+#[test]
+fn a_model_chosen_in_the_panel_is_saved_alone() {
+    let mut h = Harness::new("ghosts-models");
+    h.open_workspace();
+    let panel = open_panel(&mut h);
+    let models = |h: &Harness| {
+        let models = Settings::load_from(&h.dirs).expect("settings").models;
+        (models.build, models.review)
+    };
+    let pair = |build: &str, review: &str| (build.to_owned(), review.to_owned());
+    assert_eq!(models(&h), pair("sonnet", "haiku"));
+    emit(&mut h, &panel, GhostsEvent::SetReview("opus".into()));
+    assert_eq!(models(&h), pair("sonnet", "opus"));
+    emit(&mut h, &panel, GhostsEvent::SetBuild("haiku".into()));
+    assert_eq!(models(&h), pair("haiku", "opus"));
+}
+
+#[test]
+fn a_narrow_panel_holds_the_whole_header() {
+    let mut h = Harness::sized("ghosts-narrow", 480.0);
+    h.open_workspace();
+    let panel = open_panel(&mut h);
+    h.settle();
+    let at = |name: &str| {
+        panel
+            .read_with(&h.cx, |p, _| p.mark_bounds(name))
+            .unwrap_or_else(|| panic!("{name} is drawn"))
+    };
+    let outer = at("ghosts-panel");
+    assert!(outer.size.width <= px(200.0), "{outer:?}");
+    for name in [
+        "ghosts-switch",
+        "ghosts-build",
+        "ghosts-review",
+        "ghosts-close",
+    ] {
+        let inner = at(name);
+        assert!(
+            inner.size.width > px(0.0)
+                && inner.left() >= outer.left()
+                && inner.right() <= outer.right()
+                && inner.top() >= outer.top()
+                && inner.bottom() <= outer.bottom(),
+            "{name} {inner:?} in {outer:?}"
+        );
+    }
+}
+
+#[test]
+fn stop_all_asks_once_and_stops_every_working_ghost() {
+    let mut h = Harness::new("ghosts-stop-all");
+    let ws = h.open_workspace();
+    let area = area(&mut h);
+    let queued = Row {
+        group: Group::Queued,
+        ..row(3)
+    };
+    let show = |h: &mut Harness, rows: Vec<Row>| {
+        let view = Snapshot {
+            rows,
+            ..Snapshot::default()
+        };
+        h.update(|_, cx| area.update(cx, |a, cx| a.set_ghosts(view, cx)));
+        h.settle();
+    };
+    show(&mut h, vec![row(1), row(2), queued.clone()]);
+    let panel = open_panel(&mut h);
+    h.settle();
+    let drawn = |h: &Harness| {
+        panel
+            .read_with(&h.cx, |p, _| p.mark_bounds("ghosts-stop-all"))
+            .is_some()
+    };
+    let press = |h: &mut Harness| {
+        h.update(|_, cx| panel.update(cx, |p, cx| p.press_stop_all(cx)));
+        h.settle();
+    };
+    assert!(drawn(&h));
+
+    press(&mut h);
+    assert!(stop_requests(&h.dirs, &ws).is_empty());
+    press(&mut h);
+    h.wait_for("the stop requests", |h| {
+        stop_requests(&h.dirs, &ws).len() == 2
+    });
+    let asked: Vec<String> = stop_requests(&h.dirs, &ws).into_iter().collect();
+    assert_eq!(asked, ["T-1", "T-2"]);
+
+    show(&mut h, vec![queued]);
+    assert!(!drawn(&h));
 }
