@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::phone::push::{Subscription, Vapid};
+use crate::phone::push::Subscription;
 
 /// Version of `phones.json`.
 const VERSION: u32 = 1;
@@ -318,10 +318,6 @@ impl Pairing {
     }
 
     /// The keys notifications are signed with, kept beside the phones in `push.json`.
-    pub fn vapid(&self) -> io::Result<Vapid> {
-        Vapid::load(&self.vapid_path())
-    }
-
     pub fn vapid_path(&self) -> PathBuf {
         self.path.with_file_name("push.json")
     }

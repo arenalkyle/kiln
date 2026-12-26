@@ -629,6 +629,27 @@ mod tests {
         answer.get(9..12).unwrap_or_default()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_push_key_is_read_without_holding_the_phones() {
+        let phone = start(Limits::default());
+        let token = phone.pair();
+        let key = phone._dir.path().join("push.json");
+        let made = std::process::Command::new("mkfifo").arg(&key).status();
+        assert!(made.unwrap().success());
+        let (free, answer) = std::thread::scope(|scope| {
+            let asked = scope.spawn(|| phone.get("/api/push", &token));
+            let mut file = std::fs::OpenOptions::new().write(true).open(&key).unwrap();
+            let free = phone.hub.pairing.try_lock().is_ok();
+            let saved = format!(r#"{{"version":1,"key":"{}AQE"}}"#, "AQEB".repeat(10));
+            file.write_all(saved.as_bytes()).unwrap();
+            drop(file);
+            (free, asked.join().unwrap())
+        });
+        assert_eq!(status(&answer), "200", "{answer}");
+        assert!(free, "the phones were held while the key was read");
+    }
+
     #[test]
     fn it_listens_on_loopback_only() {
         assert!(start(Limits::default()).server.address.ip().is_loopback());
