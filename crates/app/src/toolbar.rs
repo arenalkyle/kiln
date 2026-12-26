@@ -131,6 +131,7 @@ impl RenderOnce for ToolbarButton {
                 .border_1()
                 .border_color(border)
                 .bg(surface)
+                .tab_stop(false)
                 .accessibility_label(self.tip.clone().unwrap_or_else(|| self.label.clone()))
                 .child(
                     div()

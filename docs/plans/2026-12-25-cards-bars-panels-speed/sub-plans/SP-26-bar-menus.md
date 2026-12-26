@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-23, SP-25]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 A right-click or the menu key on either bar, or on any item of it, opens one list that hides the item, sets it up and brings hidden items back.

@@ -22,9 +22,10 @@ use kiln_core::validate::validate_settings;
 use kiln_core::{Dirs, ReviewerCli, Settings};
 
 use crate::background::QuitKiln;
+use crate::bar_menu::{BarItem, MenuEntry, Toggle};
 use crate::motion::wipe_in;
 use crate::tokens::{HIT_TARGET, space, text};
-use crate::top_bar::TopItem;
+use crate::top_bar::{TopItem, name_of};
 use crate::ui::{error_text, paint_probe, screen};
 
 mod preview;
@@ -47,6 +48,11 @@ pub enum SettingsEvent {
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
+
+#[cfg(test)]
+pub(crate) fn has_row(key: &str) -> bool {
+    registry::shown().any(|(row, _)| row.key == key)
+}
 
 /// How many buttons the section list has.
 #[cfg(test)]
@@ -144,6 +150,13 @@ pub struct SettingsView {
     focus: FocusHandle,
     #[cfg(test)]
     footer: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+}
+
+fn take_name(list: &mut Vec<String>, saved: &[String], name: &str) {
+    list.retain(|h| h != name);
+    if saved.iter().any(|h| h == name) {
+        list.push(name.to_owned());
+    }
 }
 
 /// A check box that carries the name of its setting.
@@ -307,6 +320,62 @@ impl SettingsView {
 
     fn focus_search(&self, window: &mut Window, cx: &mut App) {
         self.search.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    pub(crate) fn take_bar_choice(
+        &mut self,
+        entry: &MenuEntry,
+        saved: &Settings,
+        cx: &mut Context<Self>,
+    ) {
+        match entry {
+            MenuEntry::Hide(item) | MenuEntry::Show { item, .. } => match *item {
+                BarItem::Top(item) => {
+                    for list in [
+                        &mut self.top_hidden,
+                        &mut self.settings.top_bar.hidden,
+                        &mut self.baseline.top_bar.hidden,
+                    ] {
+                        take_name(list, &saved.top_bar.hidden, name_of(item));
+                        *list = sections::layout::in_top_order(std::mem::take(list));
+                    }
+                }
+                BarItem::Status(name) => {
+                    for list in [
+                        &mut self.status_hidden,
+                        &mut self.settings.status_bar_hidden,
+                        &mut self.baseline.status_bar_hidden,
+                    ] {
+                        take_name(list, &saved.status_bar_hidden, name);
+                        *list = sections::status_bar::in_order(std::mem::take(list));
+                    }
+                }
+            },
+            MenuEntry::Toggle { setting, .. } => match setting {
+                Toggle::Ghosts => {
+                    self.ghosts.on = saved.ghosts.on;
+                    self.settings.ghosts.on = saved.ghosts.on;
+                    self.baseline.ghosts.on = saved.ghosts.on;
+                }
+                Toggle::Notifications => {
+                    self.notifications = saved.notifications;
+                    self.settings.notifications = saved.notifications;
+                    self.baseline.notifications = saved.notifications;
+                }
+                Toggle::Sounds => {
+                    self.sounds = saved.sounds;
+                    self.settings.sounds = saved.sounds;
+                    self.baseline.sounds = saved.sounds;
+                }
+                Toggle::ResultCards => {
+                    self.result_cards = saved.result_cards;
+                    self.settings.result_cards = saved.result_cards;
+                    self.baseline.result_cards = saved.result_cards;
+                }
+            },
+            MenuEntry::Open { .. } | MenuEntry::Separator => {}
+        }
+        cx.notify();
     }
 
     /// Validate and save atomically; emits `Saved` on success, shows inline errors otherwise.
@@ -505,6 +574,12 @@ impl SettingsView {
         {
             self.scroll.scroll_to_item(i + 1);
         }
+    }
+
+    /// Opens the section of the row, as a click in the list of sections does.
+    pub fn open_section_of(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_row(key, window, cx);
+        cx.notify();
     }
 
     fn setting_row(
@@ -764,12 +839,6 @@ impl SettingsView {
 
     pub fn scroll_to_y(&self, y: gpui::Pixels) {
         self.scroll.set_offset(gpui::point(px(0.0), y));
-    }
-
-    /// Opens the section of the row, as a click in the list of sections does.
-    pub fn open_section_of(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_row(key, window, cx);
-        cx.notify();
     }
 
     pub fn focus_row(&self, key: &str, window: &mut Window, cx: &mut App) {

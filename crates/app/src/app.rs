@@ -1,9 +1,7 @@
 //! Root view: owns Settings and the open Workspace and switches between screens.
 
 use std::cell::Cell;
-#[cfg(test)]
 use std::cell::RefCell;
-#[cfg(test)]
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -26,6 +24,7 @@ use kiln_core::ui_state::{
 use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::background;
+use crate::bar_menu::{self, BarMenu, MenuEntry};
 use crate::diff_sidebar::{DiffSidebar, ToggleDiffPanel};
 use crate::first_run::{FirstRunView, Opened};
 use crate::ghosts_panel::{GhostsEvent, GhostsPanel};
@@ -100,7 +99,8 @@ pub struct AppView {
     pub(crate) terminals: Option<Entity<TerminalArea>>,
     pub(crate) main_terminals: Option<Entity<TerminalWindow>>,
     pub(crate) top_drag: Option<top_bar::Drag>,
-    #[cfg(test)]
+    pub(crate) top_focus: Vec<FocusHandle>,
+    pub(crate) bar_menu: Entity<BarMenu>,
     pub(crate) top_bounds: Rc<RefCell<HashMap<top_bar::TopItem, gpui::Bounds<gpui::Pixels>>>>,
     #[cfg(test)]
     pub(crate) renders: usize,
@@ -144,7 +144,7 @@ pub struct AppView {
     /// Writes of the settings file from outside the Settings page.
     writes: Writes,
     _quit: Subscription,
-    _window_subs: [Subscription; 4],
+    _window_subs: [Subscription; 5],
     _subs: Vec<Subscription>,
     /// Shells are being looked at before the window closes.
     pub(crate) closing_window: bool,
@@ -207,7 +207,11 @@ impl AppView {
             ScreenKind::FirstRun
         };
         let mut seen = window.appearance();
+        let bar_menu = cx.new(BarMenu::new);
         let window_subs = [
+            cx.subscribe_in(&bar_menu, window, |this, _, entry, window, cx| {
+                this.choose_bar_entry(entry.clone(), window, cx);
+            }),
             cx.observe_window_bounds(window, Self::window_moved),
             // gpui also calls this once as the window opens, where nothing has changed.
             cx.observe_window_appearance(window, move |this: &mut Self, window, cx| {
@@ -245,7 +249,11 @@ impl AppView {
             sidebar: None,
             todo_panel: None,
             top_drag: None,
-            #[cfg(test)]
+            top_focus: top_bar::TOP_ITEMS
+                .iter()
+                .map(|_| cx.focus_handle().tab_index(0).tab_stop(true))
+                .collect(),
+            bar_menu,
             top_bounds: Default::default(),
             #[cfg(test)]
             renders: 0,
@@ -364,6 +372,9 @@ impl AppView {
             }
             if matches!(ev, AreaEvent::ShowDiff) {
                 this.set_diff_panel_collapsed(false, cx);
+            }
+            if let AreaEvent::BarChoice(entry) = ev {
+                this.choose_bar_entry(entry.clone(), window, cx);
             }
             if let AreaEvent::Folders(change) = ev {
                 this.save_folders(change.clone(), cx);
@@ -1183,6 +1194,32 @@ impl AppView {
         }
     }
 
+    pub(crate) fn choose_bar_entry(
+        &mut self,
+        entry: MenuEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let MenuEntry::Open { row, .. } = entry {
+            cx.defer(|cx| background::show(cx).detach());
+            self.open_settings(window, cx);
+            if let Some(page) = &self.settings_view {
+                page.update(cx, |p, cx| p.open_section_of(row, window, cx));
+            }
+            return;
+        }
+        let before = self.settings.clone();
+        self.change_settings(|s| bar_menu::apply(&entry, s), window, cx);
+        if self.settings != before
+            && let Some(page) = &self.settings_view
+        {
+            page.update(cx, |p, cx| p.take_bar_choice(&entry, &self.settings, cx));
+        }
+        if let Some(area) = &self.terminals {
+            area.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     pub(crate) fn change_settings(
         &mut self,
         f: impl FnOnce(&mut Settings),
@@ -1462,10 +1499,18 @@ impl Render for AppView {
                             }
                         }
                     })
+                    .when(actions.is_some(), |bar| {
+                        bar.child(self.with_top_menu(div().absolute().inset_0(), None, cx))
+                    })
                     .child(heading)
                     .children(actions),
             )
-            .child(div().flex_1().min_h_0().child(body));
+            .child(div().flex_1().min_h_0().child(body))
+            .child(self.bar_menu.clone());
+        if self.bar_menu.read(cx).is_open() {
+            let settings = self.settings.clone();
+            self.bar_menu.update(cx, |menu, _| menu.sync(settings));
+        }
         match &self.terminals {
             Some(area) => watch_input(root, area),
             None => root,
