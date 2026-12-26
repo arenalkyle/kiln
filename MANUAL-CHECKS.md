@@ -508,6 +508,7 @@ Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a C
 
 1. **Bar and folders.** `cd` into a subfolder in a shell, then click **Claude**. Pass: a new numbered terminal types `claude` and it starts in that subfolder; `/exit` leaves the shell and removes the chip. Right-click **Shell**, "Choose folder..." opens the system picker and the shell starts there. Numbers in a detached window continue the count, and clicking one brings its terminal to that window when hidden.
 2. **Start box key.** With `claude` running in a terminal, press `Ctrl+Shift+K` (macOS `Cmd+Shift+K`). Pass: the start box opens for Claude with the keyboard in its filter, nothing reaches Claude, no terminal starts, and `Esc` gives the keyboard back to the terminal.
+3. **Title bar right click (Windows).** Right-click the empty title bar. Pass: only Kiln's bar list shows, not the system menu over it.
 ## 17.2 Diff sidebar
 
 1. With `claude` or a shell working in two repositories, open **Diff**. Pass: one group per repository; a change made in either shows within a few seconds.
