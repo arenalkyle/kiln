@@ -104,6 +104,7 @@ pub struct GraphView {
     /// The wheel is turning.
     wheeling: bool,
     wheel: u64,
+    wheeled: bool,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     /// What each grown box has grown by, in the graph's units.
     grown: HashMap<TicketId, f32>,
@@ -140,6 +141,7 @@ impl GraphView {
             spring: false,
             wheeling: false,
             wheel: 0,
+            wheeled: false,
             bounds: Rc::default(),
             grown: HashMap::new(),
             culled: HashSet::new(),
@@ -238,11 +240,14 @@ impl GraphView {
             h,
             inside,
         );
-        self.pan = Some((
+        let next = (
             into_view(x, placed.x * z, BOX_WIDTH * z, w),
             into_view(y, top, size, h),
-        ));
-        self.spring = true;
+        );
+        if next != (x, y) {
+            self.pan = Some(next);
+            self.spring = true;
+        }
     }
 
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -333,6 +338,7 @@ impl GraphView {
             );
             let turn = if dy == 0.0 { dx } else { dy };
             self.zoom_at(self.zoom * ZOOM_STEP.powf(turn / WHEEL_LINE), at, cx);
+            self.wheeled = true;
             return;
         }
         let (x, y) = self.pan.unwrap_or_else(|| self.start());
@@ -701,8 +707,12 @@ impl Render for GraphView {
             let lost = !self.expanded(id, cx) && frame.contains_focused(window, cx);
             lost.then(|| self.boxes.get(id).cloned()).flatten()
         });
+        let wheeled = std::mem::take(&mut self.wheeled);
         if let Some(head) = hidden {
             window.focus(&head, cx);
+            if wheeled {
+                self.last_focused = Some(head);
+            }
         }
 
         let focused = self.focused(window, cx);
@@ -917,6 +927,10 @@ impl GraphView {
         let (from, size) = span(self.grown.get(ticket).copied().unwrap_or_default());
         let top = y + (b.y + from) * self.zoom;
         top >= 0.0 && top + size * self.zoom <= self.size().1
+    }
+
+    pub(crate) fn origin(&self) -> Point<Pixels> {
+        self.bounds.get().origin
     }
 
     pub(crate) fn pan(&self) -> (f32, f32) {

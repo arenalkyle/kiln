@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
-    ScrollEvent, point, px,
+    Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    ScrollDelta, ScrollEvent, point, px,
 };
 use gpui_component::{Theme, ThemeMode};
 use kiln_core::Workspace;
@@ -577,6 +577,41 @@ fn focus_in_a_hidden_box_moves_to_its_head() {
 }
 
 #[test]
+fn a_wheel_zoom_that_hides_a_focused_button_keeps_the_pointed_place() {
+    let mut h = Harness::new("graph-wheel-lost");
+    let (_, graph) = open_graph(&mut h);
+    grow_second(&mut h, &graph);
+    super::settings::resize(&mut h, 1000.0, 200.0);
+    rest(&mut h);
+    h.press("tab");
+    rest(&mut h);
+    let (origin, before, zoom) = graph.read_with(&h.cx, |g, _| (g.origin(), g.pan(), g.zoom()));
+    send(
+        &mut h,
+        PlatformInput::Scroll(ScrollEvent {
+            position: point(origin.x + px(40.0), origin.y + px(1.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-40.0))),
+            modifiers: Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+            ..ScrollEvent::default()
+        }),
+    );
+    rest(&mut h);
+    let (after, out) = graph.read_with(&h.cx, |g, _| (g.pan(), g.zoom()));
+    assert!(out < zoom);
+    let anchored = 1.0 - (1.0 - before.1) * out / zoom;
+    assert!(
+        (after.1 - anchored).abs() < 0.5,
+        "{after:?}, not {anchored}"
+    );
+    let head = h.update(|window, cx| graph.read(cx).head_focused(window));
+    assert_eq!(head.as_deref(), Some("kiln-1.2"));
+    h.finish();
+}
+
+#[test]
 fn a_focused_button_off_screen_is_brought_into_view() {
     for (name, height) in [("graph-foot", 280.0), ("graph-foot-tall", 200.0)] {
         let mut h = Harness::new(name);
@@ -713,6 +748,19 @@ fn a_graph_tab_comes_back_with_its_pull_request_box() {
         area.read_with(&h.cx, |a, _| {
             a.focused_tab().and_then(|t| t.spec.graph).as_deref() == Some("kiln-1")
         })
+    });
+    let graph = area
+        .read_with(&h.cx, |a, _| {
+            a.focused_tab()
+                .and_then(|t| a.graph_view(t.terminal).cloned())
+        })
+        .expect("graph view");
+    h.wait_for("the pull request's box again", |h| {
+        h.cx.advance_clock(Duration::from_secs(1));
+        h.settle();
+        graph
+            .read_with(&h.cx, |g, _| g.spot(&id("kiln-1.1.1")))
+            .is_some_and(|spot| spot.1 == 264.0)
     });
     h.finish();
 }
