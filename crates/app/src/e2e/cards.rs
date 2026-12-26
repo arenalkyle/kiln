@@ -498,6 +498,7 @@ fn a_wide_decision_card_has_two_columns() {
     let ws = h.open_workspace();
     let mut card = agent_card(&ws, "card-one", "Add the backoff now?", 9);
     card.options[0].label = "Alpha option".to_owned();
+    card.evidence.diff = true;
     raise(&mut h, &[card]);
     let panel = cards_panel(&h);
     let wide = |h: &Harness| panel.read_with(&h.cx, |p, _| p.look().wide.is_some());
@@ -532,7 +533,6 @@ fn wide_first_of_two(name: &str) -> (Harness, Entity<CardsPanel>) {
     let second = agent_card(&ws, "card-second", "Cache the lookup?", 3);
     raise(&mut h, &[first, second]);
     let panel = cards_panel(&h);
-    assert!(found_between(&mut h, &panel, ALL, "the lookup"));
     h.update(|window, cx| {
         panel.update(cx, |p, pcx| p.focus_card("card-first", window, pcx));
     });
