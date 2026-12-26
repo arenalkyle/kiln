@@ -6,7 +6,7 @@
 
 Kiln is a desktop app for running several [Claude Code](https://claude.com/claude-code) sessions side by side, on Windows, macOS and Linux. It shows what each one changed, what it is using, and when it needs you. Built in Rust with GPUI. Your data stays in plain markdown on your machine.
 
-[See what it looks like](https://claude.ai/artifact/AY7RkVyYG3LSpHb2KkwbHG) · [User guide](docs/USER_GUIDE.md) · [CLI](docs/CLI.md)
+[See what it looks like](docs/overview.html) · [User guide](docs/USER_GUIDE.md) · [CLI](docs/CLI.md)
 
 ![Two repositories' changes beside a Claude session](docs/screenshots/diff-sidebar-macos.png)
 

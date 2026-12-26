@@ -100,7 +100,8 @@ Paths are under `crates/` unless they start with `docs/` or `.`.
 - Panel widths: `AppView::columns` (`app/src/app.rs`), `arrange` (`app/src/panel_sides.rs`), `panel_order` (`core/src/ui_state.rs`).
 - Start box: `StartBox` (`app/src/start_box.rs`); its events are handled by `SessionBar`.
 - Session bar: `SessionBar` (`app/src/session_bar.rs`).
-- Ghosts button: id `toggle-ghosts` (`app/src/app.rs`), `set_ghosts_open`.
+- Ghosts button: id `toggle-ghosts` (`app/src/top_bar.rs`); `AppView::set_ghosts_open` (`app/src/app.rs`).
+- Result cards: handed in by `hand_in` (`core/src/result.rs`), stored as `ResultRecord` (`core/src/result_record.rs`), saved pages in `core/src/result_page.rs`; view model `app/src/result_view.rs`, drawing `app/src/cards_panel/result.rs`, wide view `app/src/wide_view.rs`, picture viewer `app/src/cards_panel/viewer.rs`.
 
 ## Tests
 

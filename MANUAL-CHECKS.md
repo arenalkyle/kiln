@@ -334,7 +334,7 @@ Setup: as for 7.1, with a Ticket that has at least two Sessions in a repository 
 Setup: a Workspace with a Ticket whose Working Doc (`tickets/<id>/doc.md`) has a few lines of your own text, a real Claude Code Session on it (Settings agent command `claude`), and a second Ticket to mention in a prompt so a drift card appears.
 
 1. **Cards are on by default.** Settings "Cards for finished Sessions" is on, and the Ticket detail shows "Result cards" checked. Uncheck the box and run a short Session to its end: no Info card appears. Quit and restart Kiln: it is still unchecked (`ticket_prefs.json` in the data folder). Check it again. Pass: no card while unchecked, setting persists.
-2. **Result card.** With the toggle on, run a Session that edits one file and ends (`/exit`). Within about five seconds the status bar's "info" chip counts one more card. Open it: an Info card titled `Session <id> finished: <ticket>` shows the first three lines of the agent's last message, a facts line (`Duration ..., 1 file changed (+n -n), exit 0`), "Show full", "Attach to Working Doc", "Got it" and "Open". A Session that changed nothing says `no code changes`. Pass: the message matches the end of the terminal.
+2. **Result card.** With the toggle on, run a Session that edits one file and ends (`/exit`). Within about five seconds there is one more info card (the status bar's card button opens it). The card is titled with the first line of the agent's last message, shows the rest of it and a facts line with `1 file +N -M`, and has the buttons "Got it", "Open diff", "Attach to Working Doc", "Save as page" and "Show Session". A Session that changed nothing shows the agent's last message and a facts line saying `no code changes`. Pass: the file and the message match the terminal.
 3. **Panel behaviour.** The panel sits above the chip it was opened from, scrolls with many cards, lists Decisions before Info (newest first), and the All / Decisions / Info buttons filter. Open a Ticket in the sidebar: "Only <id>" appears and narrows the list. "Show resolved" lists dismissed and attached cards dimmed. Click in a terminal: the popover stays open until you click the badge or press Esc inside it. Pass: it never covers the toolbar buttons, and a closed popover never blocks typing in a terminal.
 4. **Keyboard.** Open the panel: the first card has the focus ring. Tab moves between cards and buttons, Enter on a focused card picks a Decision's first option or dismisses an Info card (never attaches), Enter on a focused button presses it, Esc closes "Show full" first, then the popover.
 5. **Expand.** "Show full" shows the whole message inline (lists, code and links render as in the Working Doc viewer); "Show less" condenses it again. A Decision card (drift) shows its body up to eight lines.
@@ -913,6 +913,24 @@ On an iPhone (the app on the home screen) and on an Android phone, paired with t
 - [ ] A permission prompt, a question, a failed Ghost and a ready pull request each arrive once, naming only the kind and the Ticket ID.
 - [ ] Answer one on the PC: its notification goes when the next one arrives or the app is opened.
 - [ ] Nothing arrives while you type or move the mouse in Kiln, while Kiln is muted, or for a kind switched off in Settings.
+- [ ] Push has never been tried on a real phone: turn notifications on, lock the phone, leave the PC and raise a card. A notification appears on the lock screen. If none does, note the phone and browser.
 ## Top bar
 
 - [ ] Drag a top bar button along the bar: the others make room without flickering, **Esc** puts them back, and letting go outside the window or switching windows mid-drag saves nothing. With a Ghost working, the dot on **Ghosts** reads as moving.
+
+## Cards, bars, panels, Ghosts and speed
+
+Looks and real-service checks that no test can make.
+
+- [ ] **A Ghost uses your own setup (R-G1).** Allow one real Ticket whose work calls for one of your personal skills, in a repository where one of your hooks fires. In the run's log the skill is used and the hook ran.
+- [ ] **Parts of a tree's card (R-C7).** Run a Ghost tree of three parts, one of which fails. The card's **Parts** box lists failed and unfinished parts first, and one part unfolds at a time without the card jumping.
+- [ ] **Start box (R-S2).** Right-click **Claude** in the Session bar with one account, then with several, then in a window under 660 px wide. One account: a narrow box with no account list. Several: folders left, accounts right, each scrolling by itself. Narrow: one column. Search and Start stay on the top line.
+- [ ] **Only boxes with content (R-C8).** Look at a result card with only pictures and at one with an empty result. The first has one box; the second has the last message and one line of facts, with no empty box.
+- [ ] **Wide view and pictures (R-C9).** On a result card with a before and after pair, press **Wider**, press a picture to grow it, press again. The card grows in place, then the picture fills the window with a divider to drag; **Esc** goes back one step each time. A single picture opens alone; note whether its first press changes anything you can see.
+- [ ] **Decision card (R-C12).** Open a card with three options. The options read as a pick list, one is marked "default", the shortcuts stand on the buttons, and the chosen row alone shows what it gives up and gets. Note whether **Decline** wrapping to a second line is acceptable.
+- [ ] **Ghosts button (R-G5).** With two Ghosts working the top bar button shows the moving mark and 2; when they end it shows neither. **Stop all** in the panel stops the working ones only.
+- [ ] **Bar menus (R-B3).** Right-click, and press the menu key on, items of the top bar and of the status bar. Each shows Hide, its settings and the list of items.
+- [ ] **Status bar size (R-B5).** Drag the bar's top edge from 11 to 18 px, and try 12 and 18 in a narrow window. The text and the 5h and 7d bars grow, and items drop from the bar rather than overlap.
+- [ ] **Session bar marks (R-B7).** With entries numbered 1, 10 and 99 (or as high as you get), no status mark covers an icon or a number, and neither moves when a mark appears.
+- [ ] **Graph tab drawing (60.2).** Open a parent Ticket with a blocker as a graph and compare it with what you expect: parent on top, a row per level, a dashed arrow from the blocker.
+- [ ] **Stacked pull requests on a real repository (58.2).** In a test repository, allow two Tickets where B is blocked by A. A's branch is pushed and its pull request opened before B's, and B's is based on A's branch.
