@@ -956,6 +956,7 @@ fn a_part_row_unfolds_and_folds_from_the_keyboard() {
 fn the_ticket_link_closes_the_panel_only_when_the_ticket_opens() {
     let mut h = Harness::new("card-ticket");
     let ws = h.open_workspace();
+    h.enable_tickets();
     let ticket = create_ticket(&ws, "One", None).expect("Ticket").id.to_string();
     let linked = |id: &str, to: &str| {
         let mut card = Card::new(CardKind::Info, "Retries back off", workspace_key_of(&ws));
