@@ -5,6 +5,7 @@ use kiln_core::Settings;
 use kiln_core::settings::ThemeChoice;
 
 use super::sessions::area;
+use super::settings::release;
 use super::{Harness, ScreenKind};
 
 const SAVE_KEY: &str = if cfg!(target_os = "macos") {
@@ -74,6 +75,62 @@ fn theme_shell_and_status_items_apply_on_save() {
     let area = area(&mut h);
     let hidden = h.cx.update(|cx| area.read(cx).status_bar_hidden().to_vec());
     assert_eq!(hidden, ["tokens", "context"]);
+    h.finish();
+}
+
+#[test]
+fn the_status_bar_text_size_steps_and_saves() {
+    let mut h = Harness::new("settings-status-text");
+    h.open_workspace();
+    h.focus_app();
+    let open = |h: &mut Harness| {
+        h.press(crate::SETTINGS_KEY);
+        let page = h
+            .view
+            .read_with(&h.cx, |v, _| v.settings_view().cloned())
+            .expect("settings view");
+        h.update(|window, cx| {
+            page.update(cx, |p, cx| p.open_section_of("status_bar_text", window, cx));
+        });
+        h.settle();
+        h.update(|window, cx| {
+            page.update(cx, |p, cx| p.focus_row("status_bar_text", window, cx));
+        });
+        h.settle();
+        h.press("tab");
+        h.press("tab");
+        page
+    };
+    let space = |h: &mut Harness| {
+        h.press("space");
+        release(h, "space");
+    };
+    let save = |h: &mut Harness| {
+        h.press(SAVE_KEY);
+        h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
+        Settings::load_from(&h.dirs)
+            .expect("settings")
+            .status_bar_text
+    };
+
+    open(&mut h);
+    space(&mut h);
+    space(&mut h);
+    assert_eq!(save(&mut h), 14);
+
+    open(&mut h);
+    for _ in 0..4 {
+        space(&mut h);
+    }
+    assert_eq!(save(&mut h), 18);
+
+    open(&mut h);
+    space(&mut h);
+    assert_eq!(
+        save(&mut h),
+        12,
+        "at 18 \"+\" takes no focus, so the second stop is the reset"
+    );
     h.finish();
 }
 

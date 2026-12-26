@@ -47,6 +47,7 @@ use kiln_core::session::{
     Binding, PreparedSession, SessionId, SessionRecord, StartOptions, default_hook_path,
     prepare_session_opts, workspace_key_of,
 };
+use kiln_core::settings::DEFAULT_STATUS_BAR_TEXT;
 use kiln_core::terminal::{
     AgentPhase, GridSize, ShellSpec, SpawnSpec, TerminalHandle, TerminalId, TerminalService,
 };
@@ -170,6 +171,7 @@ pub enum AreaEvent {
     ShowSessionCard(String),
     /// The start box pinned a folder or started in one: Settings is to be written.
     Folders(FolderChange),
+    StatusBarText(u32),
 }
 
 /// What a Working Doc belongs to.
@@ -895,6 +897,12 @@ impl TerminalArea {
         self.context
             .as_ref()
             .map_or(&[], |(_, s)| s.status_bar_hidden.as_slice())
+    }
+
+    pub fn status_bar_text(&self) -> u32 {
+        self.context
+            .as_ref()
+            .map_or(DEFAULT_STATUS_BAR_TEXT, |(_, s)| s.status_bar_text)
     }
 
     pub fn default_spec(&self) -> TabSpec {

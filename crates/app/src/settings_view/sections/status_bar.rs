@@ -1,12 +1,16 @@
 //! Status bar items.
 
 use gpui::{Context, Div, SharedString, div, prelude::*};
+use gpui_component::Disableable;
+use gpui_component::button::Button;
 use gpui_component::checkbox::Checkbox;
+use kiln_core::settings::{STATUS_BAR_TEXT_MAX, STATUS_BAR_TEXT_MIN};
 
 use crate::settings_view::SettingsView;
 use crate::settings_view::registry::{Control, Part, Section, Setting};
 use crate::status_bar_model::{ITEMS, is_shown};
 use crate::tokens::{HIT_TARGET, space};
+use crate::ui::value_box;
 
 /// `hidden` in the order of the page, names this build does not know last, so that switching an
 /// item off and on again is no change.
@@ -30,6 +34,41 @@ impl SettingsView {
         self.status_hidden = in_order(std::mem::take(&mut self.status_hidden));
         cx.notify();
     }
+
+    pub(crate) fn take_status_text(&mut self, size: u32, cx: &mut Context<Self>) {
+        self.status_text = size;
+        self.settings.status_bar_text = size;
+        self.baseline.status_bar_text = size;
+        cx.notify();
+    }
+
+    fn step_status_text(&mut self, delta: i32, cx: &mut Context<Self>) {
+        self.status_text = self
+            .status_text
+            .saturating_add_signed(delta)
+            .clamp(STATUS_BAR_TEXT_MIN, STATUS_BAR_TEXT_MAX);
+        cx.notify();
+    }
+}
+
+fn draw_text_size(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .child(
+            Button::new("status-text-smaller")
+                .label("\u{2212}")
+                .disabled(view.status_text <= STATUS_BAR_TEXT_MIN)
+                .on_click(cx.listener(|this, _, _, cx| this.step_status_text(-1, cx))),
+        )
+        .child(value_box(format!("{} px", view.status_text), cx).ml(space::XS))
+        .child(
+            Button::new("status-text-larger")
+                .label("+")
+                .ml(space::XS)
+                .disabled(view.status_text >= STATUS_BAR_TEXT_MAX)
+                .on_click(cx.listener(|this, _, _, cx| this.step_status_text(1, cx))),
+        )
 }
 
 fn draw_items(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>) -> Div {
@@ -68,12 +107,22 @@ pub(in crate::settings_view) const SECTION: Section = Section {
                 }),
             }),
         },
-        Setting::hidden(
-            "status_bar_text",
-            "Status bar text size",
-            "The size of the status bar's text, 11 to 18 px.",
-            "12",
-            Part::Text,
-        ),
+        Setting {
+            key: "status_bar_text",
+            name: "Status bar text size",
+            description: "The size of the status bar's text, 11 to 18 px. Dragging the top edge of \
+                          the bar sets it too.",
+            default: "12 px",
+            changes: Part::Text,
+            control: Some(Control {
+                labelled: false,
+                draw: draw_text_size,
+                store: |view, s, _, _| s.status_bar_text = view.status_text,
+                reset: Some(|view, s, _, cx| {
+                    view.status_text = s.status_bar_text;
+                    cx.notify();
+                }),
+            }),
+        },
     ],
 };

@@ -13,43 +13,47 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, Entity, IntoElement, Pixels, Render, SharedString,
-    Window, canvas, deferred, div, prelude::*, px,
+    AnyElement, Bounds, ClickEvent, Context, CursorStyle, Div, Entity, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, SharedString, Window, canvas,
+    deferred, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme, Icon, IconNamed, Selectable as _, Sizable as _};
 use kiln_core::session::Binding;
+use kiln_core::settings::{DEFAULT_STATUS_BAR_TEXT, STATUS_BAR_TEXT_MAX, STATUS_BAR_TEXT_MIN};
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
 
 use crate::accounts_model::colour;
 use crate::activity_feed::ActivityFeed;
+use crate::app::DIVIDER_STRETCH;
 use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
 use crate::checks_panel::{self, CHECKS_WIDTH, ChecksPanel, RunEnds};
 use crate::live_card::{FRESH_LABEL, fresh_suggestion};
-use crate::motion::{IconSwap, grow, pulse};
+use crate::motion::{IconSwap, grow, pulse, rubber_clamp, settle};
 use crate::processes_panel::{PROCESSES_WIDTH, ProcessesPanel, button_label};
 use crate::start_box::account_label;
 use crate::status_bar_model::{
     self, Group, Level, RESET_PRIORITY, Segment, SegmentKey, Tone, fit, level,
 };
-use crate::terminal_area::{TerminalArea, doc_target};
+use crate::terminal_area::{AreaEvent, TerminalArea, doc_target};
 use crate::terminal_header::Header;
 use crate::ticker_model::{Arrivals, CardButton, TickerAction, TickerItem, card_button};
-use crate::tokens::{self, HIT_TARGET, radius, space, text};
+use crate::tokens::{self, HIT_TARGET, radius, space};
 use crate::ui::{Pulses, paint_probe};
 use crate::usage_panel::{USAGE_WIDTH, UsagePanel};
 
 /// Height of the strip: a row of buttons as tall as the hit target, and its border.
-pub const STRIP_HEIGHT: f32 = 32.0;
+const STRIP_HEIGHT: f32 = 32.0;
+const HANDLE_HEIGHT: f32 = 4.0;
 /// Least room between the card panel and the ends of the strip.
 const PANEL_MARGIN: f32 = 8.0;
 /// How often the time until a limit resets is redrawn.
 const COUNTDOWN_EVERY: Duration = Duration::from_secs(30);
 /// Estimated width of one character of the bar's text, for deciding what fits.
 const CHAR_WIDTH: f32 = 6.2;
-const METER_WIDTH: f32 = 36.0;
+const METER_WIDTH: f32 = 72.0;
 const METER_HEIGHT: f32 = 6.0;
 const BOX_HEIGHT: f32 = 22.0;
 /// The check button goes after the usage figures and before the Ticket buttons.
@@ -113,6 +117,16 @@ pub struct Ticker {
     run_ends: RunEnds,
     /// The account of the Session focused last, whose figures a shell or file leaves standing.
     account: RefCell<Option<String>>,
+    resize: Option<Resize>,
+    resize_over: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Resize {
+    from_y: Pixels,
+    from_height: f32,
+    from_size: u32,
+    size: u32,
 }
 
 /// The width of the edge in an account's colour.
@@ -135,6 +149,7 @@ const CARDS: &str = "cards";
 
 /// The key of the strip itself in `bounds`.
 const STRIP: &str = "strip";
+const RESIZE: &str = "status-resize";
 
 /// Records where the parent, which must be `relative()`, was painted.
 pub(crate) fn measure(
@@ -215,6 +230,8 @@ impl Ticker {
             checks,
             run_ends: RunEnds::default(),
             account: RefCell::default(),
+            resize: None,
+            resize_over: 0.0,
             usage,
             opener: TOKENS,
             area,
@@ -270,6 +287,56 @@ impl Ticker {
     #[cfg(test)]
     pub fn painted(&self, key: &str) -> Option<Bounds<Pixels>> {
         self.bounds.borrow().get(key).copied()
+    }
+
+    fn size(&self, cx: &gpui::App) -> u32 {
+        self.resize
+            .map_or_else(|| self.area.read(cx).status_bar_text(), |r| r.size)
+    }
+
+    fn save_size(&self, size: u32, cx: &mut Context<Self>) {
+        self.area
+            .update(cx, |_, acx| acx.emit(AreaEvent::StatusBarText(size)));
+    }
+
+    fn start_resize(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.resize_over = 0.0;
+        if ev.click_count == 2 {
+            self.resize = None;
+            self.save_size(DEFAULT_STATUS_BAR_TEXT, cx);
+        } else {
+            let size = self.size(cx);
+            self.resize = Some(Resize {
+                from_y: ev.position.y,
+                from_height: strip_height(size),
+                from_size: size,
+                size,
+            });
+        }
+        cx.notify();
+    }
+
+    fn drag_resize(&mut self, y: Pixels, cx: &mut Context<Self>) {
+        if let Some(resize) = &mut self.resize {
+            let height = resize.from_height + (resize.from_y - y).as_f32();
+            let size = text_for_height(height);
+            let over = stretch(height);
+            if size != resize.size || (over - self.resize_over).abs() > f32::EPSILON {
+                resize.size = size;
+                self.resize_over = over;
+                cx.notify();
+            }
+        }
+    }
+
+    fn end_resize(&mut self, cx: &mut Context<Self>) {
+        if let Some(resize) = self.resize.take() {
+            self.resize_over = 0.0;
+            if resize.size != resize.from_size {
+                self.save_size(resize.size, cx);
+            }
+            cx.notify();
+        }
     }
 
     /// The focused pane's terminal; `None` when its tab is a document, diff or file.
@@ -420,20 +487,86 @@ fn place_label(place: Place, f: &Focused) -> Option<String> {
 /// Longest a Ticket name may get.
 const PLACE_MAX: f32 = 220.0;
 
-fn text_width(text: &str) -> f32 {
+fn scale(size: u32) -> f32 {
+    #[allow(clippy::cast_precision_loss, reason = "a text size")]
+    let size = size as f32;
+    size / DEFAULT_STATUS_BAR_TEXT as f32
+}
+
+pub fn strip_height(text: u32) -> f32 {
+    STRIP_HEIGHT * scale(text)
+}
+
+pub fn meter_width(text: u32) -> f32 {
+    METER_WIDTH * scale(text)
+}
+
+fn text_for_height(height: f32) -> u32 {
+    let size = height * DEFAULT_STATUS_BAR_TEXT as f32 / STRIP_HEIGHT;
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to a text size before the cast"
+    )]
+    let size = size
+        .round()
+        .clamp(STATUS_BAR_TEXT_MIN as f32, STATUS_BAR_TEXT_MAX as f32) as u32;
+    size
+}
+
+fn stretch(height: f32) -> f32 {
+    let (min, max) = (
+        strip_height(STATUS_BAR_TEXT_MIN),
+        strip_height(STATUS_BAR_TEXT_MAX),
+    );
+    rubber_clamp(height, min, max, DIVIDER_STRETCH) - height.clamp(min, max)
+}
+
+pub(crate) fn button_height(size: u32) -> Pixels {
+    HIT_TARGET * scale(size).max(1.0)
+}
+
+fn icon_side(size: u32) -> Pixels {
+    px(ICON_WIDTH * scale(size))
+}
+
+pub(crate) fn bar_content(size: u32, icon: Option<Icon>, label: Option<SharedString>) -> Div {
+    #[allow(clippy::cast_precision_loss, reason = "a text size")]
+    let text = px(size as f32);
+    div()
+        .flex()
+        .items_center()
+        .gap(space::XS)
+        .min_w_0()
+        .whitespace_nowrap()
+        .text_size(text)
+        .children(icon.map(|icon| icon.size(icon_side(size))))
+        .children(label.map(|label| {
+            div()
+                .min_w_0()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label)
+        }))
+}
+
+fn text_width(text: &str, size: u32) -> f32 {
     // Display-sized counts.
     #[allow(clippy::cast_precision_loss)]
     let chars = text.chars().count() as f32;
-    chars * CHAR_WIDTH
+    chars * CHAR_WIDTH * scale(size)
 }
 
 impl Ticker {
     /// A button with an action of the focused terminal's Session. The folder and branch are on
     /// the line above the terminal.
-    fn render_place(&self, place: Place, label: String, f: &Focused) -> AnyElement {
+    fn render_place(&self, place: Place, label: String, f: &Focused, size: u32) -> AnyElement {
         let id = f.id.0;
         let key = SharedString::from(format!("status-{place:?}-{id}"));
-        let button = Button::new(key).xsmall().h(HIT_TARGET).max_w(px(PLACE_MAX));
+        let button = Button::new(key)
+            .xsmall()
+            .h(button_height(size))
+            .max_w(px(PLACE_MAX * scale(size)));
         let button = if place == Place::Doc {
             button.outline()
         } else {
@@ -443,8 +576,10 @@ impl Ticker {
         let html = f.header.html_doc.clone();
         let window_id = self.window;
         let area = self.area.clone();
+        let label = SharedString::from(label);
         button
-            .label(label)
+            .child(bar_content(size, None, Some(label.clone())))
+            .accessibility_label(label)
             .on_click(move |_: &ClickEvent, _, cx| {
                 let Some(binding) = binding.clone() else {
                     return;
@@ -484,7 +619,12 @@ impl Ticker {
     }
 }
 
-pub(crate) fn meter_bar(p: u32, theme: &gpui_component::Theme) -> impl IntoElement {
+pub(crate) fn meter_bar(
+    p: u32,
+    width: f32,
+    height: f32,
+    theme: &gpui_component::Theme,
+) -> impl IntoElement {
     let color = match level(p) {
         Level::Normal => theme.success,
         Level::Warning => theme.warning,
@@ -492,11 +632,11 @@ pub(crate) fn meter_bar(p: u32, theme: &gpui_component::Theme) -> impl IntoEleme
     };
     // Over the limit reads as full.
     #[allow(clippy::cast_precision_loss)]
-    let filled = METER_WIDTH * p.min(100) as f32 / 100.0;
+    let filled = width * p.min(100) as f32 / 100.0;
     div()
         .flex_none()
-        .w(px(METER_WIDTH))
-        .h(px(METER_HEIGHT))
+        .w(px(width))
+        .h(px(height))
         .rounded_full()
         .bg(theme.border)
         .child(div().h_full().w(px(filled)).rounded_full().bg(color))
@@ -504,7 +644,12 @@ pub(crate) fn meter_bar(p: u32, theme: &gpui_component::Theme) -> impl IntoEleme
 
 /// At `let at = if boxed { 1 } else { parts.len() };`: In a box the meter is between the label and
 /// the percentage.
-fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme) -> AnyElement {
+fn render_segment(
+    segment: &Segment,
+    reset: bool,
+    size: u32,
+    theme: &gpui_component::Theme,
+) -> AnyElement {
     let text_color = tokens::status_bar(segment.key.tone(segment.level), theme);
     let boxed = segment.key.boxed();
     let dark = theme.mode.is_dark();
@@ -532,13 +677,14 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
         let edge = div()
             .flex_none()
             .w(px(EDGE_WIDTH))
-            .h(px(METER_HEIGHT * 2.0))
+            .h(px(METER_HEIGHT * 2.0 * scale(size)))
             .bg(edge);
         parts.insert(0, edge.into_any_element());
     }
     if let Some(p) = segment.meter {
         let at = if boxed { 1 } else { parts.len() };
-        parts.insert(at.min(parts.len()), meter_bar(p, theme).into_any_element());
+        let meter = meter_bar(p, meter_width(size), METER_HEIGHT * scale(size), theme);
+        parts.insert(at.min(parts.len()), meter.into_any_element());
     }
     for at in (1..=rules_within(segment)).rev() {
         parts.insert(
@@ -546,7 +692,7 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
             div()
                 .flex_none()
                 .w(px(1.0))
-                .h(px(METER_HEIGHT * 2.0))
+                .h(px(METER_HEIGHT * 2.0 * scale(size)))
                 .bg(theme.border)
                 .into_any_element(),
         );
@@ -557,10 +703,9 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
         .items_center()
         .gap(space::XS)
         .whitespace_nowrap()
-        .text_size(text::SMALL)
         .text_color(text_color)
         .when(boxed, |d| {
-            d.h(px(BOX_HEIGHT))
+            d.h(px(BOX_HEIGHT * scale(size)))
                 .px(space::XS)
                 .border_1()
                 .border_color(theme.border)
@@ -588,10 +733,14 @@ fn rules_within(s: &Segment) -> usize {
 /// The width a segment takes without its reset time, its gap included.
 ///
 /// At `SegmentKey::TokensToday | SegmentKey::Models => …`: The button round the group.
-fn segment_width(s: &Segment) -> f32 {
+fn segment_width(s: &Segment, size: u32) -> f32 {
     let inner = space::XS.as_f32();
-    let parts: f32 = s.parts.iter().map(|p| text_width(&p.text) + inner).sum();
-    let meter = s.meter.map_or(0.0, |_| METER_WIDTH + inner);
+    let parts: f32 = s
+        .parts
+        .iter()
+        .map(|p| text_width(&p.text, size) + inner)
+        .sum();
+    let meter = s.meter.map_or(0.0, |_| meter_width(size) + inner);
     let frame = match s.key {
         k if k.boxed() => 2.0 * inner + 2.0,
         SegmentKey::TokensToday | SegmentKey::Models => 2.0 * inner + 2.0,
@@ -611,6 +760,7 @@ impl Ticker {
         shown: &[(&Segment, bool)],
         mut fresh: Option<AnyElement>,
         theme: &gpui_component::Theme,
+        size: u32,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let open = self.usage.read(cx).is_open();
@@ -621,14 +771,14 @@ impl Ticker {
                     div()
                         .flex_none()
                         .w(px(1.0))
-                        .h(px(BOX_HEIGHT))
+                        .h(px(BOX_HEIGHT * scale(size)))
                         .bg(theme.border)
                         .into_any_element(),
                 );
             }
             let items = group
                 .iter()
-                .map(|(s, reset)| render_segment(s, *reset, theme));
+                .map(|(s, reset)| render_segment(s, *reset, size, theme));
             let (key, name): (&'static str, _) = match group[0].0.key.group() {
                 Group::Tokens => (TOKENS, "Tokens today: show the usage table"),
                 Group::Models => (MODELS, "The focused Session's model: show the usage table"),
@@ -652,7 +802,7 @@ impl Ticker {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .h(HIT_TARGET)
+                    .h(button_height(size))
                     .px(space::XS)
                     .rounded(radius::MD)
                     .border_1()
@@ -699,6 +849,7 @@ impl Ticker {
         session: String,
         scope: bool,
         changed: bool,
+        size: u32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -710,7 +861,10 @@ impl Ticker {
             SharedString::from(format!("checks-icon-{session}")),
             SharedIcon(label.mark.icon()),
         )
-        .color(label.mark.color(&theme));
+        .color(label.mark.color(&theme))
+        .size(icon_side(size));
+        #[allow(clippy::cast_precision_loss, reason = "a text size")]
+        let text = px(size as f32);
         div()
             .id(CHECKS)
             .role(gpui::accesskit::Role::Button)
@@ -720,7 +874,7 @@ impl Ticker {
             .flex()
             .items_center()
             .gap(space::XS)
-            .h(HIT_TARGET)
+            .h(button_height(size))
             .px(space::SM)
             .rounded(radius::MD)
             .border_1()
@@ -730,7 +884,7 @@ impl Ticker {
                 gpui::transparent_black()
             })
             .whitespace_nowrap()
-            .text_size(text::SMALL)
+            .text_size(text)
             .when(label.muted, |d| d.text_color(theme.muted_foreground))
             .cursor_pointer()
             .hover(move |d| d.bg(hover))
@@ -766,7 +920,12 @@ impl Ticker {
 impl Ticker {
     /// The one card button, always there: it opens the card panel on what is most urgent, and
     /// closes it.
-    fn render_cards_button(&self, card: CardButton, cx: &mut Context<Self>) -> AnyElement {
+    fn render_cards_button(
+        &self,
+        card: CardButton,
+        size: u32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let panel = self.cards_panel.read(cx);
         let open = panel.is_open(cx) && panel.origin() == Some(CARDS);
@@ -778,8 +937,12 @@ impl Ticker {
         } = card;
         let button = Button::new(CARDS)
             .small()
-            .h(HIT_TARGET)
-            .icon(Icon::empty().path("icons/inbox.svg"))
+            .h(button_height(size))
+            .child(bar_content(
+                size,
+                Some(Icon::empty().path("icons/inbox.svg")),
+                text.clone().map(SharedString::from),
+            ))
             .selected(open)
             .tooltip(name.clone())
             .accessibility_label(name)
@@ -796,10 +959,10 @@ impl Ticker {
             button.outline()
         };
         let button = match text {
-            Some(text) => button.label(text).when(!emphasis, |b| {
+            Some(_) => button.when(!emphasis, |b| {
                 b.text_color(tokens::status_bar(Tone::Status, &theme))
             }),
-            None => button.w(HIT_TARGET),
+            None => button.w(button_height(size)).px_0(),
         };
         div()
             .flex_none()
@@ -819,13 +982,18 @@ impl Ticker {
     }
 
     /// Opens the activity log, and closes it again.
-    fn render_activity(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_activity(&self, size: u32, cx: &mut Context<Self>) -> AnyElement {
         let button = Button::new(ACTIVITY)
             .ghost()
             .small()
-            .w(HIT_TARGET)
-            .h(HIT_TARGET)
-            .icon(Icon::empty().path("icons/history.svg"))
+            .w(button_height(size))
+            .h(button_height(size))
+            .px_0()
+            .child(bar_content(
+                size,
+                Some(Icon::empty().path("icons/history.svg")),
+                None,
+            ))
             .selected(self.feed.read(cx).is_open())
             .tooltip("Activity")
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -853,12 +1021,14 @@ impl Ticker {
 
 impl Ticker {
     /// Opens the list of what was left running, and closes it again.
-    fn render_running(&self, label: String, cx: &mut Context<Self>) -> AnyElement {
+    fn render_running(&self, label: String, size: u32, cx: &mut Context<Self>) -> AnyElement {
+        let label = SharedString::from(label);
         let button = Button::new(RUNNING)
             .ghost()
             .small()
-            .h(HIT_TARGET)
-            .label(label)
+            .h(button_height(size))
+            .child(bar_content(size, None, Some(label.clone())))
+            .accessibility_label(label)
             .selected(self.processes.read(cx).is_open())
             .tooltip("What the Sessions left running")
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -942,6 +1112,8 @@ impl Render for Ticker {
             .filter(|_| self.shows("running", cx));
         let list_open = self.processes.read(cx).is_open();
         let theme = cx.theme().clone();
+        let size = self.size(cx);
+        let height = button_height(size).as_f32();
 
         let mut places: Vec<(Place, String)> = focused.as_ref().map_or_else(Vec::new, |f| {
             [Place::Ticket, Place::Link, Place::DocSource, Place::Doc]
@@ -954,26 +1126,27 @@ impl Render for Ticker {
         let widths: Vec<(u8, f32)> = places
             .iter()
             .map(|(p, text)| {
-                let width = (text_width(text) + 2.0 * gap).min(PLACE_MAX);
+                let width = (text_width(text, size) + 2.0 * gap).min(PLACE_MAX * scale(size));
                 (p.priority(), width + gap)
             })
             .chain(
                 segments
                     .iter()
-                    .map(|s| (s.key.priority(), segment_width(s))),
+                    .map(|s| (s.key.priority(), segment_width(s, size))),
             )
             .chain(segments.iter().map(|s| {
-                let width = s.reset.as_ref().map_or(0.0, |r| text_width(r));
+                let width = s.reset.as_ref().map_or(0.0, |r| text_width(r, size));
                 (RESET_PRIORITY, width + space::XS.as_f32())
             }))
-            .chain(activity.then(|| (ACTIVITY_PRIORITY, HIT_TARGET.as_f32() + gap)))
+            .chain(activity.then_some((ACTIVITY_PRIORITY, height + gap)))
             .chain(check.iter().flat_map(|(label, _)| {
-                let part = |p: &Option<String>| p.as_ref().map_or(0.0, |t| text_width(t));
+                let part = |p: &Option<String>| p.as_ref().map_or(0.0, |t| text_width(t, size));
                 let stale = label
                     .changed
                     .as_ref()
-                    .map_or(0.0, |_| text_width(checks_panel::STALE_SHORT));
-                let button = text_width(&label.result) + stale + ICON_WIDTH + 3.0 * gap;
+                    .map_or(0.0, |_| text_width(checks_panel::STALE_SHORT, size));
+                let button =
+                    text_width(&label.result, size) + stale + icon_side(size).as_f32() + 3.0 * gap;
                 [
                     (CHECKS_PRIORITY, button),
                     (SCOPE_PRIORITY, part(&label.scope) + space::XS.as_f32()),
@@ -981,7 +1154,7 @@ impl Render for Ticker {
                 ]
             }))
             .chain(fresh.iter().map(|_| {
-                let width = text_width(FRESH_LABEL) + HIT_TARGET.as_f32() + 4.0 * gap;
+                let width = text_width(FRESH_LABEL, size) + height + 4.0 * gap;
                 (SegmentKey::Context.priority(), width)
             }))
             .collect();
@@ -994,12 +1167,12 @@ impl Render for Ticker {
             .borrow()
             .get(STRIP)
             .map_or(f32::MAX, |b| b.size.width.as_f32());
-        let button_width = card.text.as_ref().map_or(HIT_TARGET.as_f32(), |t| {
-            text_width(t) + ICON_WIDTH + 4.0 * gap
+        let button_width = card.text.as_ref().map_or(height, |t| {
+            text_width(t, size) + icon_side(size).as_f32() + 4.0 * gap
         });
         let available = width - (button_width + gap) - 3.0 * gap - rules;
         let (compact, shown) = if fresh.is_some() {
-            fit_fresh(&widths, 2.0 * HIT_TARGET.as_f32() + gap, available)
+            fit_fresh(&widths, 2.0 * height + gap, available)
         } else {
             (false, fit(&widths, available))
         };
@@ -1011,8 +1184,17 @@ impl Render for Ticker {
         let fresh = fresh
             .filter(|_| fresh_shown == [true])
             .map(|(offer, session)| {
-                fresh_suggestion("bar", &session, offer, &self.area, self.window, compact)
-                    .into_any_element()
+                let area = &self.area;
+                fresh_suggestion(
+                    "bar",
+                    &session,
+                    offer,
+                    area,
+                    self.window,
+                    compact,
+                    Some(size),
+                )
+                .into_any_element()
             });
 
         let cluster = || {
@@ -1029,23 +1211,23 @@ impl Render for Ticker {
             match &focused {
                 _ if !*shown => {}
                 _ if place == Place::Running => running = Some(label),
-                Some(f) => left.push(self.render_place(place, label, f)),
+                Some(f) => left.push(self.render_place(place, label, f, size)),
                 None => {}
             }
         }
         let log_left = self.anchor_of(CHECKS, CHECKS_WIDTH);
         self.bounds.borrow_mut().remove(CHECKS);
         if let (Some((label, session)), [true, scope, changed]) = (check, check_shown) {
-            left.push(self.render_checks(&label, session, *scope, *changed, cx));
+            left.push(self.render_checks(&label, session, *scope, *changed, size, cx));
         }
         self.bounds.borrow_mut().remove(ACTIVITY);
         if activity_shown == [true] {
-            left.push(self.render_activity(cx));
+            left.push(self.render_activity(size, cx));
         }
         let list_left = self.anchor_of(RUNNING, PROCESSES_WIDTH);
         self.bounds.borrow_mut().remove(RUNNING);
         if let Some(label) = running {
-            left.push(self.render_running(label, cx));
+            left.push(self.render_running(label, size, cx));
         }
         let right: Vec<(&Segment, bool)> = segments
             .iter()
@@ -1057,7 +1239,7 @@ impl Render for Ticker {
         for key in [TOKENS, MODELS] {
             self.bounds.borrow_mut().remove(key);
         }
-        let right = self.render_usage(&right, fresh, &theme, cx);
+        let right = self.render_usage(&right, fresh, &theme, size, cx);
         let table = grow("usage-grow", open, true, self.usage.clone(), window, cx).map(|wipe| {
             let place = div().absolute().bottom_full();
             let place = match left_of {
@@ -1103,7 +1285,7 @@ impl Render for Ticker {
         let measure_strip = canvas(
             move |b, window, _| {
                 let old = strip_bounds.borrow_mut().insert(STRIP.into(), b);
-                if old.is_none_or(|o| o.size.width != b.size.width) {
+                if old.is_none_or(|o| o.size != b.size) {
                     window.on_next_frame(move |_, cx| {
                         let _ = view.update(cx, |_, cx| cx.notify());
                     });
@@ -1112,18 +1294,72 @@ impl Render for Ticker {
             |_, _, _, _| {},
         )
         .absolute()
-        .top_0()
+        .top(px(-1.0))
+        .bottom_0()
         .left_0()
-        .size_full();
+        .w_full();
+        let (moved, released) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let follow_pointer = canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let held = ev.pressed_button == Some(MouseButton::Left);
+                        let _ = moved.update(cx, |t, cx| {
+                            if held {
+                                t.drag_resize(ev.position.y, cx);
+                            } else {
+                                t.end_resize(cx);
+                            }
+                        });
+                    }
+                });
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                    if phase.capture() && ev.button == MouseButton::Left {
+                        let _ = released.update(cx, |t, cx| {
+                            t.drag_resize(ev.position.y, cx);
+                            t.end_resize(cx);
+                        });
+                    }
+                });
+            },
+        )
+        .absolute();
+        let handle = div()
+            .id(RESIZE)
+            .debug_selector(|| RESIZE.into())
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(px(HANDLE_HEIGHT))
+            .occlude()
+            .cursor(CursorStyle::ResizeUpDown)
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new("Drag to resize, double-click to reset")
+                    .build(window, cx)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.start_resize(ev, cx);
+                }),
+            )
+            .child(measure(&self.bounds, RESIZE.into()));
+        #[allow(clippy::cast_precision_loss, reason = "a text size")]
+        let text = px(size as f32);
+        let stretch = settle("status-stretch", self.resize_over, window, cx);
         let strip = div()
             .id("ticker")
             .relative()
             .flex_none()
             .w_full()
-            .h(px(STRIP_HEIGHT))
+            .h(px((strip_height(size) + stretch).max(0.0)))
             .flex()
             .items_center()
             .overflow_hidden()
+            .text_size(text)
             .border_t_1()
             .border_color(theme.border)
             .text_color(theme.foreground)
@@ -1135,14 +1371,16 @@ impl Render for Ticker {
                 let places = places.child(measure(&self.bounds, "places".into()));
                 places
             }))
-            .child(self.render_cards_button(card, cx))
+            .child(self.render_cards_button(card, size, cx))
             .child(div().flex_1().min_w_0())
             .children((!right.is_empty()).then(|| {
                 cluster()
                     .relative()
                     .children(right)
                     .child(measure(&self.bounds, USAGE.into()))
-            }));
+            }))
+            .child(handle)
+            .child(follow_pointer);
         div()
             .relative()
             .w_full()
@@ -1212,9 +1450,71 @@ mod tests {
         let mut bare = tokens.clone();
         bare.key = SegmentKey::Models;
         let rules = 2.0 * (1.0 + space::XS.as_f32());
-        assert_eq!(segment_width(tokens), segment_width(&bare) + rules);
-        let item = [(tokens.key.priority(), segment_width(tokens))];
-        assert_eq!(fit(&item, segment_width(tokens)), [true]);
-        assert_eq!(fit(&item, segment_width(tokens) - 1.0), [false]);
+        assert_eq!(segment_width(tokens, 12), segment_width(&bare, 12) + rules);
+        let item = [(tokens.key.priority(), segment_width(tokens, 12))];
+        assert_eq!(fit(&item, segment_width(tokens, 12)), [true]);
+        assert_eq!(fit(&item, segment_width(tokens, 12) - 1.0), [false]);
+    }
+
+    #[test]
+    fn the_strip_and_meters_grow_with_the_text() {
+        assert!((strip_height(11) - 29.333).abs() < 0.001);
+        assert_eq!(strip_height(12), 32.0);
+        assert_eq!(strip_height(15), 40.0);
+        assert_eq!(strip_height(18), 48.0);
+    }
+
+    #[test]
+    fn the_limit_bars_are_72_px_at_the_default_size() {
+        assert_eq!([11, 12, 15, 18].map(meter_width), [66.0, 72.0, 90.0, 108.0]);
+    }
+
+    #[test]
+    fn a_drag_snaps_to_whole_text_sizes_and_stops_at_the_limits() {
+        let heights = [strip_height(10), strip_height(40), 38.0, 39.0];
+        assert_eq!(heights.map(text_for_height), [11, 18, 14, 15]);
+    }
+
+    #[test]
+    fn a_bigger_bar_drops_items_in_the_same_order() {
+        let segment = |key, text: &str, meter| Segment {
+            key,
+            parts: vec![status_bar_model::Part {
+                text: text.to_owned(),
+                tooltip: None,
+                model: None,
+            }],
+            meter,
+            level: Level::Normal,
+            reset: None,
+            colour: None,
+        };
+        let segments = [
+            segment(SegmentKey::FiveHour, "5h 93%", Some(93)),
+            segment(SegmentKey::SevenDay, "7d 41%", Some(41)),
+            segment(SegmentKey::Context, "context 78%", None),
+            segment(SegmentKey::Cache, "cache 42m", None),
+            segment(SegmentKey::CostToday, "$3.10 today", None),
+            segment(SegmentKey::Lines, "+156 -23", None),
+        ];
+        let shown = |size| {
+            let widths: Vec<(u8, f32)> = segments
+                .iter()
+                .map(|s| (s.key.priority(), segment_width(s, size)))
+                .collect();
+            segments
+                .iter()
+                .zip(fit(&widths, 420.0))
+                .filter_map(|(s, shown)| shown.then_some(s.key))
+                .collect::<Vec<_>>()
+        };
+        let (small, big) = (shown(11), shown(18));
+        assert!(big.len() < small.len(), "{small:?} {big:?}");
+        assert!(
+            big.iter().all(|key| small.contains(key)),
+            "{small:?} {big:?}"
+        );
+        assert!(small.contains(&SegmentKey::FiveHour));
+        assert!(big.contains(&SegmentKey::FiveHour));
     }
 }
