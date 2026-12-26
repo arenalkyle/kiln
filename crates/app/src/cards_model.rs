@@ -542,6 +542,8 @@ pub struct CardView {
     pub proposal: Option<ProposalView>,
     pub result: Option<ResultView>,
     pub part_open: Option<usize>,
+    pub wide: bool,
+    pub grown: Option<usize>,
 }
 
 /// One block of a draft as its box shows it.
@@ -895,6 +897,8 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         expanded: show_full,
         result: card.result.is_some().then(|| result_view(card, now)),
         part_open: None,
+        wide: false,
+        grown: None,
         options: if card.is_open() {
             card.options
                 .iter()

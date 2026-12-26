@@ -28,7 +28,7 @@ use kiln_core::windows::WindowId;
 use crate::accounts_model::colour;
 use crate::activity_feed::ActivityFeed;
 use crate::app::DIVIDER_STRETCH;
-use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
+use crate::cards_panel::CardsPanel;
 use crate::checks_panel::{self, CHECKS_WIDTH, ChecksPanel, RunEnds};
 use crate::live_card::{FRESH_LABEL, fresh_suggestion};
 use crate::motion::{IconSwap, grow, pulse, rubber_clamp, settle};
@@ -244,8 +244,8 @@ impl Ticker {
     }
 
     /// Where the panel grown from chip `id` starts, from the strip's left edge.
-    pub fn anchor(&self, id: &str) -> Option<f32> {
-        self.anchor_of(id, PANEL_WIDTH)
+    pub fn anchor(&self, id: &str, width: f32) -> Option<f32> {
+        self.anchor_of(id, width)
     }
 
     fn anchor_of(&self, id: &str, width: f32) -> Option<f32> {
@@ -1395,6 +1395,7 @@ impl Render for Ticker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cards_panel::PANEL_WIDTH;
     use kiln_core::usage::UsageReport;
 
     /// At `assert_eq!(panel_left(250.0, 200.0, 300.0, …`: A strip narrower than the panel keeps the

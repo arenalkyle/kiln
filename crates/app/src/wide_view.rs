@@ -15,29 +15,60 @@ pub struct Look {
 }
 
 impl Look {
-    pub fn widen(&mut self, _card: &str) {}
-
-    pub fn press(&mut self, _shot: Shot) {}
-
-    pub fn back(&mut self) -> bool {
-        false
+    pub fn widen(&mut self, card: &str) {
+        self.wide = (self.wide.as_deref() != Some(card)).then(|| card.to_owned());
     }
 
-    pub fn nudge(&mut self, _by: f32) {}
+    pub fn press(&mut self, shot: Shot) {
+        if self.grown.as_ref() == Some(&shot) {
+            self.open = Some(shot);
+            self.split = 0.5;
+        } else {
+            self.grown = Some(shot);
+        }
+    }
 
-    pub fn drag_to(&mut self, _at: f32) {}
+    pub fn back(&mut self) -> bool {
+        self.open.take().is_some() || self.grown.take().is_some() || self.wide.take().is_some()
+    }
+
+    pub fn nudge(&mut self, by: f32) {
+        self.drag_to(self.split + by);
+    }
+
+    pub fn drag_to(&mut self, at: f32) {
+        self.split = at.clamp(0.0, 1.0);
+    }
 }
 
-pub fn panel_width(_window: f32) -> f32 {
-    0.0
+pub fn panel_width(window: f32) -> f32 {
+    (window - 16.0).min(960.0)
 }
 
-pub fn columns<T: Clone>(_boxes: &[T], _leading: &[bool]) -> (Vec<T>, Vec<T>) {
-    (Vec::new(), Vec::new())
+pub fn columns<T: Clone>(boxes: &[T], leading: &[bool]) -> (Vec<T>, Vec<T>) {
+    if boxes.len() < 3 {
+        return (boxes.to_vec(), Vec::new());
+    }
+    if !leading.contains(&true) {
+        let (left, right) = boxes.split_at(boxes.len().div_ceil(2));
+        return (left.to_vec(), right.to_vec());
+    }
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    for (n, item) in boxes.iter().enumerate() {
+        if leading.get(n) == Some(&true) {
+            left.push(item.clone());
+        } else {
+            right.push(item.clone());
+        }
+    }
+    (left, right)
 }
 
-pub fn picture_name(_path: &Path) -> String {
-    String::new()
+pub fn picture_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]

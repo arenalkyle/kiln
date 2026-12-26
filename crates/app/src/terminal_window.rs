@@ -545,6 +545,9 @@ impl TerminalWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, Option<AnyElement>) {
+        let width = self
+            .cards_panel
+            .update(cx, |p, pcx| p.settle_width(window, pcx));
         let panel = self.cards_panel.read(cx);
         let (open, origin) = (panel.is_open(cx), panel.origin());
         let wipe = grow(
@@ -578,7 +581,7 @@ impl TerminalWindow {
             }
             (Some(wipe), Some(chip)) => {
                 let place = div().absolute().bottom_full();
-                let place = match self.ticker.read(cx).anchor(chip) {
+                let place = match self.ticker.read(cx).anchor(chip, width) {
                     Some(x) => place.left(px(x)),
                     None => place.right(space::SM),
                 };
@@ -1196,6 +1199,10 @@ impl Render for TerminalWindow {
                     .child(panel),
             ));
         }
+        let viewer = self
+            .cards_panel
+            .update(cx, |p, pcx| p.render_viewer(window, pcx));
+        col = col.children(viewer.map(|v| deferred(v).with_priority(1)));
         match &self.bar {
             Some(bar) => {
                 let right = side_of(&self.area, cx) == Side::Right;

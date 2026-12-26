@@ -12,13 +12,19 @@ use kiln_core::result_record::{PartState, Picture};
 use super::answer::show_session;
 use super::card::{DRAG_SLOP, copy_button, resolved_line};
 use super::pr::tag;
-use super::{CardCmd, CardHandler};
+use super::{CardCmd, CardHandler, CardWide};
 use crate::cards_model::CardView;
 use crate::image_view::{MarkdownImage, card_image};
 use crate::motion::{pulse, wipe_in};
 use crate::result_view::{BoxKind, PartRow, ResultView, changed_lines, number_lines};
 use crate::selectable;
 use crate::tokens::{HIT_TARGET, radius, space, text};
+use crate::wide_view::{Shot, columns, picture_name};
+
+pub(super) fn shots(r: &ResultView) -> impl Iterator<Item = &Picture> {
+    let parts = r.parts.iter().flat_map(|p| &p.content.pictures);
+    r.pictures.iter().chain(parts)
+}
 
 pub(super) fn state_of(state: PartState) -> (&'static str, &'static str) {
     match state {
@@ -121,8 +127,27 @@ pub(super) fn render_result<V: 'static>(
                 .child(outcome),
         );
     }
+    let id = v.id.clone();
+    card = card.on_action(cx.listener(move |this, _: &CardWide, w, cx| {
+        on(this, CardCmd::Widen(id.clone()), w, cx);
+    }));
+    let id = v.id.clone();
+    let word = if v.wide { "Narrower" } else { "Wider" };
+    let widen = Button::new(SharedString::from(format!("card-wide-{}", v.id)))
+        .xsmall()
+        .h(HIT_TARGET)
+        .my(px(-5.0))
+        .ghost()
+        .icon(Icon::empty().path("icons/maximize.svg"))
+        .tab_stop(false)
+        .tooltip(word)
+        .accessibility_label(word)
+        .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+            on(this, CardCmd::Widen(id.clone()), w, cx);
+        }));
     head = head
         .child(div().flex_1())
+        .child(widen)
         .child(copy_button(&v.id, cx, on))
         .child(div().flex_none().child(v.age.clone()));
     card = card.child(head).child(
@@ -136,10 +161,23 @@ pub(super) fn render_result<V: 'static>(
     if let Some(message) = &r.message {
         card = card.child(plain("result-message", 0, message.clone()));
     }
-    for kind in &r.boxes {
+    let leading: Vec<bool> = r
+        .boxes
+        .iter()
+        .map(|k| matches!(k, BoxKind::Pictures | BoxKind::Changed))
+        .collect();
+    let (left, right) = if v.wide {
+        columns(&r.boxes, &leading)
+    } else {
+        (r.boxes.clone(), Vec::new())
+    };
+    let mut drawn = Vec::new();
+    for kind in left.iter().chain(&right) {
         let mut b = boxed(box_label(*kind), theme);
         match kind {
-            BoxKind::Pictures => b = b.children(pictures(&r.pictures, theme)),
+            BoxKind::Pictures => {
+                b = b.children(pictures(v, &r.pictures, 0, focus, theme, cx, on));
+            }
             BoxKind::Changed => b = b.children(changed(&r.changed, theme)),
             BoxKind::Numbers => b = b.children(numbers(&r.numbers)),
             BoxKind::Notes => b = b.children(notes(&r.notes)),
@@ -147,14 +185,17 @@ pub(super) fn render_result<V: 'static>(
                 if let Some(tree) = &r.tree {
                     b = b.child(fact("result-tree", 0, tree.clone(), theme));
                 }
+                let mut first = r.pictures.len();
                 for part in &r.parts {
+                    let base = first;
+                    first += part.content.pictures.len();
                     let n = part.at;
                     let open = v.part_open == Some(n);
                     b = b.child(part_row(&v.id, n, part, open, focus, theme, cx, on));
                     if open {
                         b = b.child(wipe_in(
                             SharedString::from(format!("card-part-open-{}-{n}", v.id)),
-                            part_body(n, part, theme),
+                            part_body(v, n, part, base, focus, theme, cx, on),
                         ));
                     }
                 }
@@ -162,7 +203,29 @@ pub(super) fn render_result<V: 'static>(
             BoxKind::Cost => b = b.children(totals("result-cost", &r.cost_lines, theme)),
             BoxKind::Checks => b = b.children(totals("result-check", &r.check_lines, theme)),
         }
-        card = card.child(b);
+        drawn.push(b);
+    }
+    if right.is_empty() {
+        card = card.children(drawn);
+    } else {
+        let second = drawn.split_off(left.len());
+        let column = |boxes: Vec<Div>| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(space::SM)
+                .children(boxes)
+        };
+        card = card.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(space::MD)
+                .child(column(drawn))
+                .child(column(second)),
+        );
     }
     if let Some(facts) = &r.quiet_facts {
         card = card.child(fact("card-facts", 0, facts.clone(), theme));
@@ -233,15 +296,20 @@ fn fact(id: &'static str, n: usize, line: String, theme: &Theme) -> Div {
         .child(selectable::text((id, n), line))
 }
 
-fn pictures(pictures: &[Picture], theme: &Theme) -> Vec<Div> {
+fn pictures<V: 'static>(
+    v: &CardView,
+    pictures: &[Picture],
+    first: usize,
+    focus: &FocusHandle,
+    theme: &Theme,
+    cx: &mut Context<V>,
+    on: CardHandler<V>,
+) -> Vec<Div> {
     let shown = |file: &str| {
-        let name = Path::new(file)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned());
         let name = div()
             .text_size(text::CAPTION)
             .text_color(theme.muted_foreground)
-            .child(name.unwrap_or_default());
+            .child(picture_name(Path::new(file)));
         div().w_full().min_w_0().child(match card_image(file) {
             Some(path) => MarkdownImage {
                 path,
@@ -251,9 +319,9 @@ fn pictures(pictures: &[Picture], theme: &Theme) -> Vec<Div> {
             None => name.into_any_element(),
         })
     };
-    let side = |title: &'static str, file: &str| {
+    let side = |title: &'static str, file: &str, grown: bool| {
         div()
-            .flex_1()
+            .when(!grown, |d| d.flex_1())
             .min_w_0()
             .flex()
             .flex_col()
@@ -270,6 +338,8 @@ fn pictures(pictures: &[Picture], theme: &Theme) -> Vec<Div> {
         .iter()
         .enumerate()
         .map(|(n, picture)| {
+            let index = first + n;
+            let grown = v.grown == Some(index);
             let (drawn, caption) = match picture {
                 Picture::One { file, caption } => (shown(file), caption),
                 Picture::Pair {
@@ -279,13 +349,41 @@ fn pictures(pictures: &[Picture], theme: &Theme) -> Vec<Div> {
                 } => (
                     div()
                         .flex()
+                        .when(grown, |d| d.flex_col())
                         .gap(space::SM)
-                        .child(side("Before", before))
-                        .child(side("After", after)),
+                        .child(side("Before", before, grown))
+                        .child(side("After", after, grown)),
                     caption,
                 ),
             };
-            let block = div().flex().flex_col().gap(space::XS).child(drawn);
+            let spoken = if caption.is_empty() {
+                format!("Picture {}", index + 1)
+            } else {
+                caption.clone()
+            };
+            let (card, card_focus) = (v.id.clone(), focus.clone());
+            let stop = div()
+                .id(SharedString::from(format!("card-shot-{}-{index}", v.id)))
+                .role(Role::Button)
+                .aria_label(SharedString::from(spoken))
+                .tab_index(0)
+                .rounded(radius::SM)
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .cursor_pointer()
+                .focus_visible(|d| d.border_color(theme.ring))
+                .child(drawn)
+                .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                    if matches!(event, ClickEvent::Mouse(_)) {
+                        w.focus(&card_focus, cx);
+                    }
+                    let shot = Shot {
+                        card: card.clone(),
+                        index,
+                    };
+                    on(this, CardCmd::Press(shot), w, cx);
+                }));
+            let block = div().flex().flex_col().gap(space::XS).child(stop);
             if caption.is_empty() {
                 block
             } else {
@@ -439,14 +537,32 @@ fn part_row<V: 'static>(
         }))
 }
 
-fn part_body(n: usize, part: &PartRow, theme: &Theme) -> Stateful<Div> {
+#[allow(clippy::too_many_arguments)]
+fn part_body<V: 'static>(
+    v: &CardView,
+    n: usize,
+    part: &PartRow,
+    first: usize,
+    focus: &FocusHandle,
+    theme: &Theme,
+    cx: &mut Context<V>,
+    on: CardHandler<V>,
+) -> Stateful<Div> {
     let mut body = div()
         .id(("card-part-body", n))
         .flex()
         .flex_col()
         .gap(space::XS)
         .pl(space::LG)
-        .children(pictures(&part.content.pictures, theme))
+        .children(pictures(
+            v,
+            &part.content.pictures,
+            first,
+            focus,
+            theme,
+            cx,
+            on,
+        ))
         .children(changed(&changed_lines(&part.content), theme))
         .children(numbers(&number_lines(&part.content)))
         .children(notes(&part.content.notes));
