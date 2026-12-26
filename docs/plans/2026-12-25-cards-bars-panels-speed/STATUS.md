@@ -4,9 +4,9 @@ updated: 2026-12-25
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** 47 of 47 landed; #20 is merged to main as 73fc82f and main CI passed. The run is closed
 - **Running now:** no unit of this run
-- **Follow-up round, not merged yet:** phone, Ghost, graph, test, usage and result card fixes
+- **Follow-up round, pull request #22:** phone, Ghost, graph, test, usage and result card fixes
 - **Deferred by the owner:** the Claude settings check, the app-side card fixes and the other small items
-- **Next:** check, push and open the pull request for the follow-up round
+- **Next:** the owner's merge of pull request #22
 - **Waiting on the user:** grilling of docs/grilling-app-split.md and docs/grilling-session.md. Also the "For the owner" lines below
 - **For the owner, not blocking (phone follow-up):** cost or time on parts; the file name on a failed picture; the wording on a card raised by phone; where focus goes when the focused card goes away or is put aside; the layout when the page gets short. ghost_state per run per tick is unmeasured
 - **Landed 47 of 47; code and baseline head c026d3a** (SP-47 merge 7a5b91a and the macOS baselines; later commits are docs only). Full check at 673d26c: `server` build, clippy, fmt pass, 2073 passed, 5 skipped, smoke OK; Windows clippy -D warnings passes. Since 673d26c only docs, *.md files and crates/app/e2e/macos/ changed
