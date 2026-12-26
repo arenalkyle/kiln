@@ -59,6 +59,18 @@ fn into_view(offset: f32, start: f32, size: f32, view: f32) -> f32 {
     offset.clamp(near.min(far), near.max(far))
 }
 
+fn shown_part(top: f32, whole: f32, frame: f32, head: f32, view: f32, inside: bool) -> (f32, f32) {
+    let fits = view - 2.0 * MARGIN;
+    if inside {
+        let size = frame.min(fits);
+        (top + frame - size, size)
+    } else if whole > fits {
+        (top, head)
+    } else {
+        (top, whole)
+    }
+}
+
 /// Whether any of the span, with the free space around it, is inside the view.
 fn overlaps(start: f32, size: f32, view: f32) -> bool {
     start - MARGIN < view && start + size + MARGIN > 0.0
@@ -79,7 +91,7 @@ pub struct GraphView {
     focus: FocusHandle,
     boxes: HashMap<TicketId, FocusHandle>,
     frames: HashMap<TicketId, FocusHandle>,
-    last_focused: Option<TicketId>,
+    last_focused: Option<FocusHandle>,
     placement: Placement,
     zoom: f32,
     /// Where the graph's top left is in the view; `None` until the view has been measured.
@@ -211,15 +223,24 @@ impl GraphView {
     }
 
     /// Moves the graph so that the box at `at` of the placement is in the view.
-    fn reveal(&mut self, at: usize) {
+    fn reveal(&mut self, at: usize, inside: bool) {
         let (Some((x, y)), Some(placed)) = (self.pan, self.placement.boxes.get(at)) else {
             return;
         };
         let (w, h) = self.size();
         let z = self.zoom;
+        let grown = self.grown.get(&placed.id).copied().unwrap_or_default();
+        let (top, size) = shown_part(
+            placed.y * z,
+            placed.height * z,
+            (BOX_HEIGHT + grown) * z,
+            BOX_HEIGHT * z,
+            h,
+            inside,
+        );
         self.pan = Some((
             into_view(x, placed.x * z, BOX_WIDTH * z, w),
-            into_view(y, placed.y * z, placed.height * z, h),
+            into_view(y, top, size, h),
         ));
         self.spring = true;
     }
@@ -251,7 +272,7 @@ impl GraphView {
             .entry(self.placement.boxes[at].id.clone())
             .or_insert_with(|| cx.focus_handle().tab_stop(true));
         window.focus(handle, cx);
-        self.reveal(at);
+        self.reveal(at, false);
         cx.notify();
     }
 
@@ -676,15 +697,25 @@ impl Render for GraphView {
             self.pan = Some(self.start());
         }
 
+        let hidden = self.frames.iter().find_map(|(id, frame)| {
+            let lost = !self.expanded(id, cx) && frame.contains_focused(window, cx);
+            lost.then(|| self.boxes.get(id).cloned()).flatten()
+        });
+        if let Some(head) = hidden {
+            window.focus(&head, cx);
+        }
+
         let focused = self.focused(window, cx);
-        let focused_id = focused.map(|at| self.placement.boxes[at].id.clone());
-        if focused_id != self.last_focused {
+        let handle = window.focused(cx);
+        if handle != self.last_focused {
             if window.last_input_was_keyboard()
                 && let Some(at) = focused
             {
-                self.reveal(at);
+                let head = self.boxes.get(&self.placement.boxes[at].id);
+                let inside = !head.is_some_and(|head| head.is_focused(window));
+                self.reveal(at, inside);
             }
-            self.last_focused = focused_id;
+            self.last_focused = handle;
         }
 
         let z = self.zoom;
@@ -752,12 +783,13 @@ impl Render for GraphView {
         let (w, h) = self.size();
         let placed = measured && self.pan.is_some();
         let mut order: Vec<(TicketId, Spot)> = Vec::new();
+        let last = self.placement.boxes.len().saturating_sub(1);
         for (i, (b, spot)) in self.placement.boxes.iter().zip(spots).enumerate() {
             let seen = placed
                 && overlaps(at.0 + spot.x * z, BOX_WIDTH * z, w)
                 && overlaps(at.1 + spot.y * z, spot.height * z, h);
             if seen
-                || focused.is_some_and(|f| f.abs_diff(i) <= 1)
+                || focused.map_or(placed && (i == 0 || i == last), |f| f.abs_diff(i) <= 1)
                 || self.grown.contains_key(&b.id)
                 || self.tree.read(cx).is_grown(&b.id)
             {
@@ -860,6 +892,33 @@ impl GraphView {
         left >= 0.0 && left + BOX_WIDTH * self.zoom <= self.size().0
     }
 
+    pub(crate) fn head_focused(&self, window: &Window) -> Option<String> {
+        self.boxes
+            .iter()
+            .find(|(_, handle)| handle.is_focused(window))
+            .map(|(id, _)| id.to_string())
+    }
+
+    pub(crate) fn shows_head(&self, ticket: &TicketId) -> bool {
+        self.shows_span(ticket, |_| (0.0, BOX_HEIGHT))
+    }
+
+    pub(crate) fn shows_foot(&self, ticket: &TicketId) -> bool {
+        self.shows_span(ticket, |grown| (BOX_HEIGHT + grown - 36.0, 36.0))
+    }
+
+    fn shows_span(&self, ticket: &TicketId, span: impl Fn(f32) -> (f32, f32)) -> bool {
+        let (Some((_, y)), Some(b)) = (
+            self.pan,
+            self.placement.boxes.iter().find(|b| b.id == *ticket),
+        ) else {
+            return false;
+        };
+        let (from, size) = span(self.grown.get(ticket).copied().unwrap_or_default());
+        let top = y + (b.y + from) * self.zoom;
+        top >= 0.0 && top + size * self.zoom <= self.size().1
+    }
+
     pub(crate) fn pan(&self) -> (f32, f32) {
         self.pan.unwrap_or_default()
     }
@@ -899,6 +958,15 @@ mod tests {
         assert_eq!(into_view(900.0, 50.0, 240.0, 800.0), 486.0);
         assert_eq!(into_view(-100.0, 0.0, 1000.0, 500.0), -100.0);
         assert_eq!(into_view(200.0, 0.0, 1000.0, 500.0), MARGIN);
+    }
+
+    #[test]
+    fn the_part_of_a_box_to_show_follows_the_keyboard() {
+        let show = |view, inside| shown_part(100.0, 250.0, 220.0, 68.0, view, inside);
+        assert_eq!(show(500.0, false), (100.0, 250.0));
+        assert_eq!(show(500.0, true), (100.0, 220.0));
+        assert_eq!(show(200.0, false), (100.0, 68.0));
+        assert_eq!(show(200.0, true), (168.0, 152.0));
     }
 
     #[test]

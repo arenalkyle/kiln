@@ -553,6 +553,93 @@ fn arrows_move_from_a_button_inside_a_box() {
 }
 
 #[test]
+fn focus_in_a_hidden_box_moves_to_its_head() {
+    let mut h = Harness::new("graph-lost");
+    let (_, graph) = open_graph(&mut h);
+    grow_second(&mut h, &graph);
+    let head = |h: &mut Harness| {
+        let graph = graph.clone();
+        h.update(|window, cx| graph.read(cx).head_focused(window))
+    };
+    h.press("tab");
+    rest(&mut h);
+    assert_eq!(head(&mut h), None);
+    assert_eq!(focused_box(&mut h, &graph).as_deref(), Some("kiln-1.2"));
+    h.press("-");
+    rest(&mut h);
+    assert_eq!(head(&mut h).as_deref(), Some("kiln-1.2"));
+    h.press("enter");
+    super::settings::release(&mut h, "enter");
+    rest(&mut h);
+    assert_eq!(graph.read_with(&h.cx, |g, _| g.zoom()), 1.0);
+    assert_eq!(head(&mut h).as_deref(), Some("kiln-1.2"));
+    h.finish();
+}
+
+#[test]
+fn a_focused_button_off_screen_is_brought_into_view() {
+    for (name, height) in [("graph-foot", 280.0), ("graph-foot-tall", 200.0)] {
+        let mut h = Harness::new(name);
+        let (_, graph) = open_graph(&mut h);
+        grow_second(&mut h, &graph);
+        super::settings::resize(&mut h, 1000.0, height);
+        rest(&mut h);
+        let foot = |h: &Harness| graph.read_with(&h.cx, |g, _| g.shows_foot(&id("kiln-1.2")));
+        assert!(!foot(&h), "{name}");
+        h.press("tab");
+        rest(&mut h);
+        assert_eq!(focused_box(&mut h, &graph).as_deref(), Some("kiln-1.2"));
+        assert!(foot(&h), "{name}");
+        h.press("shift-tab");
+        rest(&mut h);
+        assert!(
+            graph.read_with(&h.cx, |g, _| g.shows_head(&id("kiln-1.2"))),
+            "{name}"
+        );
+        h.finish();
+    }
+}
+
+#[test]
+fn tab_does_not_skip_the_first_box_when_it_is_off_screen() {
+    let mut h = Harness::new("graph-first");
+    let ws = h.open_workspace();
+    h.enable_tickets();
+    let tickets: Vec<_> = std::iter::once(("kiln-1".to_owned(), None, State::NotStarted, None))
+        .chain((1..200).map(|n| {
+            (
+                format!("kiln-1.{n}"),
+                Some("kiln-1".to_owned()),
+                State::NotStarted,
+                None,
+            )
+        }))
+        .collect();
+    write_tickets(&ws, &tickets);
+    let graph = graph_tab(&mut h, 200);
+    let area = h.area();
+    let pane = area.read_with(&h.cx, |a, _| {
+        let pane = a.layout().focus();
+        a.pane_bounds().borrow()[&(MAIN_WINDOW, pane)]
+    });
+    send(
+        &mut h,
+        PlatformInput::Scroll(ScrollEvent {
+            position: point(pane.left() + px(40.0), pane.bottom() - px(60.0)),
+            delta: ScrollDelta::Pixels(point(px(-3000.0), px(0.0))),
+            ..ScrollEvent::default()
+        }),
+    );
+    rest(&mut h);
+    assert!(!graph.read_with(&h.cx, |g, _| g.shows(&id("kiln-1"))));
+    h.press("tab");
+    rest(&mut h);
+    assert_eq!(focused_box(&mut h, &graph).as_deref(), Some("kiln-1"));
+    assert!(graph.read_with(&h.cx, |g, _| g.shows(&id("kiln-1"))));
+    h.finish();
+}
+
+#[test]
 fn tab_brings_an_offscreen_box_into_view() {
     let mut h = Harness::new("graph-tabbed");
     let ws = h.open_workspace();
