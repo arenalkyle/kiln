@@ -27,7 +27,19 @@ pub enum GhostsEvent {
     Settings,
     /// The user takes the Ticket over.
     Open(String),
+    SetOn(bool),
+    SetBuild(String),
+    SetReview(String),
 }
+
+fn model_choices(_current: &str) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(test)]
+type Marks = std::rc::Rc<
+    std::cell::RefCell<std::collections::HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>,
+>;
 
 pub struct GhostsPanel {
     area: Entity<TerminalArea>,
@@ -38,6 +50,8 @@ pub struct GhostsPanel {
     /// The second view, and whether it is the one shown.
     tree: Entity<GraphTree>,
     show_tree: bool,
+    #[cfg(test)]
+    marks: Marks,
     _sub: Subscription,
 }
 
@@ -54,8 +68,17 @@ impl GhostsPanel {
             on_right: true,
             open: HashSet::new(),
             scroll: ScrollHandle::new(),
+            #[cfg(test)]
+            marks: Marks::default(),
             _sub: sub,
         }
+    }
+
+    pub fn press_stop_all(&mut self, _cx: &mut Context<Self>) {}
+
+    #[cfg(test)]
+    pub(crate) fn mark_bounds(&self, name: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.marks.borrow().get(name).copied()
     }
 
     pub fn set_side(&mut self, side: Side, cx: &mut Context<Self>) {
@@ -399,5 +422,19 @@ impl Render for GhostsPanel {
             .text_color(foreground)
             .child(wipe_in_from_side("ghosts-reveal", self.on_right, body))
             .child(paint_probe("ghosts"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_choices;
+
+    #[test]
+    fn a_stored_model_of_the_users_stays_a_choice() {
+        assert_eq!(model_choices("haiku"), ["haiku", "sonnet", "opus"]);
+        assert_eq!(
+            model_choices("claude-fable-5"),
+            ["haiku", "sonnet", "opus", "claude-fable-5"]
+        );
     }
 }

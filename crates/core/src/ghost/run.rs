@@ -1152,6 +1152,30 @@ pub fn run_step(
 #[allow(clippy::unwrap_used)]
 mod tests {
     #[test]
+    fn a_model_change_reaches_the_next_step() {
+        use std::path::{Path, PathBuf};
+
+        let step = super::Step {
+            ticket: "T-1".into(),
+            worktree: PathBuf::from("worktree"),
+            repo: crate::settings::Repo::default(),
+            account: None,
+            job: super::Job::Review,
+            prompt: super::Prompt::Task("Review".into()),
+            id: None,
+            first_account: None,
+            finish: Default::default(),
+        };
+        let mut settings = crate::settings::Settings::default();
+        for model in ["haiku", "opus"] {
+            settings.models.review = model.into();
+            let args = super::step_args(&step, &settings, "c", Path::new("rules"), None, "user");
+            let at = args.iter().position(|a| a == "--model").unwrap();
+            assert_eq!(args[at + 1], model);
+        }
+    }
+
+    #[test]
     fn a_stream_is_between_calls_once_every_call_has_its_result() {
         let mut stream = super::Stream::default();
         assert!(!stream.between_calls());

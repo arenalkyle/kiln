@@ -437,6 +437,9 @@ impl AppView {
                         GhostsEvent::Open(ticket) => {
                             area.update(cx, |a, cx| a.open_ghost(MAIN_WINDOW, ticket, cx));
                         }
+                        GhostsEvent::SetOn(_)
+                        | GhostsEvent::SetBuild(_)
+                        | GhostsEvent::SetReview(_) => {}
                     }
                 }),
             ]);
