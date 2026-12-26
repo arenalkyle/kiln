@@ -49,6 +49,24 @@ $token = gh api -X POST repos/arenalkyle/kiln/actions/runners/registration-token
 ssh -t $box "bash setup-linux-runners.sh arenalkyle/kiln $token 5"
 ```
 
+## Local checks and the settings file
+
+`bash .github/scripts/check.sh` holds one slot on the machine while it runs; when all are taken it waits. The slot ends together with the run's cargo processes. Do not use an older cargo wrapper with its own slots: stop setting `KILN_CARGO` to it (`check.sh` unsets a `cargo-slot` one, which would take a second slot inside the first and can deadlock).
+
+Machine settings are in `~/.config/kiln-dev/check.env` (`KILN_CHECK_SETTINGS` names another file). It is optional, sourced by bash, and not part of the repository.
+
+- `KILN_PC_SLOTS`: runs at once on this machine, default 4.
+- `KILN_POLL`: seconds between tries while waiting, default 10.
+- `RC`: the Windows resource compiler.
+- `RUSTC_WRAPPER` and `SCCACHE_*`: the compile cache.
+
+```bash
+export KILN_PC_SLOTS=4
+export RC='C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\rc.exe'
+export RUSTC_WRAPPER="$USERPROFILE/tools/sccache-0.23.0/sccache.exe"
+export SCCACHE_CACHE_SIZE=30G SCCACHE_BASEDIRS_GIT_ROOT=true SCCACHE_IGNORE_SERVER_IO_ERROR=1
+```
+
 ## Package builds
 
 `gh workflow run package.yml --ref <branch>`. It runs only by hand and only for the owner, one run at a time (a newer waiting run replaces an older waiting one). The runners of one machine share a release build folder (`package-target`, beside the runner folders). Dependencies stay built there; Kiln's own crates are rebuilt each run. A run with `publish` ticked builds from nothing. Installers are kept as run artifacts for 14 days.
