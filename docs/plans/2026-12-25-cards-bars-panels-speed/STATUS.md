@@ -3,11 +3,12 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running again, resumed on the user's word
-- **Running now:** SP-43 built at a752cd2 (lane-a, local/sp-43; full remote check 2003 passed and smoke, Windows clippy passes), in review; builders SP-46 fix round 1 on df95c51 (lane-b): an unfolded part must stay the same part after a re-sort; a replaced picture must reload, SP-29 (lane-c, local/sp-29), SP-36 (lane-e, local/sp-36)
+- **Running now:** SP-43 fix round 1 on a752cd2 (lane-a): focus and Escape after a picture's card leaves the list; SP-44 (lane-f, local/sp-44), built on top of SP-40 and SP-43; builders SP-46 fix round 1 on df95c51 (lane-b): an unfolded part must stay the same part after a re-sort; a replaced picture must reload, SP-29 (lane-c, local/sp-29), SP-36 (lane-e, local/sp-36)
 - **Landed 39 of 47; run head c47e094** (later commits are docs only), not pushed since 8bad9a8: #20 is red there until the next push; the fix is landed
 - **Next push:** run the full Windows suite on this PC first, scan the diff for secrets and personal information, push, rewrite the body of #20, watch CI. The head commit must not have `[skip ci]`
 - **For the owner, not blocking (SP-40):** after the upgrade every finished old Ghost run gets a card at the first tick; tree cards ignore the result cards switch; attaching one Ghost Session resolves the whole tree card
 - **For the owner, not blocking (SP-46):** a picture that fails to load on the phone shows its caption, not its file name: R-C10 asks for the name, SP-46 forbids sending file names. Parts on the phone carry no cost or time line
+- **For the owner, not blocking (SP-43):** the first press on a single picture changes nothing visible, as the plan words it (it is already full width); say whether one press should open it in the viewer. Nobody but agents has seen the wide view and the viewer drawn.
 - **Next, in order:**
   1. Started: SP-43 (pictures, in review) and builders SP-46 (phone results), SP-29 and SP-36. SP-36 was taken before SP-26 because SP-26 also shares ticker.rs with SP-43, so SP-26 is built after SP-36 and SP-43 (SP-26 and SP-36 both change app.rs, so not together; SP-29 shares no code file with either; all three edit docs/UI.md)
   2. Push, with the Windows suite first, once SP-43, 46, 29 and 36 have landed, so that one push covers them
@@ -58,7 +59,7 @@ updated: 2026-12-25
 - **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-16, SP-22, SP-25, SP-28, SP-30, SP-31, SP-32, SP-34, SP-35, SP-38, SP-39 and SP-42:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) of SP-21 (27 Linux files re-recorded) of SP-39 (9 Linux files re-recorded) and of SP-25 (41 Linux files re-recorded; the list is the PNGs changed by merge 28e9d74), diff-sidebar.png and todo.png (SP-28), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** lane-d, lane-f, lane-g, lane-h
+- **Free lanes:** lane-d, lane-g, lane-h
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 43, 44, 45, 47
 - **Working notes for agents:**
