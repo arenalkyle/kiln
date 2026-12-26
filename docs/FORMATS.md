@@ -92,7 +92,7 @@ todo.md         Your todo list (Todo list, below); made on the first add
   counter       Next Ticket number, plain decimal text (starts at 1; written by ticket creation)
   lock          Exclusive advisory lock file (empty); held while writing shared state
   usage/        One usage record per Claude Session (Usage record, below); made with the first
-  pages/        One HTML page per finished Ghost tree (ADR-0027), `<ticket>-<card id>.html`; made with the first
+  pages/        One HTML page per finished Ghost tree ([ADR-0029](adr/0029-result-pages-in-the-workspace.md)), `<ticket>-<card id>.html`; made with the first
 ```
 
 `open` fails with a clear error when `.kiln/config.toml` is missing.
