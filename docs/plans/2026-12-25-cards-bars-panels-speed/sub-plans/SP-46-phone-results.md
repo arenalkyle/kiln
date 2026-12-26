@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-09, SP-42]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 A result card is readable on the phone: headline, outcome, lists, numbers, notes, parts, facts and pictures, with the mock-up and the diff named and not sent.

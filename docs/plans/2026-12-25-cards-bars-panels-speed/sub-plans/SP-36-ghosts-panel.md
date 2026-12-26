@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-18, SP-28]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 The Ghosts panel's header turns Ghosts on or off and chooses the Build and Review models, showing the same values as Settings.

@@ -4,7 +4,7 @@ _Last updated: 2026-12-25_
 
 Plan: [docs/PLAN.md](docs/PLAN.md) · Phases: [docs/PHASES.md](docs/PHASES.md) · ADRs: [docs/adr/](docs/adr/) · CI: [docs/CI.md](docs/CI.md) · Speed: [docs/CI-SPEED.md](docs/CI-SPEED.md) · Manual checks: [MANUAL-CHECKS.md](MANUAL-CHECKS.md)
 
-Current run (paused): [plan status](docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md).
+Current run (closed out, not merged): cards, bars, panels, Ghosts and speed; 43 of 47 landed on run/2026-12-25-cards-bars, draft PR #20 red until the next push. State and next steps: [plan status](docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md).
 
 ## Done (on `main`)
 
