@@ -606,6 +606,33 @@ fn a_large_picture_stays_clear_of_the_safe_areas() {
 }
 
 #[test]
+fn a_refused_allow_says_why_and_stays_on_the_ghosts() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    fake.lock().unwrap().silent = true;
+    std::thread::sleep(Duration::from_millis(300));
+    page.press("Ghosts");
+    page.eval(
+        "window.fetch = () => Promise.resolve(new Response( \
+             JSON.stringify({ error: 'Turn on Tickets in Settings first.' }), { status: 409 })); \
+         state.ghosts = [{ ticket: 'TIX-9', title: 'One', stage: 'testing', label: 'Testing', \
+         running: false, stopped: true, failed: false, tokens: 0, cards: [], pr: null, \
+         allowed: false }]; render()",
+    );
+    page.press("Allow");
+    page.wait(
+        "document.getElementById('said').textContent === 'Turn on Tickets in Settings first.'",
+    );
+    assert_eq!(
+        page.eval("document.getElementById('ghosts').checkVisibility()"),
+        true
+    );
+    browser.kill();
+}
+
+#[test]
 fn an_answered_card_falls_below_the_urgent_ones() {
     let Some((browser, mut page, fake, _tmp)) = paired_page() else {
         return;
