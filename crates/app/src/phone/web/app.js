@@ -100,9 +100,23 @@ function sync(box, items) {
     if (place !== next[i]) box.insertBefore(next[i], place);
   }
   if (at < 0) return;
-  if (items.slice(0, at).some((item) => item.urgent && !old.has(item.key))) {
-    byId("said").textContent = "New urgent card above.";
-  }
+  announce(items.slice(0, at), old);
+}
+
+const URGENT_ABOVE = "New urgent card above.";
+const announced = new Set();
+
+function announce(above, old) {
+  const fresh = above.filter((item) => item.urgent && !old.has(item.key));
+  if (!fresh.length) return;
+  for (const item of fresh) announced.add(item.key);
+  byId("said").textContent = URGENT_ABOVE;
+}
+
+function unannounce(open) {
+  const urgent = new Set(open.filter((card) => card.urgent).map((card) => `card-${card.id}`));
+  for (const key of announced) if (!urgent.has(key)) announced.delete(key);
+  if (!announced.size && byId("said").textContent === URGENT_ABOVE) byId("said").textContent = "";
 }
 
 function holding(update) {
@@ -467,6 +481,7 @@ function renderNeeds() {
     ].sort((a, b) => order(a.card, b.card)).map(({ item }) => item),
   ];
   sync(byId("needs"), items.length ? items : [empty("Nothing needs you.")]);
+  unannounce(open);
   byId("aside").hidden = !aside.length;
   byId("aside-count").textContent = `Put aside (${aside.length})`;
   sync(byId("aside-list"), aside.map(cardItem));

@@ -495,6 +495,27 @@ fn an_urgent_card_never_moves_a_box_scrolled_to() {
 }
 
 #[test]
+fn the_urgent_note_goes_with_its_card() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    fake.lock().unwrap().silent = true;
+    std::thread::sleep(Duration::from_millis(300));
+    page.eval(
+        "state.cards[0].urgent = false; render(); \
+         document.querySelector('[data-key=card-c1] textarea').focus(); \
+         state.cards.push({ ...state.cards[0], id: 'c3', urgent: true }); render()",
+    );
+    let said = "document.getElementById('said').textContent";
+    page.eval("render()");
+    assert_eq!(page.eval(said), "New urgent card above.");
+    page.eval("state.cards = state.cards.filter(c => c.id !== 'c3'); render()");
+    assert_eq!(page.eval(said), "");
+    browser.kill();
+}
+
+#[test]
 fn an_answered_card_falls_below_the_urgent_ones() {
     let Some((browser, mut page, fake, _tmp)) = paired_page() else {
         return;
