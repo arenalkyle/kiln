@@ -564,10 +564,24 @@ pub fn directed(dirs: &Dirs) -> Option<String> {
     doc["workspace"].as_str().map(str::to_owned)
 }
 
+const HANDOVER_VERSION: u64 = 1;
+
+fn first_version() -> u64 {
+    1
+}
+
 #[derive(Serialize, Deserialize)]
 struct Wish {
+    #[serde(default = "first_version")]
+    v: u64,
     workspace: String,
     ticket: Option<String>,
+}
+
+impl Wish {
+    fn is_for(&self, key: &str) -> bool {
+        self.v == HANDOVER_VERSION && self.workspace == key
+    }
 }
 
 fn read_wishes(dirs: &Dirs) -> Vec<Wish> {
@@ -584,7 +598,7 @@ fn save_wishes(dirs: &Dirs, all: &[Wish]) -> Result<()> {
 fn remove_wishes(dirs: &Dirs, key: &str) -> Result<Vec<Option<String>>> {
     let (own, others): (Vec<Wish>, Vec<Wish>) = read_wishes(dirs)
         .into_iter()
-        .partition(|w| w.workspace == key);
+        .partition(|w| w.is_for(key));
     if !own.is_empty() {
         save_wishes(dirs, &others)?;
     }
@@ -595,6 +609,7 @@ pub fn request_start(dirs: &Dirs, ws: &Workspace, ticket: Option<&str>) -> Resul
     let _lock = lock_stops(dirs)?;
     let mut all = read_wishes(dirs);
     all.push(Wish {
+        v: HANDOVER_VERSION,
         workspace: workspace_key_of(ws),
         ticket: ticket.map(str::to_owned),
     });
@@ -611,7 +626,7 @@ pub fn take_start_requests(dirs: &Dirs, ws: &Workspace) -> Result<Vec<Option<Str
 
 pub fn start_pending(dirs: &Dirs, ws: &Workspace) -> bool {
     let key = workspace_key_of(ws);
-    read_wishes(dirs).iter().any(|w| w.workspace == key)
+    read_wishes(dirs).iter().any(|w| w.is_for(&key))
 }
 
 /// Takes back a stop, before a director starts. `None` takes back all. Taking one Ticket out of
@@ -760,7 +775,7 @@ impl Director {
             lock.try_lock()
                 .map_err(|_| Error::Session("Ghosts are already being directed".to_owned()))?;
             let key = workspace_key_of(&ws);
-            let doc = json!({ "workspace": key }).to_string();
+            let doc = json!({ "v": HANDOVER_VERSION, "workspace": key }).to_string();
             write_atomic(&director_file(&dirs), doc.as_bytes())?;
             remove_wishes(&dirs, &key)?;
         }
@@ -1414,6 +1429,29 @@ mod tests {
         assert!(undirected(&dirs));
         drop(stops);
         assert!(starting.join().expect("join"));
+    }
+
+    #[test]
+    fn a_start_names_its_version_and_a_newer_one_is_left() {
+        let tmp = tempfile::tempdir().expect("temp");
+        let (ws, dirs) = scratch(tmp.path());
+        request_start(&dirs, &ws, Some("kiln-1")).expect("wish");
+        let file = std::fs::read_to_string(start_file(&dirs)).expect("read");
+        let written: Value = serde_json::from_str(&file).expect("json");
+        assert_eq!(written[0]["v"], 1);
+        let key = workspace_key_of(&ws);
+        let entries = json!([
+            { "workspace": key, "ticket": "kiln-1" },
+            { "v": 2, "workspace": key, "ticket": "kiln-2" },
+        ]);
+        std::fs::write(start_file(&dirs), entries.to_string()).expect("write");
+        let taken = take_start_requests(&dirs, &ws).expect("take");
+        assert_eq!(taken, [Some("kiln-1".to_owned())]);
+        assert!(!start_pending(&dirs, &ws));
+        let _director = Director::new(ws, dirs.clone(), Arc::new(NoRunner)).expect("director");
+        let said = std::fs::read_to_string(director_file(&dirs)).expect("read");
+        let said: Value = serde_json::from_str(&said).expect("json");
+        assert_eq!(said["v"], 1);
     }
 
     fn candidate(ticket: &str) -> Candidate {
