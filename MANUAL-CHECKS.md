@@ -333,22 +333,22 @@ Setup: as for 7.1, with a Ticket that has at least two Sessions in a repository 
 
 Setup: a Workspace with a Ticket whose Working Doc (`tickets/<id>/doc.md`) has a few lines of your own text, a real Claude Code Session on it (Settings agent command `claude`), and a second Ticket to mention in a prompt so a drift card appears.
 
-1. **Toggle is off by default.** Open the Ticket detail: "Result cards" is unchecked. Run a short Session to its end: no Info card appears. Check the box, quit and restart Kiln: it is still checked (`ticket_prefs.json` in the data folder). Pass: no card before the toggle, setting persists.
-2. **Result card.** With the toggle on, run a Session that edits one file and ends (`/exit`). Within about five seconds the status bar's "info" chip counts one more card. Open it: an Info card titled `Session <id> finished: <ticket>` shows the first three lines of the agent's last message, a facts line (`Duration ..., 1 file changed (+n -n), exit 0`), "Show full", "Attach to Working Doc", "Dismiss" and "Open". A Session that changed nothing says `no code changes`. Pass: the message matches the end of the terminal.
+1. **Cards are on by default.** Settings "Cards for finished Sessions" is on, and the Ticket detail shows "Result cards" checked. Uncheck the box and run a short Session to its end: no Info card appears. Quit and restart Kiln: it is still unchecked (`ticket_prefs.json` in the data folder). Check it again. Pass: no card while unchecked, setting persists.
+2. **Result card.** With the toggle on, run a Session that edits one file and ends (`/exit`). Within about five seconds the status bar's "info" chip counts one more card. Open it: an Info card titled `Session <id> finished: <ticket>` shows the first three lines of the agent's last message, a facts line (`Duration ..., 1 file changed (+n -n), exit 0`), "Show full", "Attach to Working Doc", "Got it" and "Open". A Session that changed nothing says `no code changes`. Pass: the message matches the end of the terminal.
 3. **Panel behaviour.** The panel sits above the chip it was opened from, scrolls with many cards, lists Decisions before Info (newest first), and the All / Decisions / Info buttons filter. Open a Ticket in the sidebar: "Only <id>" appears and narrows the list. "Show resolved" lists dismissed and attached cards dimmed. Click in a terminal: the popover stays open until you click the badge or press Esc inside it. Pass: it never covers the toolbar buttons, and a closed popover never blocks typing in a terminal.
 4. **Keyboard.** Open the panel: the first card has the focus ring. Tab moves between cards and buttons, Enter on a focused card picks a Decision's first option or dismisses an Info card (never attaches), Enter on a focused button presses it, Esc closes "Show full" first, then the popover.
 5. **Expand.** "Show full" shows the whole message inline (lists, code and links render as in the Working Doc viewer); "Show less" condenses it again. A Decision card (drift) shows its body up to eight lines.
 6. **Decision card.** Mention the second Ticket in a prompt: a Decision card with three options appears at the top. Resolve it from the panel: the Session's chip and tab follow the choice (`rebind`) or stay (`keep`); the card disappears from the open list.
 7. **Attach.** Click "Attach to Working Doc" on a result card, then open the Working Doc: your own text is untouched and a `## Result: Session <id> (<date time>)` section with the full message and the facts line follows after one blank line. Attach a second Session's result: a second section follows. In the diff panel select an ended Session and press "Attach result": same section, or "already in" when it is there. Pass: no byte before the new section changed (check with `git diff` on a tracked Workspace). Try a Ticket whose `working_doc` is a `.html` file or a URL: the section lands in `results.md` beside it and the notice names it.
 8. **Open.** "Open" on a card of a running Session selects its tab; on another card opens the Ticket in the sidebar.
-9. **CLI.** `kiln ticket prefs <id> --result-cards on`, `kiln cards list --kind info --ticket <id>`, `kiln session result <session>`, `kiln session attach <session>` behave as in `docs/CLI.md`. A Scratch Session gets a card only with Settings "Scratch result cards" on, and its card has no "Attach".
+9. **CLI.** `kiln ticket prefs <id> --result-cards on`, `kiln cards list --kind info --ticket <id>`, `kiln session result <session>`, `kiln session attach <session>` behave as in `docs/CLI.md`. A Scratch Session gets a card too while Settings "Cards for finished Sessions" is on, and its card has no "Attach".
 10. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints `smoke: result Info card and drift Decision card listed` and `smoke: drift card resolved from the panel; result attached to doc.md, original bytes intact`.
 
 ### 8.1 Results
 
 | Item | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| 1 Toggle off by default | | | |
+| 1 Cards on by default | | | |
 | 2 Result card | | | |
 | 3 Panel behaviour | | | |
 | 4 Keyboard | | | |
