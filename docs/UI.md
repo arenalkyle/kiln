@@ -46,7 +46,7 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 
 ## Diff sidebar worktrees
 
-The sidebar shows the worktrees in which the focused Session's Claude edited ([ADR-0032](adr/0032-session-diff-per-worktree.md)), with what is checked out there now. A removed worktree leaves the list; a clean one stays. With a shell, File, diff or document tab in front the last Session's diff stays. Empty, it says why: "A Session's changes appear here once its Claude edits in a git repository." (no Session yet), "No worktree with edits from this Session." or, for an agent without Claude's hooks, "Kiln cannot track this Session's edits."
+The sidebar shows the worktrees in which the focused Session's Claude edited, by its edit tools or by commands ([ADR-0032](adr/0032-session-diff-per-worktree.md)), with what is checked out there now. A removed worktree leaves the list; a clean one stays. With a shell, File, diff or document tab in front the last Session's diff stays. Empty, it says why: "A Session's changes appear here once its Claude edits in a git repository." (no Session yet), "No worktree with edits from this Session." or, for an agent without Claude's hooks, "Kiln cannot track this Session's edits."
 
 ## Diff sidebar lines
 

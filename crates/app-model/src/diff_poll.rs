@@ -82,6 +82,8 @@ pub struct PollState {
     /// The Sessions (by ID) of the last focused terminal that ran an agent: a shell or a File
     /// tab in front leaves them.
     shown: Vec<String>,
+    /// `shown` as of the last run with the sidebar open: empty while it is closed.
+    opened: Vec<String>,
     /// Kiln hears nothing about what the shown agent edits.
     untracked: bool,
 }
@@ -163,9 +165,7 @@ fn read_logs(
         let Ok(tail) = events::read_from(&log, offset) else {
             continue;
         };
-        state
-            .worktrees
-            .read(&s.id, terminal, Some(&log), &tail.records);
+        state.worktrees.read(&s.id, terminal, &log, &tail.records);
         state.offsets.insert(s.id.clone(), tail.next_offset);
     }
 }
@@ -272,6 +272,17 @@ pub fn poll(mut state: PollState, input: &PollInput) -> (PollState, Option<Vec<R
     let set = ids.iter().copied().collect();
     read_logs(&mut state, &input.sessions, &set, &input.events_dir);
     state.follow(input.focused, &input.sessions);
+    // Opening a Session's diff also looks at the turn it is still in.
+    let opened = if input.open {
+        state.shown.clone()
+    } else {
+        Vec::new()
+    };
+    for id in opened.iter().filter(|id| !state.opened.contains(id)) {
+        let log = input.events_dir.join(format!("{id}.jsonl"));
+        state.worktrees.compare_open(id, &log);
+    }
+    state.opened = opened;
     if !input.open {
         return (state, None);
     }

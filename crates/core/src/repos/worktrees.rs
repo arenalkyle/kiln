@@ -1,5 +1,6 @@
-//! Which worktrees each Session's Claude edited in (ADR-0032), from the event log. A worktree is
-//! listed once and said so in the Session's log, so the list survives a restart and a resume.
+//! Which worktrees each Session's Claude changed (ADR-0032), from the event log: by its edit
+//! tools, or by commands ([`turns`](super::turns)). A worktree is listed once and said so in the
+//! Session's log, so the list survives a restart and a resume.
 //! Runs git; call it off the UI thread.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::dirs::Dirs;
+use super::turns::{self, Span, Turn};
 use crate::events::{self, Entry, HookEvent, HookKind, KilnEvent, Record, kiln_line};
 use crate::git::{clean_path, repo_info};
 use crate::session::{is_claude, split_command};
@@ -26,7 +27,7 @@ pub fn edits_tracked(agent: &str, hook_events: u64) -> bool {
 }
 
 /// The file an edit tool wrote. Only a call that succeeded counts.
-fn edited_file(event: &HookEvent) -> Option<PathBuf> {
+pub(super) fn edited_file(event: &HookEvent) -> Option<PathBuf> {
     let HookKind::PostTool { tool, input, .. } = &event.kind else {
         return None;
     };
@@ -49,19 +50,47 @@ pub struct Worktrees {
     lists: BTreeMap<String, (TerminalId, BTreeSet<PathBuf>)>,
     /// Folders already looked up, so the same one does not run git on every edit.
     folders: HashMap<PathBuf, (Instant, Option<PathBuf>)>,
+    /// The turn of each Session that ran a command and has not ended.
+    turns: HashMap<String, Turn>,
 }
 
 impl Worktrees {
-    /// Takes in new records of the Session's log. With `log`, a worktree listed for the first
-    /// time is written there.
+    /// Takes in new records of the Session's log `log`, and writes there each worktree listed
+    /// for the first time. A Session that resumes a conversation takes over its list.
+    pub fn read(&mut self, session: &str, terminal: TerminalId, log: &Path, records: &[Record]) {
+        self.take(session, terminal, log, true, records);
+        for rec in records {
+            if let Entry::Kiln(KilnEvent::SessionStarted {
+                resumed_from: Some(conversation),
+                ..
+            }) = &rec.entry
+            {
+                for root in listed_before(log, conversation) {
+                    self.list(session, Some(log), root);
+                }
+            }
+        }
+    }
+
+    /// Looks at the turn the Session is in, as when the diff is opened.
+    pub fn compare_open(&mut self, session: &str, log: &Path) {
+        let Some(turn) = self.turns.get(session) else {
+            return;
+        };
+        let span = turn.span(OffsetDateTime::now_utc());
+        self.compare(session, log, true, &[span]);
+    }
+
+    /// Without `write`, `log` is only where the other logs are found.
     ///
     /// At `.filter(|d| d.is_dir())`: An edit whose folder is gone is left out, not credited to a
     /// folder above it: that would turn a removed nested worktree into its main checkout.
-    pub fn read(
+    fn take(
         &mut self,
         session: &str,
         terminal: TerminalId,
-        log: Option<&Path>,
+        log: &Path,
+        write: bool,
         records: &[Record],
     ) {
         let entry = self.lists.entry(session.to_owned());
@@ -84,7 +113,39 @@ impl Worktrees {
             .collect();
         for dir in folders {
             if let Some(root) = self.root_of(&dir) {
-                self.list(session, log, root);
+                self.list(session, write.then_some(log), root);
+            }
+        }
+        let mut open = self.turns.remove(session);
+        let spans: Vec<Span> = records
+            .iter()
+            .filter_map(|r| turns::take(&mut open, r))
+            .collect();
+        if let Some(turn) = open {
+            self.turns.insert(session.to_owned(), turn);
+        }
+        self.compare(session, log, write, &spans);
+    }
+
+    /// Lists the worktrees commands ran in that changed within a span. Each worktree not listed
+    /// yet is looked at once, however many spans ran a command in it.
+    fn compare(&mut self, session: &str, log: &Path, write: bool, spans: &[Span]) {
+        let mut roots: BTreeMap<PathBuf, Vec<&Span>> = BTreeMap::new();
+        for span in spans {
+            let found: BTreeSet<PathBuf> = span
+                .dirs
+                .iter()
+                .filter(|d| d.is_dir())
+                .filter_map(|d| self.root_of(d))
+                .collect();
+            for root in found {
+                roots.entry(root).or_default().push(span);
+            }
+        }
+        for (root, spans) in roots {
+            let listed = self.lists.get(session).is_some_and(|l| l.1.contains(&root));
+            if !listed && turns::changed(&root, log, &spans) {
+                self.list(session, write.then_some(log), root);
             }
         }
     }
@@ -149,7 +210,7 @@ impl Worktrees {
 }
 
 /// The log line that lists `root` for the Session.
-pub(crate) fn listed_line(session: &str, root: &Path) -> String {
+fn listed_line(session: &str, root: &Path) -> String {
     let event = KilnEvent::WorktreeListed {
         root: root.to_string_lossy().into_owned(),
     };
@@ -157,16 +218,18 @@ pub(crate) fn listed_line(session: &str, root: &Path) -> String {
 }
 
 /// The worktrees listed by the earlier Sessions that ran the agent conversation `conversation`,
-/// for the Session that resumes it. Reads the logs newest first, back to the one that did not
-/// itself resume the conversation.
-pub(crate) fn listed_before(dirs: &Dirs, conversation: &str) -> Vec<PathBuf> {
-    let Ok(dir) = std::fs::read_dir(dirs.events_dir()) else {
+/// for the Session that resumes it in the log `own`. Reads the logs newest first, back to the
+/// one that did not itself resume the conversation. A turn left open in one of them is compared
+/// up to its last event.
+fn listed_before(own: &Path, conversation: &str) -> Vec<PathBuf> {
+    let Some(Ok(dir)) = own.parent().map(std::fs::read_dir) else {
         return Vec::new();
     };
     let mut logs: Vec<PathBuf> = dir
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .filter(|p| p.file_name() != own.file_name())
         .collect();
     logs.sort_unstable_by(|a, b| b.cmp(a));
     let mut found = Worktrees::default();
@@ -197,7 +260,10 @@ pub(crate) fn listed_before(dirs: &Dirs, conversation: &str) -> Vec<PathBuf> {
             continue;
         }
         let id = log.file_stem().unwrap_or_default().to_string_lossy();
-        found.read(&id, TerminalId(0), None, &tail.records);
+        found.take(&id, TerminalId(0), &log, false, &tail.records);
+        if let Some(turn) = found.turns.remove(id.as_ref()) {
+            found.compare(&id, &log, false, &[turn.cut_off()]);
+        }
         ids.push(id.into_owned());
         if !resumed {
             break;
@@ -215,7 +281,9 @@ pub(crate) fn listed_before(dirs: &Dirs, conversation: &str) -> Vec<PathBuf> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::dirs::Dirs;
     use serde_json::json;
+    use std::time::SystemTime;
 
     /// An event log in a temporary folder, as the hook and Kiln write it.
     struct Log {
@@ -262,7 +330,7 @@ mod tests {
         fn read(&self, lists: &mut Worktrees, session: &str, terminal: u64) {
             let log = self.path(session);
             let records = events::read_from(&log, 0).unwrap().records;
-            lists.read(session, TerminalId(terminal), Some(&log), &records);
+            lists.read(session, TerminalId(terminal), &log, &records);
         }
     }
 
@@ -345,8 +413,17 @@ mod tests {
         log.edit("4", "other", &c);
         let mut both = vec![a.clone(), b];
         both.sort();
-        assert_eq!(listed_before(&log.dirs, "conv-1"), both);
-        assert!(listed_before(&log.dirs, "conv-9").is_empty());
+        let own = log.path("9");
+        assert_eq!(listed_before(&own, "conv-1"), both);
+        assert!(listed_before(&own, "conv-9").is_empty());
+        // The resumed Session takes the list over, and says so in its own log.
+        resumed("9", "conv-1");
+        let mut lists = Worktrees::default();
+        log.read(&mut lists, "9", 9);
+        assert_eq!(roots(&lists, "9"), both);
+        let mut again = Worktrees::default();
+        log.read(&mut again, "9", 9);
+        assert_eq!(roots(&again, "9"), both);
     }
 
     #[test]
@@ -367,6 +444,164 @@ mod tests {
         let mut lists = Worktrees::default();
         log.read(&mut lists, "s1", 1);
         assert_eq!(roots(&lists, "s1"), [a]);
+    }
+
+    /// A turn of commands, its window well after the repositories of the test were set up.
+    struct TurnAt(OffsetDateTime);
+
+    impl TurnAt {
+        fn new() -> Self {
+            let soon = OffsetDateTime::now_utc().unix_timestamp() + 1000;
+            Self(OffsetDateTime::from_unix_timestamp(soon).unwrap())
+        }
+
+        fn line(&self, log: &Log, session: &str, after: u64, payload: Value) {
+            let ts = self.0 + Duration::from_secs(after);
+            let ts = ts.format(&time::format_description::well_known::Rfc3339);
+            let line = json!({"v": 1, "ts": ts.unwrap(), "session": session, "payload": payload});
+            events::append_line(&log.path(session), &format!("{line}\n")).unwrap();
+        }
+
+        fn command(&self, log: &Log, session: &str, cwd: &Path, command: &str) {
+            let payload = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                "cwd": cwd, "tool_input": {"command": command}});
+            self.line(log, session, 0, payload);
+        }
+
+        fn event(&self, log: &Log, session: &str, after: u64, name: &str) {
+            self.line(log, session, after, json!({"hook_event_name": name}));
+        }
+
+        /// Writes `file` as of `after` seconds into the turn (before it, when negative).
+        fn write(&self, file: &Path, after: i64) {
+            std::fs::write(file, "x").unwrap();
+            let at = SystemTime::from(self.0) + Duration::from_secs(1000)
+                - Duration::from_secs(u64::try_from(1000 - after).unwrap());
+            let file = std::fs::File::options().write(true).open(file).unwrap();
+            file.set_modified(at).unwrap();
+        }
+    }
+
+    /// As Claude writes a path in a shell command.
+    fn slashed(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+
+    fn commit(repo: &Path, at: OffsetDateTime) {
+        let date = format!("@{} +0000", at.unix_timestamp());
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(["commit", "-q", "--allow-empty", "-m", "m"])
+            .env("GIT_COMMITTER_DATE", date)
+            .current_dir(repo)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+    }
+
+    #[test]
+    fn a_command_that_changes_a_worktree_lists_it_when_the_turn_ends() {
+        let log = Log::new();
+        let (a, b, c) = (log.repo("a"), log.repo("b"), log.repo("c"));
+        let (d, e) = (log.repo("d"), log.repo("e"));
+        let turn = TurnAt::new();
+        // `a` gets a new file, `b` only has one from before, `c` a commit that leaves it
+        // clean, `d` nothing, and `e` changes but no command ran in it.
+        turn.write(&b.join("old"), -600);
+        turn.command(&log, "s1", &a, "make");
+        turn.command(&log, "s1", &b, "make");
+        turn.command(
+            &log,
+            "s1",
+            &a,
+            &format!("cd '{}' && git commit", slashed(&c)),
+        );
+        turn.command(&log, "s1", &d, "ls");
+        turn.write(&a.join("new"), 1);
+        commit(&c, turn.0 + Duration::from_secs(1));
+        turn.write(&e.join("new"), 1);
+        let mut lists = Worktrees::default();
+        log.read(&mut lists, "s1", 1);
+        assert!(roots(&lists, "s1").is_empty(), "the turn has not ended");
+        // The whole command was over before the first look.
+        turn.event(&log, "s1", 2, "Stop");
+        let mut lists = Worktrees::default();
+        log.read(&mut lists, "s1", 1);
+        assert_eq!(roots(&lists, "s1"), [a, c]);
+        let text = std::fs::read_to_string(log.path("s1")).unwrap();
+        assert_eq!(text.matches("worktree_listed").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn a_deleted_file_counts_and_another_sessions_edit_does_not() {
+        let log = Log::new();
+        let (a, b) = (log.repo("a"), log.repo("b"));
+        let turn = TurnAt::new();
+        turn.write(&a.join("gone"), -600);
+        crate::git::git(&a, ["add", "gone"], &[], crate::git::SHORT).unwrap();
+        std::fs::remove_file(a.join("gone")).unwrap();
+        // Session 2 wrote the only new file in `b`, where Session 1 ran its tests.
+        turn.write(&b.join("theirs"), 1);
+        let payload = json!({"hook_event_name": "PostToolUse", "tool_name": "Write",
+            "cwd": b, "tool_input": {"file_path": b.join("theirs")}});
+        turn.line(&log, "s2", 1, payload);
+        // Written when its line says, like a real log.
+        let theirs = std::fs::File::options().append(true).open(log.path("s2"));
+        let at = SystemTime::from(turn.0) + Duration::from_secs(1);
+        theirs.unwrap().set_modified(at).unwrap();
+        // A folder's time cannot be set everywhere, so the turn of `a` is around now.
+        let now = TurnAt(OffsetDateTime::now_utc() - Duration::from_secs(5));
+        now.command(&log, "s3", &a, "rm gone");
+        now.event(&log, "s3", 60, "Stop");
+        turn.command(&log, "s1", &b, "cargo test");
+        turn.event(&log, "s1", 2, "Stop");
+        let mut lists = Worktrees::default();
+        log.read(&mut lists, "s1", 1);
+        log.read(&mut lists, "s2", 2);
+        log.read(&mut lists, "s3", 3);
+        assert!(roots(&lists, "s1").is_empty());
+        assert_eq!(roots(&lists, "s2"), std::slice::from_ref(&b));
+        assert_eq!(roots(&lists, "s3"), std::slice::from_ref(&a));
+    }
+
+    #[test]
+    fn a_cut_off_turn_is_compared_up_to_its_last_event() {
+        let log = Log::new();
+        let (a, b) = (log.repo("a"), log.repo("b"));
+        let turn = TurnAt::new();
+        turn.command(&log, "1", &a, "make");
+        turn.event(&log, "1", 5, "Notification");
+        turn.write(&a.join("new"), 3);
+        turn.command(&log, "2", &b, "make");
+        turn.write(&b.join("late"), 600);
+        // A new prompt ends the turn that had no Stop.
+        turn.event(&log, "2", 700, "UserPromptSubmit");
+        let mut lists = Worktrees::default();
+        log.read(&mut lists, "2", 2);
+        assert!(
+            roots(&lists, "2").is_empty(),
+            "written after the last event"
+        );
+        // As after a restart: the resumed Session compares the log left open.
+        let line = json!({"v": 1, "ts": "2026-01-01T00:00:00Z", "session": "1",
+            "kiln": {"type": "session_started", "binding": {"kind": "scratch"},
+                "workspace": "w", "cwd": "c", "agent": "claude", "resumed_from": "conv"}});
+        events::append_line(&log.path("1"), &format!("{line}\n")).unwrap();
+        assert_eq!(
+            listed_before(&log.path("9"), "conv"),
+            std::slice::from_ref(&a)
+        );
+        // Opening the diff looks at a turn still running.
+        let now = TurnAt(OffsetDateTime::now_utc() - Duration::from_secs(5));
+        now.command(&log, "3", &b, "make");
+        now.write(&b.join("new"), 2);
+        let mut lists = Worktrees::default();
+        log.read(&mut lists, "3", 3);
+        assert!(roots(&lists, "3").is_empty());
+        lists.compare_open("3", &log.path("3"));
+        assert_eq!(roots(&lists, "3"), [b]);
     }
 
     #[test]

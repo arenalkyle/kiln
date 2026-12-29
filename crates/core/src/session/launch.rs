@@ -528,11 +528,6 @@ pub fn prepare_session_opts(
         None => (program, words, None),
     };
     let log = log_path(dirs, &id);
-    // Read before this Session's own log exists.
-    let listed = opts
-        .resume
-        .as_deref()
-        .map_or_else(Vec::new, |c| crate::repos::listed_before(dirs, c));
     let started = KilnEvent::SessionStarted {
         binding: binding.clone(),
         workspace: workspace_key(ws),
@@ -573,9 +568,6 @@ pub fn prepare_session_opts(
             &log,
             &kiln_line(id.as_str(), OffsetDateTime::now_utc(), &event),
         )?;
-    }
-    for root in &listed {
-        append_line(&log, &crate::repos::listed_line(id.as_str(), root))?;
     }
     if opts.snapshot {
         crate::git::snapshot::record(&log, id.as_str(), SnapKind::Start, cwd);

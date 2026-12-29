@@ -4,6 +4,7 @@
 
 mod gh;
 mod range;
+mod turns;
 mod worktrees;
 
 use std::io::Read;
@@ -15,7 +16,6 @@ pub use range::{
     ends, files, patch, review_diff,
 };
 pub use worktrees::{Worktrees, edits_tracked};
-pub(crate) use worktrees::{listed_before, listed_line};
 
 use crate::error::Result;
 use crate::git::diff::FileChange;
