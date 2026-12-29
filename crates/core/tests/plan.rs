@@ -167,6 +167,25 @@ fn a_crlf_file_with_a_bom_keeps_its_bytes() {
     assert_eq!(env.read("kiln-1.md"), raw.replace("[ ]", "[x]"));
 }
 
+#[test]
+fn tabs_crlf_and_non_ascii_text_survive_a_tick_and_untick() {
+    let env = Env::new();
+    // Tabs between the list marker and the box.
+    let body = "Caf\u{e9} \u{65e5}\u{672c}\t.\n\n## Acceptance criteria\n\n\
+                -\t\t[ ] first \u{2713}\n1.  \t[ ] second \u{e9}\n\n## Notes\n\n\tend \u{2014}\n";
+    let raw = text("kiln-1", "todo", "null", body).replace('\n', "\r\n");
+    env.write("kiln-1.md", &raw);
+    let path = env.path("kiln-1.md");
+
+    for (n, item) in [(1, "first"), (2, "second")] {
+        assert!(set_criterion(&env.ws, &path, n, true).unwrap());
+        let ticked = raw.replace(&format!("[ ] {item}"), &format!("[x] {item}"));
+        assert_eq!(env.read("kiln-1.md"), ticked);
+        assert!(set_criterion(&env.ws, &path, n, false).unwrap());
+        assert_eq!(env.read("kiln-1.md"), raw);
+    }
+}
+
 /// The other Tickets that drift cards name after `command` in a Session on `bound`.
 fn cards_after(env: &Env, session: &str, bound: &str, command: &str) -> Vec<String> {
     let log = env.dirs.events_dir().join(format!("{session}.jsonl"));

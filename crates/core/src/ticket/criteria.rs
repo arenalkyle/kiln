@@ -52,7 +52,8 @@ pub fn criteria(body: &str) -> Vec<Criterion> {
                 out.push(Criterion {
                     text: String::new(),
                     ticked,
-                    mark: range.start + 1,
+                    // The range ends with `[c]`, but can start with the tabs before it.
+                    mark: range.end - 2,
                 });
                 in_line = true;
             }
@@ -96,13 +97,25 @@ pub fn set_criterion(ws: &Workspace, path: &Path, n: usize, ticked: bool) -> Res
     if criterion.ticked == ticked {
         return Ok(false);
     }
-    let mark = criterion.mark;
+    write_mark(&mut ticket, path, n, criterion.mark, ticked)?;
+    Ok(true)
+}
+
+/// Writes the mark of criterion `n`, refusing when the byte at `mark` is not between `[` and `]`.
+fn write_mark(ticket: &mut Ticket, path: &Path, n: usize, mark: usize, ticked: bool) -> Result<()> {
+    let bytes = ticket.body().as_bytes();
+    let before = mark.checked_sub(1).and_then(|i| bytes.get(i));
+    if before != Some(&b'[') || bytes.get(mark + 1) != Some(&b']') {
+        return Err(Error::CriterionMark {
+            id: ticket.id.to_string(),
+            n,
+        });
+    }
     ticket
         .doc
         .body
         .replace_range(mark..=mark, if ticked { "x" } else { " " });
-    write_atomic(path, ticket.doc.to_text().as_bytes())?;
-    Ok(true)
+    write_atomic(path, ticket.doc.to_text().as_bytes())
 }
 
 #[cfg(test)]
@@ -164,5 +177,30 @@ mod tests {
             assert_eq!(&body[c.mark + 1..c.mark + 2], "]");
         }
         assert_eq!(criteria(body).len(), 2);
+    }
+
+    #[test]
+    fn tabs_after_the_list_marker_do_not_move_the_mark() {
+        let found = ["-\t\t[ ] first\n", "1.  \t[ ] second\n"].map(|line| {
+            let body = format!("## Acceptance criteria\n\n{line}");
+            let mark = criteria(&body)[0].mark;
+            body[mark - 1..mark + 2].to_owned()
+        });
+        assert_eq!(found, ["[ ]", "[ ]"]);
+    }
+
+    #[test]
+    fn a_mark_outside_brackets_is_refused_and_the_file_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kiln-1.md");
+        let raw = "---\nid: kiln-1\ntitle: T\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n## Acceptance criteria\n\n-\t\t[ ] a\n";
+        std::fs::write(&path, raw).unwrap();
+        let mut ticket = Ticket::read(&path).unwrap();
+        let mark = criteria(ticket.body())[0].mark;
+        for wrong in [0, mark - 1, mark + 1, ticket.body().len()] {
+            let err = write_mark(&mut ticket, &path, 1, wrong, true).unwrap_err();
+            assert!(matches!(err, Error::CriterionMark { .. }), "{err}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
     }
 }
