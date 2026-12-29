@@ -26,7 +26,7 @@ Visual target and motion rules: [UI.md](UI.md). Light and dark follow the OS.
 
 ## Diff sidebar
 
-- Collapsible, on the right. Follows the folders each Session works in (e.g. the agent `cd`s into one), shell Sessions included.
+- Collapsible, on the right. Shows the worktrees in which the focused Session's Claude edited ([ADR-0032](adr/0032-session-diff-per-worktree.md)); shells do not count.
 - One group per repo, files separated by path, untracked files included. Nothing outside a git repo appears.
 - Per repo selector: **Uncommitted**, **All** (default: every listed commit plus uncommitted), or single commits (click, shift-click a range).
 - Commit list: branch commits not on the base. Base is the open PR's base (via `gh`), else the default branch. No PR review comments.

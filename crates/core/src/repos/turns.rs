@@ -157,29 +157,35 @@ fn files_changed(root: &Path, log: &Path, spans: &[RangeInclusive<OffsetDateTime
     };
     // Each entry is `XY path`. A path ending in `/` is a nested repository, not a file of this
     // one.
-    let touched: Vec<PathBuf> = String::from_utf8_lossy(&out)
+    // Each file with what dated it: itself, or a folder for a deleted one.
+    let touched: Vec<(PathBuf, PathBuf)> = String::from_utf8_lossy(&out)
         .split('\0')
         .filter_map(|e| e.get(3..))
         .filter(|p| !p.is_empty() && !p.ends_with('/'))
         .filter_map(|p| {
             let file = root.join(p);
             // A deleted file is dated by the nearest folder still there.
-            let at = file
+            let (by, meta) = file
                 .ancestors()
                 .take_while(|a| a.starts_with(root))
-                .find_map(|a| a.symlink_metadata().ok())?
-                .modified()
-                .ok()?;
-            spans.iter().any(|s| within(at, s)).then_some(file)
+                .find_map(|a| Some((a.to_path_buf(), a.symlink_metadata().ok()?)))?;
+            let at = meta.modified().ok()?;
+            spans.iter().any(|s| within(at, s)).then_some((file, by))
         })
         .collect();
     if touched.is_empty() {
         return false;
     }
     let theirs = edited_by_others(log, spans);
-    touched
-        .iter()
-        .any(|file| !theirs.contains(&clean_path(&file.to_string_lossy())))
+    let clean = |path: &Path| clean_path(&path.to_string_lossy());
+    touched.iter().any(|(file, by)| {
+        // Another's write in a folder dates it too, so it says nothing about a deletion there.
+        let theirs_dated = by != file && {
+            let by = clean(by);
+            theirs.iter().any(|f| f.parent() == Some(by.as_path()))
+        };
+        !theirs_dated && !theirs.contains(&clean(file))
+    })
 }
 
 /// The files the edit tools of other logs wrote within the `spans`.
@@ -219,4 +225,24 @@ fn edited_by_others(own: &Path, spans: &[RangeInclusive<OffsetDateTime>]) -> Has
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Git Bash writes a drive as `/c/`; the hook's `cwd` has the Windows form.
+    #[test]
+    fn a_git_bash_drive_path_is_the_drive_folder() {
+        let dirs = |command| command_dirs(command, r"C:\start", Shell::Posix);
+        let want = |dir: &str| {
+            let mut dirs = BTreeSet::from([PathBuf::from(dir)]);
+            // Only Windows calls a drive path absolute.
+            dirs.retain(|d| d.is_absolute());
+            dirs
+        };
+        assert_eq!(dirs("cd /c/work/repo && make"), want("C:/work/repo"));
+        assert_eq!(dirs("cd '/d/my repo' && make"), want("D:/my repo"));
+        assert_eq!(dirs("cd /c && make"), want("C:/"));
+    }
 }

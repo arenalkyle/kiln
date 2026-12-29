@@ -15,7 +15,7 @@ pub use range::{
     Commit, Ends, MAX_COMMITS, Selection, base_ref, branch_commits, current_branch, default_branch,
     ends, files, patch, review_diff,
 };
-pub use worktrees::{Worktrees, edits_tracked};
+pub use worktrees::Worktrees;
 
 use crate::error::Result;
 use crate::git::diff::FileChange;

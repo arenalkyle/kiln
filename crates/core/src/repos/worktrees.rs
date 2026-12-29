@@ -13,23 +13,12 @@ use serde_json::Value;
 use super::turns::{self, Span, Turn};
 use crate::events::{self, Entry, HookEvent, HookKind, KilnEvent, Record, kiln_line};
 use crate::git::{clean_path, repo_info};
-use crate::session::{is_claude, split_command};
 use crate::terminal::TerminalId;
 use crate::time::OffsetDateTime;
 
 /// How long the repository of a folder is believed before git is asked again.
 const FOUND_FOR: Duration = Duration::from_secs(60);
 const MISSING_FOR: Duration = Duration::from_secs(10);
-
-/// How long after its start a Claude Code Session may take to report its first hook event.
-const HOOKS_WITHIN: Duration = Duration::from_secs(15);
-
-/// Whether Kiln can know what the agent edits: a hook event of it has arrived, or it is a Claude
-/// Code that started just now. One that stays silent runs without Kiln's hooks.
-pub fn edits_tracked(agent: &str, hook_events: u64, running: Duration) -> bool {
-    hook_events > 0
-        || running < HOOKS_WITHIN && split_command(agent).first().is_some_and(|p| is_claude(p))
-}
 
 /// The file an edit tool wrote. Only a call that succeeded counts.
 pub(super) fn edited_file(event: &HookEvent) -> Option<PathBuf> {
@@ -593,6 +582,29 @@ mod tests {
     }
 
     #[test]
+    fn an_old_deletion_beside_another_sessions_new_file_does_not_count() {
+        let log = Log::new();
+        let a = log.repo("a");
+        let src = a.join("src");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("old"), "x").unwrap();
+        crate::git::git(&a, ["add", "src/old"], &[], crate::git::SHORT).unwrap();
+        std::fs::remove_file(src.join("old")).unwrap();
+        // A folder's time cannot be set everywhere, so the turn is around now.
+        let now = TurnAt(OffsetDateTime::now_utc() - Duration::from_secs(5));
+        now.command(&log, "s2", &a, "cargo test");
+        // Session 1 creates a file beside the deleted one, which dates the folder.
+        std::fs::write(src.join("new"), "x").unwrap();
+        let payload = json!({"hook_event_name": "PostToolUse", "tool_name": "Write",
+            "cwd": a, "tool_input": {"file_path": src.join("new")}});
+        now.line(&log, "s1", 5, payload);
+        now.event(&log, "s2", 60, "Stop");
+        let mut lists = Worktrees::default();
+        log.read(&mut lists, "s2", 2);
+        assert!(roots(&lists, "s2").is_empty());
+    }
+
+    #[test]
     fn a_cut_off_turn_is_compared_up_to_its_last_event() {
         let log = Log::new();
         let (a, b) = (log.repo("a"), log.repo("b"));
@@ -628,15 +640,5 @@ mod tests {
         assert!(roots(&lists, "3").is_empty());
         lists.compare_open("3", &log.path("3"));
         assert_eq!(roots(&lists, "3"), [b]);
-    }
-
-    #[test]
-    fn only_a_hook_event_or_a_claude_just_started_is_tracked() {
-        let now = Duration::ZERO;
-        assert!(edits_tracked("claude --model x", 0, now));
-        assert!(!edits_tracked("claude --model x", 0, HOOKS_WITHIN));
-        assert!(edits_tracked("claude", 1, HOOKS_WITHIN));
-        assert!(edits_tracked("other-agent", 1, now));
-        assert!(!edits_tracked("other-agent", 0, now));
     }
 }

@@ -84,8 +84,8 @@ pub struct PollState {
     shown: Vec<String>,
     /// `shown` as of the last run with the sidebar open: empty while it is closed.
     opened: Vec<String>,
-    /// Kiln hears nothing about what the shown agent edits.
-    untracked: bool,
+    /// The shown Sessions have reported no hook event yet.
+    waiting: bool,
 }
 
 impl PollState {
@@ -93,8 +93,8 @@ impl PollState {
     pub fn empty_text(&self) -> &'static str {
         if self.shown.is_empty() {
             "A Session's changes appear here once its Claude edits in a git repository."
-        } else if self.untracked {
-            "Kiln cannot track this Session's edits."
+        } else if self.waiting {
+            "Waiting for this Session's first activity."
         } else {
             "No worktree with edits from this Session."
         }
@@ -116,12 +116,7 @@ impl PollState {
             .iter()
             .filter(|s| self.shown.contains(&s.id))
             .peekable();
-        let now = kiln_core::time::OffsetDateTime::now_utc();
-        self.untracked = shown.peek().is_some()
-            && !shown.any(|s| {
-                let running = (now - s.started_at).try_into().unwrap_or_default();
-                repos::edits_tracked(&s.agent, s.events, running)
-            });
+        self.waiting = shown.peek().is_some() && shown.all(|s| s.events == 0);
     }
 }
 
@@ -498,20 +493,13 @@ mod tests {
             state.empty_text(),
             "No worktree with edits from this Session."
         );
-        // Claude with its hooks off reports nothing: silent after its start, it says so.
+        // Until its first hook event, from the start on.
         sessions[2].events = 0;
-        for (agent, started_at) in [
-            ("claude", OffsetDateTime::UNIX_EPOCH),
-            ("other-agent", OffsetDateTime::now_utc()),
-        ] {
-            sessions[2].agent = agent.into();
-            sessions[2].started_at = started_at;
-            assert!(shown(&mut state, &sessions, 3).is_empty());
-            assert_eq!(
-                state.empty_text(),
-                "Kiln cannot track this Session's edits."
-            );
-        }
+        assert!(shown(&mut state, &sessions, 3).is_empty());
+        assert_eq!(
+            state.empty_text(),
+            "Waiting for this Session's first activity."
+        );
     }
 
     #[test]
