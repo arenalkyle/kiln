@@ -508,11 +508,12 @@ fn visible(h: &Harness) -> (bool, bool) {
 #[test]
 fn an_unfolded_diff_changes_no_width() {
     let mut h = Harness::sized("panel-unfold", 1300.0);
-    h.open_workspace();
+    let ws = h.open_workspace();
     h.enable_tickets();
     let repo = fixture("panel-unfold").join("shop");
     sample_repo(&repo);
-    h.fake_shell(&repo, &["ready"]);
+    let shell = h.fake_shell(&repo, &["ready"]);
+    h.fake_edit(&ws, shell, &repo.join("src/main.rs"));
     open_diff(&mut h);
     set_todo(&mut h, true);
 

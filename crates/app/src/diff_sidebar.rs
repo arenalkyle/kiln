@@ -244,6 +244,10 @@ pub struct DiffSidebar {
     generation: u64,
     polled_at: Instant,
     loaded: bool,
+    /// The terminal in front at the last poll.
+    focused: Option<kiln_core::terminal::TerminalId>,
+    /// Why `repos` is empty.
+    empty: &'static str,
     repos: Vec<RepoView>,
     rows: Vec<Row>,
     selections: HashMap<PathBuf, Selection>,
@@ -288,6 +292,8 @@ impl DiffSidebar {
                 .checked_sub(CLOSED_EVERY)
                 .unwrap_or_else(Instant::now),
             loaded: false,
+            focused: None,
+            empty: "",
             repos: Vec::new(),
             rows: Vec::new(),
             selections: HashMap::new(),
@@ -320,7 +326,11 @@ impl DiffSidebar {
                     } else {
                         CLOSED_EVERY
                     };
-                    if this.state.is_some() && this.polled_at.elapsed() >= every {
+                    let focused = this.area.read(cx).active_terminal(MAIN_WINDOW);
+                    if this.visible && focused.is_some() && focused != this.focused {
+                        this.focused = focused;
+                        this.refresh(cx);
+                    } else if this.state.is_some() && this.polled_at.elapsed() >= every {
                         this.poll(cx);
                     }
                 });
@@ -392,6 +402,7 @@ impl DiffSidebar {
             terminals: area.service().clone(),
             ids: area.windows().terminal_ids(),
             sessions: area.sessions().to_vec(),
+            focused: area.active_terminal(MAIN_WINDOW),
             events_dir: self.dirs.events_dir(),
             reviews_file: self.dirs.reviews_file(),
             open: self.visible,
@@ -406,11 +417,13 @@ impl DiffSidebar {
                 .spawn(async move { diff_poll::poll(state, &input) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let empty = state.empty_text();
                 this.state = Some(state);
                 if let Some(repos) = repos
                     && generation == this.generation
                 {
-                    let changed = !this.loaded || this.repos != repos;
+                    let changed = !this.loaded || this.repos != repos || this.empty != empty;
+                    this.empty = empty;
                     this.loaded = true;
                     this.repos = repos;
                     this.ask_pr_bases(cx);
@@ -1109,8 +1122,7 @@ impl Render for DiffSidebar {
         let body = if !self.loaded {
             busy_after(note("Loading changes\u{2026}"), "diff-sidebar-busy").into_any_element()
         } else if self.repos.is_empty() {
-            note("A Session's changes appear here once it works in a git repository.")
-                .into_any_element()
+            note(self.empty).into_any_element()
         } else {
             uniform_list(
                 "diff-sidebar-rows",

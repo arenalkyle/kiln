@@ -35,12 +35,13 @@ fn lengthen(file: &Path) {
 
 fn diff(name: &str) -> Diff {
     let mut h = Harness::new(name);
-    h.open_workspace();
+    let ws = h.open_workspace();
     let repo = fixture(name).join("shop");
     sample_repo(&repo);
     lengthen(&repo.join(MAIN));
     lengthen(&repo.join(OTHER));
-    h.fake_shell(&repo, &["$ git status --short"]);
+    let shell = h.fake_shell(&repo, &["$ git status --short"]);
+    h.fake_edit(&ws, shell, &repo.join(MAIN));
     let view = h.view.clone();
     h.cx.update(|cx| view.update(cx, |v, cx| v.set_diff_panel_collapsed(false, cx)));
     let panel = view

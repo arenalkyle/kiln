@@ -262,6 +262,38 @@ impl Harness {
         id
     }
 
+    /// Makes `terminal` a Claude Session that edited `file`: its event log, as Kiln and the
+    /// hook write it, once the app has read it.
+    pub(super) fn fake_edit(&mut self, ws: &Workspace, terminal: TerminalId, file: &Path) {
+        use kiln_core::events::{KilnEvent, append_line, kiln_line};
+        let file = std::path::absolute(file).expect("absolute");
+        let id = kiln_core::session::SessionId::generate().to_string();
+        let now = kiln_core::time::OffsetDateTime::now_utc();
+        let started = KilnEvent::SessionStarted {
+            binding: kiln_core::session::Binding::Scratch,
+            workspace: kiln_core::session::workspace_key_of(ws),
+            cwd: ws.root().to_string_lossy().into_owned(),
+            agent: "claude".to_owned(),
+            branch: None,
+            pid: Some(std::process::id()),
+            resumed_from: None,
+        };
+        let attached = KilnEvent::TerminalAttached {
+            terminal: terminal.0,
+        };
+        let edit = serde_json::json!({"v": 1, "ts": "2026-01-01T00:00:00Z", "session": id,
+            "payload": {"hook_event_name": "PostToolUse", "tool_name": "Edit",
+                "tool_input": {"file_path": file}}});
+        let log = self.dirs.events_dir().join(format!("{id}.jsonl"));
+        for line in [
+            kiln_line(&id, now, &started),
+            kiln_line(&id, now, &attached),
+            format!("{edit}\n"),
+        ] {
+            append_line(&log, &line).expect("event log");
+        }
+    }
+
     /// Tickets on, with a few in the sidebar, and a few cards about them.
     ///
     /// At `card.created`: Half a minute past, so that the age shown holds while the test runs.
@@ -542,10 +574,10 @@ fn hover(h: &mut Harness, position: Point<Pixels>) {
 #[test]
 fn diff_sidebar_with_changes() {
     let mut h = Harness::new("diff-sidebar");
-    h.open_workspace();
+    let ws = h.open_workspace();
     let repo = fixture("diff-sidebar").join("shop");
     sample_repo(&repo);
-    h.fake_shell(
+    let shell = h.fake_shell(
         &repo,
         &[
             "$ git status --short",
@@ -554,6 +586,7 @@ fn diff_sidebar_with_changes() {
             "?? src/backoff.rs",
         ],
     );
+    h.fake_edit(&ws, shell, &repo.join("src/main.rs"));
 
     let view = h.view.clone();
     h.cx.update(|cx| view.update(cx, |v, cx| v.set_diff_panel_collapsed(false, cx)));

@@ -332,7 +332,8 @@ impl SessionRecord {
                 | KilnEvent::SessionGhost
                 | KilnEvent::GhostStage
                 | KilnEvent::SnapshotTaken { .. }
-                | KilnEvent::SnapshotFailed { .. },
+                | KilnEvent::SnapshotFailed { .. }
+                | KilnEvent::WorktreeListed { .. },
             ) => {}
             Entry::Kiln(KilnEvent::SessionAccount { account }) => {
                 self.account = Some(account.clone());
