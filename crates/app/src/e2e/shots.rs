@@ -597,7 +597,7 @@ fn diff_sidebar_with_changes() {
         panel.read_with(&h.cx, |p, _| {
             p.repos()
                 .iter()
-                .any(|r| r.files.len() == 3 && r.commits.len() == 2)
+                .any(|r| r.files.len() == 5 && r.commits.len() == 2)
         })
     });
     let root = panel.read_with(&h.cx, |p, _| p.repos()[0].root.clone());

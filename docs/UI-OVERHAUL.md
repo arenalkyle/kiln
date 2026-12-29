@@ -28,7 +28,7 @@ Visual target and motion rules: [UI.md](UI.md). Light and dark follow the OS.
 
 - Collapsible, on the right. Follows the folders each Session works in (e.g. the agent `cd`s into one), shell Sessions included.
 - One group per repo, files separated by path, untracked files included. Nothing outside a git repo appears.
-- Per repo selector: **Uncommitted** (default), **All** (every listed commit plus uncommitted), or single commits (click, shift-click a range).
+- Per repo selector: **Uncommitted**, **All** (default: every listed commit plus uncommitted), or single commits (click, shift-click a range).
 - Commit list: branch commits not on the base. Base is the open PR's base (via `gh`), else the default branch. No PR review comments.
 - No "only since this Session started" filter. Label a repo "shared" when another Session was active in it.
 - `+N −N` on every row. Clicking a file unfolds its changes in place (panel widens), with open-as-tab.

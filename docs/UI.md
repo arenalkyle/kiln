@@ -48,6 +48,10 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 
 The sidebar shows the worktrees in which the focused Session's Claude edited, by its edit tools or by commands ([ADR-0032](adr/0032-session-diff-per-worktree.md)), with what is checked out there now. A removed worktree leaves the list; a clean one stays. With a shell, File, diff or document tab in front the last Session's diff stays. Empty, it says why: "A Session's changes appear here once its Claude edits in a git repository." (no Session yet), "No worktree with edits from this Session." or, for an agent without Claude's hooks, "Kiln cannot track this Session's edits."
 
+A worktree opens on **All**: the uncommitted work and every commit its base lacks (without a base, the uncommitted work alone). Its commits come first, as one list; under them its files by full folder path, the top-level files first and without a group. A click on a folder folds or unfolds its own files; subfolders are groups of their own. A selected commit's files are grouped the same way. A clean worktree says "No changes" ("No uncommitted changes" under **Uncommitted**). The header counts the worktrees.
+
+A Claude Code Session that has reported no hook event 15 s after its start counts as without hooks.
+
 ## Diff sidebar lines
 
 A long line of an unfolded file stays inside the panel. A sideways wheel or trackpad move, or Shift with the wheel, moves that file's lines and not the list; each file keeps its place, and line numbers stay. The panel is a tab stop with visible focus: Left and Right move the file last unfolded or clicked by 8 columns, Home returns to the start. **Wrap** in the header ("Wrap long lines", 28 px, one choice, remembered) shows each line whole over as many rows as it needs. Nothing animates.

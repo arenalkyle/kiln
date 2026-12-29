@@ -48,7 +48,7 @@ fn diff(name: &str) -> Diff {
         .read_with(&h.cx, |v, _| v.diff_panel().cloned())
         .expect("diff sidebar");
     h.wait_for("the changes", |h| {
-        panel.read_with(&h.cx, |p, _| p.repos().iter().any(|r| r.files.len() == 3))
+        panel.read_with(&h.cx, |p, _| p.repos().iter().any(|r| r.files.len() == 5))
     });
     let root = panel.read_with(&h.cx, |p, _| p.repos()[0].root.clone());
     Diff { h, panel, root }

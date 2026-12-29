@@ -30,7 +30,7 @@ pub struct RepoView {
     pub base: Option<String>,
     /// The commits on the branch that are not on the base, newest first.
     pub commits: Vec<Commit>,
-    /// What `files` shows; a selection of commits that are gone falls back to uncommitted.
+    /// What `files` shows; a selection of commits that are gone falls back to all.
     pub selection: Selection,
     pub ends: Ends,
     pub files: Vec<ChangedFile>,
@@ -116,8 +116,12 @@ impl PollState {
             .iter()
             .filter(|s| self.shown.contains(&s.id))
             .peekable();
-        self.untracked =
-            shown.peek().is_some() && !shown.any(|s| repos::edits_tracked(&s.agent, s.events));
+        let now = kiln_core::time::OffsetDateTime::now_utc();
+        self.untracked = shown.peek().is_some()
+            && !shown.any(|s| {
+                let running = (now - s.started_at).try_into().unwrap_or_default();
+                repos::edits_tracked(&s.agent, s.events, running)
+            });
     }
 }
 
@@ -212,9 +216,11 @@ fn repo_view(input: &PollInput, root: PathBuf, shared: bool) -> kiln_core::Resul
             .iter()
             .all(|id| commits.iter().any(|c| c.id == **id))
     {
-        selection = Selection::Uncommitted;
+        selection = Selection::All;
     }
-    let ends = repos::ends(&root, base.as_deref(), &selection)?;
+    // Without a commit the base lacks, all changes are the uncommitted ones: no merge base to ask.
+    let measured = base.as_deref().filter(|_| !commits.is_empty());
+    let ends = repos::ends(&root, measured, &selection)?;
     let files = repos::files(&root, &ends)?;
     let patches = files
         .iter()
@@ -456,6 +462,7 @@ mod tests {
         let sessions = (1..=3)
             .map(|n| SessionRecord {
                 agent: "claude".into(),
+                events: 1,
                 ..record(&n.to_string(), n, own, 0)
             })
             .collect();
@@ -491,12 +498,92 @@ mod tests {
             state.empty_text(),
             "No worktree with edits from this Session."
         );
-        sessions[2].agent = "other-agent".into();
-        assert!(shown(&mut state, &sessions, 3).is_empty());
-        assert_eq!(
-            state.empty_text(),
-            "Kiln cannot track this Session's edits."
-        );
+        // Claude with its hooks off reports nothing: silent after its start, it says so.
+        sessions[2].events = 0;
+        for (agent, started_at) in [
+            ("claude", OffsetDateTime::UNIX_EPOCH),
+            ("other-agent", OffsetDateTime::now_utc()),
+        ] {
+            sessions[2].agent = agent.into();
+            sessions[2].started_at = started_at;
+            assert!(shown(&mut state, &sessions, 3).is_empty());
+            assert_eq!(
+                state.empty_text(),
+                "Kiln cannot track this Session's edits."
+            );
+        }
+    }
+
+    #[test]
+    fn a_worktree_opens_on_all_with_the_work_of_closed_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        std::fs::create_dir(&a).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&a)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        let write = |name: &str, text: &str| std::fs::write(a.join(name), text).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        write("changed", "one\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "base"]);
+        git(&["checkout", "-q", "-b", "work"]);
+        // Session 1 commits a file, changes another and closes; Session 3 edits a third.
+        write("committed", "one\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one"]);
+        write("changed", "two\n");
+        write("third", "three\n");
+
+        let logs = tmp.path().join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        for (session, file) in [("1", "committed"), ("3", "third")] {
+            let line = serde_json::json!({
+                "v": 1, "ts": "2026-01-01T00:00:00Z", "session": session,
+                "payload": {"hook_event_name": "PostToolUse", "tool_name": "Write",
+                    "cwd": a, "tool_input": {"file_path": a.join(file)}},
+            });
+            std::fs::write(logs.join(format!("{session}.jsonl")), format!("{line}\n")).unwrap();
+        }
+        let own = std::process::id();
+        let sessions = [1, 3]
+            .map(|n| SessionRecord {
+                agent: "claude".into(),
+                events: 1,
+                ..record(&n.to_string(), n, own, 0)
+            })
+            .to_vec();
+        let input = PollInput {
+            shared_files: Vec::new(),
+            terminals: TerminalService::new(),
+            // Session 1's terminal has no tab anymore.
+            ids: vec![TerminalId(3)],
+            sessions,
+            focused: Some(TerminalId(3)),
+            events_dir: logs,
+            reviews_file: tmp.path().join("reviews.json"),
+            open: true,
+            selections: HashMap::new(),
+            unfolded: HashSet::new(),
+            pr_bases: Arc::default(),
+        };
+        let (_, views) = poll(PollState::default(), &input);
+        let views = views.unwrap();
+        let [view] = views.as_slice() else {
+            panic!("{views:?}");
+        };
+        assert_eq!(view.selection, Selection::All);
+        assert_eq!(view.commits.len(), 1);
+        let files: Vec<&str> = view.files.iter().map(|f| f.change.path.as_str()).collect();
+        assert_eq!(files, ["changed", "committed", "third"]);
     }
 
     #[test]

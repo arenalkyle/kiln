@@ -20,10 +20,14 @@ use crate::time::OffsetDateTime;
 const FOUND_FOR: Duration = Duration::from_secs(60);
 const MISSING_FOR: Duration = Duration::from_secs(10);
 
-/// Whether Kiln can know what the agent edits: Claude Code has Kiln's hooks, and any other
-/// agent counts once a hook event of it has arrived.
-pub fn edits_tracked(agent: &str, hook_events: u64) -> bool {
-    hook_events > 0 || split_command(agent).first().is_some_and(|p| is_claude(p))
+/// How long after its start a Claude Code Session may take to report its first hook event.
+const HOOKS_WITHIN: Duration = Duration::from_secs(15);
+
+/// Whether Kiln can know what the agent edits: a hook event of it has arrived, or it is a Claude
+/// Code that started just now. One that stays silent runs without Kiln's hooks.
+pub fn edits_tracked(agent: &str, hook_events: u64, running: Duration) -> bool {
+    hook_events > 0
+        || running < HOOKS_WITHIN && split_command(agent).first().is_some_and(|p| is_claude(p))
 }
 
 /// The file an edit tool wrote. Only a call that succeeded counts.
@@ -605,9 +609,12 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_is_tracked_without_a_hook_event() {
-        assert!(edits_tracked("claude --model x", 0));
-        assert!(edits_tracked("other-agent", 1));
-        assert!(!edits_tracked("other-agent", 0));
+    fn only_a_hook_event_or_a_claude_just_started_is_tracked() {
+        let now = Duration::ZERO;
+        assert!(edits_tracked("claude --model x", 0, now));
+        assert!(!edits_tracked("claude --model x", 0, HOOKS_WITHIN));
+        assert!(edits_tracked("claude", 1, HOOKS_WITHIN));
+        assert!(edits_tracked("other-agent", 1, now));
+        assert!(!edits_tracked("other-agent", 0, now));
     }
 }
