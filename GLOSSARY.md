@@ -63,6 +63,10 @@ _Avoid_: Toast, notice line, notification (that is the desktop one)
 The warnings, errors and limits the user has not seen. An entry stays until "Seen", across restarts.
 _Avoid_: Notification centre, history
 
+**Hidden warning**:
+A warning the user chose not to be shown again: by a command pattern such as `git checkout *`, or all of the same-file ones.
+_Avoid_: muted, filtered, silenced
+
 **Primer**:
 The short context a Session's agent receives at start: its Ticket, Working Doc and Scripts.
 

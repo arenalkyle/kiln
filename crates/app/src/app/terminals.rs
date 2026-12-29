@@ -74,6 +74,10 @@ impl AppView {
         if matches!(ev, AreaEvent::ShowDiff) {
             self.set_diff_panel_collapsed(false, cx);
         }
+        if let AreaEvent::HideWarnings(choice) = ev {
+            let choice = choice.clone();
+            self.change_settings(|s| choice.add_to(&mut s.hidden_warnings), window, cx);
+        }
         if let AreaEvent::BarChoice(entry) = ev {
             self.choose_bar_entry(entry.clone(), window, cx);
         }

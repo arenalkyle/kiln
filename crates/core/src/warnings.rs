@@ -110,6 +110,9 @@ pub struct Warning {
     pub kind: WarningKind,
     /// The destructive command; empty for [`WarningKind::SameFile`].
     pub command: String,
+    /// The words of the part of the command that destroys, which patterns match
+    /// ([`crate::patterns`]); empty for [`WarningKind::SameFile`].
+    pub words: Vec<String>,
     pub state: WarningState,
 }
 
@@ -170,6 +173,7 @@ pub(crate) enum Affected {
 pub(crate) struct Found {
     pub(crate) kind: Destructive,
     pub(crate) command: String,
+    pub(crate) words: Vec<String>,
     pub(crate) affected: Option<Affected>,
 }
 
@@ -222,6 +226,7 @@ pub(crate) fn destructive(parts: &[Part], at: usize, dir: &str, shell: Shell) ->
     Some(Found {
         kind,
         command,
+        words: words.to_vec(),
         affected,
     })
 }
@@ -291,6 +296,9 @@ fn long(args: &[String], flag: &str) -> bool {
     args.iter().take_while(|a| *a != "--").any(|a| a == flag)
 }
 
+/// git's options before the subcommand that take the next word.
+pub(crate) const GIT_VALUED: [&str; 5] = ["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
+
 /// `None` when harmless; else the working tree it changes, if it changes one.
 fn git_destroys(args: &[String], dir: &str) -> Option<Option<Affected>> {
     let mut dir = dir.to_owned();
@@ -299,7 +307,7 @@ fn git_destroys(args: &[String], dir: &str) -> Option<Option<Affected>> {
         let arg = rest.next()?;
         match arg.as_str() {
             "-C" => dir = resolve(rest.next()?, &dir),
-            "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+            a if GIT_VALUED.contains(&a) => {
                 rest.next()?;
             }
             a if a.starts_with('-') => {}
@@ -654,6 +662,7 @@ pub(crate) fn collisions<'a>(
                     path,
                 },
                 command: String::new(),
+                words: Vec::new(),
                 state: WarningState::Ran,
             });
         }

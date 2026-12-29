@@ -40,6 +40,8 @@ All optional. A key at its default is not written; this includes `merge`, `metho
 | `shell` | string | `""` | Command of the shell in new terminals; blank means the system's. A path to a file may hold spaces; else the first word is the program and double quotes group. |
 | `status_bar_hidden` | array of strings | `[]` | Status bar items switched off: `five_hour`, `seven_day`, `spend`, `cost_today`, `tokens`, `model`, `context`, `cache`, `lines`, `checks`, `activity`, `running`. Other names are kept and do nothing. |
 | `[shortcuts]` | action name = keys (string) | empty | Only the keys the user changed, as `ctrl-alt-shift-cmd-key` (`cmd` is the Windows or Super key). Names: `new_shell`, `close_tab`, `close_pane`, `split_right`, `split_down`, `maximise_pane`, `paste`, `find`, `detach_tab`, `redock_tab`, `focus_left`, `focus_right`, `focus_up`, `focus_down`, `next_tab`, `previous_tab`, `focus_session_bar`, `toggle_ticket_sidebar`, `new_ticket`, `filter_tickets`, `toggle_diff_sidebar`, `search_sessions`. A saved key wins over a default. Unknown names are kept; a value that cannot be used counts as not set. |
+| `[hidden_warnings]` `patterns` | array of strings | `[]` | Commands that raise no warning, such as `"git checkout *"`. A pattern is matched against the words of one part of a command (a chain is split at `&&`, `||`, `|`, `;`, `&` and newlines; wrappers such as `sudo` and `xargs` are left out): `*` stands for zero or more words, double quotes hold a word with spaces, the program is compared by its bare name, and git's options before the subcommand may be left out. One that does not start with a program name matches nothing. |
+| `[hidden_warnings]` `same_file` | boolean | `false` | Hides the warning that two Sessions edit one file, for all files. |
 | `[panel_sides]` `sessions`, `tickets` | `"left"` or `"right"` | `"left"` | Side of the Session bar and the Tickets panel. |
 | `[panel_sides]` `diff`, `todo`, `ghosts` | `"left"` or `"right"` | `"right"` | Side of each panel. |
 | `[[accounts]]` `id`, `name`, `colour`, `dir` | strings; `dir` a path | `[]` | Claude accounts besides the one of `~/.claude` (ADR-0019). `id` is required; a missing `dir` means Kiln's own folder for the `id`. |
@@ -579,8 +581,8 @@ Derived from the event logs with the same read as "Proof of checks"; only what t
  "seen": [{"id": "01a2b3c4:120", "at": 1798500000}]}
 ```
 
-- `entries`: what is unseen, oldest first. `kind` is `warning`, `error` or `limit`. A warning has its ID from "Warnings", its `session` and, when it restates a destructive command in a shared checkout, `base`, the ID it replaces. An error or limit has a `message:` ID, and the same text while unseen keeps one entry with the newest time. `at` is in Unix seconds.
-- `seen`: warnings already seen, so that reading an event log again does not bring one back. Warnings from more than an hour before the app started are not taken in, and older `seen` entries are dropped on load.
+- `entries`: what is unseen, oldest first. `kind` is `warning`, `error` or `limit`. A warning has its ID from "Warnings", its `session`, the `words` of its part of the command (what `hidden_warnings` patterns match; absent for two Sessions on one file) and, when it restates a destructive command in a shared checkout, `base`, the ID it replaces. An error or limit has a `message:` ID, and the same text while unseen keeps one entry with the newest time. `at` is in Unix seconds.
+- `seen`: warnings already seen or hidden, so that reading an event log again does not bring one back. Warnings from more than an hour before the app started are not taken in, and older `seen` entries are dropped on load.
 - A missing or unreadable file reads as empty. A file of a newer version reads as empty and is not overwritten.
 
 ## Session card

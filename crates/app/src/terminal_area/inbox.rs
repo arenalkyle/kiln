@@ -2,10 +2,14 @@
 //! the warnings, errors and limits stay in the inbox until seen.
 
 use kiln_core::inbox::{Entry, EntryKind, Inbox};
+use std::collections::HashMap;
+
+use kiln_core::patterns::HiddenWarnings;
 use kiln_core::session::PreparedSession;
 use kiln_core::warnings::Warning;
 
 use super::*;
+use crate::hide_form::Hide;
 use crate::popups::{PopupEvent, Popups};
 use crate::popups_model::{Popup, PopupKind};
 use crate::warnings_model::{merged, restated};
@@ -64,6 +68,34 @@ impl TerminalArea {
         })
     }
 
+    /// The warnings the Settings say not to show.
+    pub fn hidden_warnings(&self) -> HiddenWarnings {
+        self.context
+            .as_ref()
+            .map(|(_, s)| s.hidden_warnings.clone())
+            .unwrap_or_default()
+    }
+
+    /// "Don't show this again": the Settings are the app's to write.
+    pub fn hide_warnings(&mut self, choice: Hide, cx: &mut Context<Self>) {
+        cx.emit(AreaEvent::HideWarnings(choice));
+    }
+
+    /// Takes the unseen warnings the Settings hide out of the inbox and off the screen.
+    pub fn clear_hidden(&mut self, cx: &mut Context<Self>) {
+        let ids = self.messages.inbox.hide(&self.hidden_warnings());
+        if ids.is_empty() {
+            return;
+        }
+        self.messages.popups.update(cx, |p, pcx| {
+            for id in &ids {
+                p.remove(id, pcx);
+            }
+        });
+        self.save_inbox();
+        cx.notify();
+    }
+
     /// "Seen" on one pop-up or inbox row.
     pub fn mark_seen(&mut self, id: &str, cx: &mut Context<Self>) {
         let mut ids = self.messages.inbox.see(id);
@@ -87,6 +119,16 @@ impl TerminalArea {
     /// Takes the warnings of the last poll into the inbox. Only those of the focused Session pop
     /// up; one raised behind it does not do so later.
     pub(super) fn take_in_warnings(&mut self, cx: &mut Context<Self>) {
+        self.clear_hidden(cx);
+        let hidden = self.hidden_warnings();
+        let mut changed = false;
+        // A hidden one counts as seen: showing its kind again is for new ones only.
+        for w in self.digests.values().flat_map(|d| &d.warnings) {
+            if hidden.hides(&w.words) {
+                let at = w.ts.unix_timestamp();
+                changed |= self.messages.inbox.silence(&w.id, at);
+            }
+        }
         let focused = self
             .active_terminal(self.windows.focused())
             .and_then(|t| self.session_in(t))
@@ -97,6 +139,7 @@ impl TerminalArea {
             .flat_map(|(session, digest)| {
                 merged(digest.warnings.iter().collect())
                     .into_iter()
+                    .filter(|w| !hidden.hides(&w.words))
                     .map(move |w| (session, w))
             })
             .map(|(session, w)| Entry {
@@ -105,27 +148,37 @@ impl TerminalArea {
                 text: w.text(|id| self.session_name(id)),
                 session: Some(session.clone()),
                 base: restated(w).map(str::to_owned),
+                words: w.words.clone(),
                 at: w.ts.unix_timestamp(),
             })
             .collect();
-        found.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
-        let mut changed = false;
+        // A destructive command in a shared checkout is in both Sessions' digests under one ID.
+        // The entry is that of the Session that ran it, which has the `base`; the focused
+        // Session's pop-up says it in its own words.
+        let own: HashMap<String, String> = found
+            .iter()
+            .filter(|e| e.session == focused)
+            .map(|e| (e.id.clone(), e.text.clone()))
+            .collect();
+        found.sort_by(|a, b| (a.at, &a.id, a.base.is_none()).cmp(&(b.at, &b.id, b.base.is_none())));
+        found.dedup_by(|later, first| later.id == first.id);
         for entry in found {
             if !self.messages.inbox.add_warning(entry.clone()) {
                 changed |= self.messages.inbox.reword(&entry.id, &entry.text);
                 continue;
             }
             changed = true;
-            let pops = entry.session == focused;
+            let pops = own.get(&entry.id).cloned();
             self.messages.popups.update(cx, |p, pcx| {
                 if let Some(base) = &entry.base {
                     p.remove(base, pcx);
                 }
-                if pops {
+                if let Some(text) = pops {
                     let popup = Popup {
                         key: entry.id,
                         kind: PopupKind::Warning,
-                        text: entry.text,
+                        text,
+                        words: Some(entry.words),
                     };
                     p.push(popup, pcx);
                 }
@@ -159,6 +212,15 @@ impl TerminalArea {
         }
     }
 
+    /// Reads the inbox again, as a start of the app does.
+    #[cfg(test)]
+    pub fn restart_inbox(&mut self, cx: &mut Context<Self>) {
+        self.messages.popups.update(cx, Popups::clear);
+        let now = OffsetDateTime::now_utc();
+        self.messages.inbox = Inbox::load(self.dirs.inbox_file(), now);
+        self.take_in_warnings(cx);
+    }
+
     /// The last message said.
     #[cfg(test)]
     pub fn notice(&self) -> Option<&str> {
@@ -178,7 +240,12 @@ impl TerminalArea {
         {
             self.messages.last = Some(text.clone());
         }
-        let popup = Popup { key, kind, text };
+        let popup = Popup {
+            key,
+            kind,
+            text,
+            words: None,
+        };
         self.messages.popups.update(cx, |p, pcx| p.push(popup, pcx));
         cx.notify();
     }
@@ -198,13 +265,22 @@ impl TerminalArea {
             PopupEvent::Seen(id) => {
                 self.mark_seen(id, cx);
                 // The last button is gone: typing goes to the terminal.
-                if self.messages.popups.read(cx).is_empty()
-                    && let Some(t) = self.active_terminal(self.windows.focused())
-                {
-                    self.activate(t, cx);
+                if self.messages.popups.read(cx).is_empty() {
+                    self.type_in_terminal(cx);
                 }
             }
+            PopupEvent::Hide(choice) => {
+                self.hide_warnings(choice.clone(), cx);
+                self.type_in_terminal(cx);
+            }
+            PopupEvent::MenuClosed => self.type_in_terminal(cx),
             PopupEvent::More => cx.emit(AreaEvent::ShowInbox),
+        }
+    }
+
+    fn type_in_terminal(&mut self, cx: &mut Context<Self>) {
+        if let Some(t) = self.active_terminal(self.windows.focused()) {
+            self.activate(t, cx);
         }
     }
 

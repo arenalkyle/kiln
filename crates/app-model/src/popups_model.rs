@@ -23,6 +23,9 @@ pub struct Popup {
     pub key: String,
     pub kind: PopupKind,
     pub text: String,
+    /// A warning's words, for its menu (none of them: the same-file warning); `None` for
+    /// everything else, which has no menu.
+    pub words: Option<Vec<String>>,
 }
 
 /// Time left to the pop-ups, oldest first.
@@ -109,6 +112,7 @@ mod tests {
             key: key.into(),
             kind: PopupKind::Plain,
             text: key.into(),
+            words: None,
         }
     }
 

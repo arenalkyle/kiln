@@ -4,12 +4,14 @@
 use std::time::Duration;
 
 use gpui::{
-    Context, EventEmitter, IntoElement, Render, SharedString, Task, Window, div, prelude::*, px,
+    Context, Entity, EventEmitter, IntoElement, MouseButton, Render, SharedString, Subscription,
+    Task, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable};
 
+use crate::hide_form::{Hide, HideEvent, HideForm};
 use crate::motion::wipe_in;
 use crate::popups_model::{Popup, PopupKind, Queue};
 use crate::tokens::{HIT_TARGET, radius, space, text};
@@ -24,6 +26,10 @@ const HEIGHT: f32 = 64.0;
 pub enum PopupEvent {
     /// "Seen" on the pop-up with this key.
     Seen(String),
+    /// "Don't show this again" in the menu of a warning.
+    Hide(Hide),
+    /// The menu closed without a choice.
+    MenuClosed,
     /// "+n" was pressed: the inbox has them.
     More,
 }
@@ -32,6 +38,8 @@ pub enum PopupEvent {
 pub struct Popups {
     queue: Queue,
     ticking: Option<Task<()>>,
+    /// The open menu, with the key of its pop-up.
+    menu: Option<(String, Entity<HideForm>, Subscription)>,
 }
 
 impl EventEmitter<PopupEvent> for Popups {}
@@ -69,12 +77,53 @@ impl Popups {
 
     pub fn remove(&mut self, key: &str, cx: &mut Context<Self>) {
         self.queue.remove(key, cx.background_executor().now());
+        if self.menu.as_ref().is_some_and(|(open, ..)| open == key) {
+            self.close_menu(cx);
+        }
         cx.notify();
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.queue.clear();
+        self.menu = None;
         cx.notify();
+    }
+
+    /// Opens the menu of the warning pop-up with `key`. Time stands while it is open.
+    pub fn open_menu(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(words) = self
+            .queue
+            .shown()
+            .find(|p| p.key == key)
+            .and_then(|p| p.words.clone())
+        else {
+            return;
+        };
+        self.queue.advance(cx.background_executor().now());
+        self.queue.menu = true;
+        let form = cx.new(|cx| HideForm::new(&words, window, cx));
+        let sub = cx.subscribe(&form, |this, _, ev: &HideEvent, cx| {
+            this.close_menu(cx);
+            cx.emit(match ev {
+                HideEvent::Hide(choice) => PopupEvent::Hide(choice.clone()),
+                HideEvent::Cancel => PopupEvent::MenuClosed,
+            });
+        });
+        self.menu = Some((key.to_owned(), form, sub));
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        // The time the menu was open does not count.
+        self.queue.advance(cx.background_executor().now());
+        self.queue.menu = false;
+        self.menu = None;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn menu(&self) -> Option<Entity<HideForm>> {
+        self.menu.as_ref().map(|(_, form, _)| form.clone())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -128,6 +177,16 @@ impl Render for Popups {
                     .border_color(theme.border)
                     .bg(theme.popover)
                     .occlude()
+                    .when(popup.words.is_some(), |d| {
+                        let key = key.clone();
+                        d.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_menu(&key, window, cx);
+                            }),
+                        )
+                    })
                     .child(div().flex_none().w(px(14.0)).children(
                         icon.map(|path| Icon::empty().path(path).xsmall().text_color(color)),
                     ))
@@ -142,6 +201,25 @@ impl Render for Popups {
                             .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
                             .child(words),
                     )
+                    .children(popup.words.as_ref().map(|_| {
+                        let key = key.clone();
+                        div()
+                            .flex_none()
+                            .debug_selector(move || format!("popup-menu-{place}"))
+                            .child(
+                                Button::new(SharedString::from(format!("popup-menu-{key}")))
+                                    .ghost()
+                                    .small()
+                                    .h(HIT_TARGET)
+                                    .w(HIT_TARGET)
+                                    .label("\u{22ef}")
+                                    .tooltip("Don't show this again\u{2026}")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_menu(&key, window, cx);
+                                    })),
+                            )
+                    }))
                     .child(
                         div()
                             .flex_none()
@@ -180,6 +258,11 @@ impl Render for Popups {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(PopupEvent::More))),
                 )
             }))
+            .children(
+                self.menu
+                    .as_ref()
+                    .map(|(_, form, _)| wipe_in("popup-hide", div().child(form.clone()))),
+            )
             // The oldest is the lowest.
             .children(cards.into_iter().rev())
             .into_any_element()
@@ -229,6 +312,7 @@ mod tests {
             key: key.into(),
             kind: PopupKind::Warning,
             text: text.into(),
+            words: Some(["git", "clean", "-fd"].map(String::from).to_vec()),
         };
         popups.update(cx, |p, cx| p.push(popup, cx));
         cx.run_until_parked();
@@ -248,6 +332,14 @@ mod tests {
 
     fn bounds(name: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
         cx.debug_bounds(name).expect(name)
+    }
+
+    /// Draws again: the wipe that brings a pop-up in clips it, clicks too, until it is done.
+    fn redraw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
     }
 
     #[gpui::test]
@@ -270,12 +362,8 @@ mod tests {
         assert!(cx.debug_bounds("popup-3").is_none());
         assert!(cx.debug_bounds("popup-more").is_some());
         assert!(bounds("popup-1", cx).bottom() <= bounds("popup-0", cx).top());
-        // The wipe that brings a pop-up in clips it until it is done.
         pass(1000, cx);
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
+        redraw(cx);
         let lowest = bounds("popup-seen-0", cx);
         cx.simulate_click(lowest.center(), Modifiers::default());
         cx.run_until_parked();
@@ -303,5 +391,40 @@ mod tests {
         cx.simulate_mouse_move(over, None, Modifiers::default());
         pass(6000, cx);
         assert_eq!(keys(&popups, cx), ["a", "b"]);
+    }
+
+    #[gpui::test]
+    fn an_open_menu_holds_them_all_and_refuses_a_pattern_without_a_program(
+        cx: &mut TestAppContext,
+    ) {
+        let (popups, cx) = corner(cx);
+        push(&popups, "a", "a", cx);
+        pass(4000, cx);
+        redraw(cx);
+        let menu = bounds("popup-menu-0", cx).center();
+        cx.simulate_click(menu, Modifiers::default());
+        // The pointer leaves: only the menu holds them.
+        cx.simulate_mouse_move(gpui::point(px(0.0), px(0.0)), None, Modifiers::default());
+        pass(6000, cx);
+        assert_eq!(keys(&popups, cx), ["a"]);
+        let form = popups.read_with(cx, |p, _| p.menu()).expect("the menu");
+        let input = form.read_with(cx, |f, _| f.pattern()).expect("a command");
+        assert_eq!(input.read_with(cx, |i, _| i.value()), "git clean *");
+        // Without a program name it is refused and the menu stays.
+        cx.update(|window, cx| input.update(cx, |i, cx| i.set_value("*", window, cx)));
+        cx.run_until_parked();
+        form.update(cx, |f, cx| f.submit(cx));
+        cx.run_until_parked();
+        assert!(form.read_with(cx, |f, _| f.error()).is_some());
+        assert!(popups.read_with(cx, |p, _| p.menu().is_some()));
+        cx.update(|window, cx| input.update(cx, |i, cx| i.set_value("git clean *", window, cx)));
+        cx.run_until_parked();
+        form.update(cx, |f, cx| f.submit(cx));
+        cx.run_until_parked();
+        assert!(popups.read_with(cx, |p, _| p.menu().is_none()));
+        pass(900, cx);
+        assert_eq!(keys(&popups, cx), ["a"]);
+        pass(200, cx);
+        assert!(keys(&popups, cx).is_empty());
     }
 }

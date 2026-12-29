@@ -109,6 +109,7 @@ mod tests {
             subagent: false,
             kind: WarningKind::Destructive(Destructive::Git),
             command: "git reset --hard".into(),
+            words: Vec::new(),
             state: WarningState::Ran,
         }
     }

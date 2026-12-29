@@ -1,20 +1,23 @@
 //! Warnings with two fake Claude Sessions on one file, their hook events written by hand.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use gpui::Entity;
 use kiln_core::events::append_line;
 use kiln_core::inbox::Inbox;
+use kiln_core::patterns::HiddenWarnings;
 use kiln_core::settings::Settings;
+use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::MAIN_WINDOW;
 
 use super::sessions::{
     active, area, fake_claude, hook_beside_this_test, wait_agent, wait_greeting,
 };
-use super::{Harness, LOADED_TIMEOUT};
-use crate::popups_model::Popup;
+use super::{Harness, LOADED_TIMEOUT, ScreenKind};
 use crate::session_bar::Launch;
+use crate::terminal_area::TerminalArea;
 
 fn git(repo: &Path, args: &[&str]) {
     let done = Command::new("git")
@@ -27,112 +30,189 @@ fn git(repo: &Path, args: &[&str]) {
     assert!(done.status.success(), "git {args:?}: {done:?}");
 }
 
-/// At `h.wait_for("the other Session named", |h|`: Session 2 is in front: the other one's command
-/// shows on its entry.
-///
-/// At `assert!(!feed.read_with(&h.cx, |f, _| …`: Warnings come up by themselves, without the log
-/// being opened.
-#[test]
-fn two_sessions_on_one_file_name_each_other() {
-    hook_beside_this_test();
-    let mut h = Harness::sized("warnings", 900.0);
-    h.limit = LOADED_TIMEOUT;
-    h.open_workspace();
-    let fake = fake_claude(&h);
-    let area = area(&mut h);
-    let settings = Settings {
-        agent_command: format!("\"{}\"", fake.display()),
-        playwright_mcp_command: String::new(),
-        tickets_enabled: false,
-        ..Settings::load_from(&h.dirs).expect("settings")
-    };
-    let ws = h.root.join("ws");
-    let repo = h.neutral().join("repo");
-    std::fs::create_dir_all(&repo).expect("repo");
-    git(&repo, &["init", "-q"]);
-    git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
-    std::fs::write(repo.join("a.rs"), "fn a() {}\n").expect("a file");
-    h.cx.update(|cx| {
-        area.update(cx, |a, _| {
-            let ws = kiln_core::Workspace::open(&ws).expect("Workspace");
-            a.set_context(ws, settings);
-            a.set_cwd(repo.clone());
-        });
-    });
-    let mut terminals = Vec::new();
-    for n in 1..=2 {
-        h.cx.update(|cx| {
-            area.update(cx, |a, cx| a.start(MAIN_WINDOW, Launch::Claude, None, cx));
-        });
-        h.wait_for("the Session's tab", |h| {
-            area.read_with(&h.cx, |a, _| {
-                a.active_terminal(MAIN_WINDOW)
-                    .is_some_and(|t| !terminals.contains(&t))
-            })
-        });
-        let (id, t) = active(&mut h, &area);
-        wait_agent(&mut h, &t);
-        wait_greeting(&mut h, &t);
-        h.wait_for("the Session's chip", |h| {
-            area.read_with(&h.cx, |a, _| a.chips().len() == n)
-        });
-        terminals.push(id);
-    }
-    let sessions: Vec<String> = area.read_with(&h.cx, |a, _| {
-        terminals
-            .iter()
-            .map(|t| a.session_in(*t).expect("a Session").id.clone())
-            .collect()
-    });
+/// Two Sessions of a fake Claude in one checkout, Session 2 in front, both having edited `a.rs`.
+struct Pair {
+    h: Harness,
+    area: Entity<TerminalArea>,
+    terminals: Vec<TerminalId>,
+    sessions: Vec<String>,
+    folder: String,
+    repo: PathBuf,
+}
 
-    let folder = repo.display().to_string().replace('\\', "/");
-    let dirs = h.dirs.clone();
-    let hook = |session: &str, mut payload: serde_json::Value| {
+impl Pair {
+    fn new(name: &str) -> Self {
+        hook_beside_this_test();
+        let mut h = Harness::sized(name, 900.0);
+        h.limit = LOADED_TIMEOUT;
+        h.open_workspace();
+        let fake = fake_claude(&h);
+        let area = area(&mut h);
+        let settings = Settings {
+            agent_command: format!("\"{}\"", fake.display()),
+            playwright_mcp_command: String::new(),
+            tickets_enabled: false,
+            ..Settings::load_from(&h.dirs).expect("settings")
+        };
+        let ws = h.root.join("ws");
+        let repo = h.neutral().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo");
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        std::fs::write(repo.join("a.rs"), "fn a() {}\n").expect("a file");
+        h.cx.update(|cx| {
+            area.update(cx, |a, _| {
+                let ws = kiln_core::Workspace::open(&ws).expect("Workspace");
+                a.set_context(ws, settings);
+                a.set_cwd(repo.clone());
+            });
+        });
+        let mut terminals = Vec::new();
+        for n in 1..=2 {
+            h.cx.update(|cx| {
+                area.update(cx, |a, cx| a.start(MAIN_WINDOW, Launch::Claude, None, cx));
+            });
+            h.wait_for("the Session's tab", |h| {
+                area.read_with(&h.cx, |a, _| {
+                    a.active_terminal(MAIN_WINDOW)
+                        .is_some_and(|t| !terminals.contains(&t))
+                })
+            });
+            let (id, t) = active(&mut h, &area);
+            wait_agent(&mut h, &t);
+            wait_greeting(&mut h, &t);
+            h.wait_for("the Session's chip", |h| {
+                area.read_with(&h.cx, |a, _| a.chips().len() == n)
+            });
+            terminals.push(id);
+        }
+        let sessions: Vec<String> = area.read_with(&h.cx, |a, _| {
+            terminals
+                .iter()
+                .map(|t| a.session_in(*t).expect("a Session").id.clone())
+                .collect()
+        });
+        let folder = repo.display().to_string().replace('\\', "/");
+        let pair = Self {
+            h,
+            area,
+            terminals,
+            sessions,
+            folder,
+            repo,
+        };
+        pair.edit("a.rs");
+        pair
+    }
+
+    fn hook(&self, session: usize, mut payload: serde_json::Value) {
+        let session = &self.sessions[session];
         let ts = OffsetDateTime::now_utc()
             .format(&kiln_core::time::format_description::well_known::Rfc3339)
             .expect("a time");
-        payload["cwd"] = serde_json::json!(folder);
+        payload["cwd"] = serde_json::json!(self.folder);
         let line = serde_json::json!({"v": 1, "ts": ts, "session": session, "payload": payload});
-        let log = dirs.events_dir().join(format!("{session}.jsonl"));
+        let log = self.h.dirs.events_dir().join(format!("{session}.jsonl"));
         append_line(&log, &format!("{line}\n")).expect("event log");
-    };
-    for session in &sessions {
-        hook(
-            session,
-            serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Edit",
-            "tool_input": {"file_path": format!("{folder}/a.rs")}}),
-        );
-    }
-    let command = serde_json::json!({"command": "git reset --hard"});
-    for event in ["PreToolUse", "PostToolUse"] {
-        hook(
-            &sessions[0],
-            serde_json::json!({"hook_event_name": event, "tool_name": "Bash",
-            "tool_use_id": "1", "tool_input": command}),
-        );
     }
 
-    let popups = area.read_with(&h.cx, |a, _| a.popups().clone());
-    let popped = |h: &Harness| popups.read_with(&h.cx, |p, _| p.shown());
-    let says = |shown: &[Popup], words: &str| shown.iter().any(|p| p.text.contains(words));
-    let kept = |h: &Harness, words: &str| {
-        area.read_with(&h.cx, |a, _| {
+    /// Both Sessions edit `file`.
+    fn edit(&self, file: &str) {
+        for session in 0..2 {
+            self.hook(
+                session,
+                serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Edit",
+                "tool_input": {"file_path": format!("{}/{file}", self.folder)}}),
+            );
+        }
+    }
+
+    fn run(&self, session: usize, command: &str) {
+        for event in ["PreToolUse", "PostToolUse"] {
+            self.hook(
+                session,
+                serde_json::json!({"hook_event_name": event, "tool_name": "Bash",
+                "tool_use_id": command, "tool_input": {"command": command}}),
+            );
+        }
+    }
+
+    fn kept(&self, words: &str) -> bool {
+        self.area.read_with(&self.h.cx, |a, _| {
             a.inbox().iter().any(|e| e.text.contains(words))
         })
-    };
-    h.wait_for("the other Session named", |h| {
-        says(&popped(h), "Session 1 also changed a.rs")
+    }
+
+    fn popped(&self, words: &str) -> bool {
+        let popups = self.area.read_with(&self.h.cx, |a, _| a.popups().clone());
+        popups.read_with(&self.h.cx, |p, _| {
+            p.shown().iter().any(|p| p.text.contains(words))
+        })
+    }
+
+    fn wait_kept(&mut self, words: &str) {
+        let area = self.area.clone();
+        self.h.wait_for(words, |h| {
+            area.read_with(&h.cx, |a, _| {
+                a.inbox().iter().any(|e| e.text.contains(words))
+            })
+        });
+    }
+
+    fn hidden(&self) -> HiddenWarnings {
+        Settings::load_from(&self.h.dirs)
+            .expect("settings")
+            .hidden_warnings
+    }
+
+    fn change_hidden(&mut self, f: impl FnOnce(&mut HiddenWarnings)) {
+        let view = self.h.view.clone();
+        self.h.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.change_settings(|s| f(&mut s.hidden_warnings), window, cx)
+            })
+        });
+        self.h.settle();
+    }
+}
+
+/// At `pair.wait_kept("Ran `git reset --hard`")`: Session 2 is in front: the other one's command
+/// shows on its entry.
+///
+/// At `assert!(!pair.popped("Ran `git reset"));`: Warnings come up by themselves, without the log
+/// being opened.
+#[test]
+fn two_sessions_on_one_file_name_each_other() {
+    let mut pair = Pair::new("warnings");
+    pair.run(0, "git reset --hard");
+    let area = pair.area.clone();
+    let popups = area.read_with(&pair.h.cx, |a, _| a.popups().clone());
+    pair.h.wait_for("the other Session named", |h| {
+        popups.read_with(&h.cx, |p, _| {
+            p.shown()
+                .iter()
+                .any(|p| p.text.contains("Session 1 also changed a.rs"))
+        })
     });
-    h.wait_for("the command of the Session behind", |h| {
-        kept(h, "Ran `git reset --hard`")
-    });
+    pair.wait_kept("Ran `git reset --hard`");
     // Raised behind: counted, and no pop-up, also once its Session is in front.
-    assert!(!says(&popped(&h), "Ran `git reset"));
-    h.cx.update(|cx| {
-        area.update(cx, |a, cx| a.show_numbered(MAIN_WINDOW, terminals[0], cx));
+    assert!(!pair.popped("Ran `git reset"));
+    // The one in front shares the checkout: the same entry pops up in its words.
+    assert!(pair.popped("Session 1 ran `git reset --hard` in a checkout this Session works in"));
+    let entries = pair.area.read_with(&pair.h.cx, |a, _| {
+        let reset = |e: &&kiln_core::inbox::Entry| e.text.contains("git reset");
+        a.inbox().iter().filter(reset).count()
     });
-    h.settle();
-    assert!(!says(&popped(&h), "Ran `git reset"));
+    assert_eq!(entries, 1);
+    let first = pair.terminals[0];
+    pair.h.cx.update(|cx| {
+        area.update(cx, |a, cx| a.show_numbered(MAIN_WINDOW, first, cx));
+    });
+    pair.h.settle();
+    assert!(!pair.popped("Ran `git reset"));
+    let Pair {
+        mut h, sessions, ..
+    } = pair;
     assert!(area.read_with(&h.cx, |a, _| {
         a.unseen_warnings(&sessions[0])
             .iter()
@@ -167,9 +247,175 @@ fn two_sessions_on_one_file_name_each_other() {
 
     h.cx.update(|cx| area.update(cx, |a, cx| a.mark_all_seen(cx)));
     h.settle();
-    assert!(popped(&h).is_empty());
+    let popups = area.read_with(&h.cx, |a, _| a.popups().clone());
+    assert!(popups.read_with(&h.cx, |p, _| p.is_empty()));
     assert!(area.read_with(&h.cx, |a, _| a.inbox().is_empty()));
     assert!(area.read_with(&h.cx, |a, _| a.unseen_warnings(&sessions[0]).is_empty()));
+    h.finish();
+}
+
+/// A pattern hides the command, also in a shared checkout, and clears what was unseen; the
+/// same-file warning is a row of its own. Removing either brings back new ones only.
+#[test]
+fn a_hidden_warning_stays_hidden_until_new_ones_after_its_removal() {
+    let mut pair = Pair::new("hidden-warnings");
+    let area = pair.area.clone();
+    // A file named `main` makes `git checkout main` discard.
+    std::fs::write(pair.repo.join("main"), "x\n").expect("a file");
+
+    // The same-file warning's own menu.
+    let popups = area.read_with(&pair.h.cx, |a, _| a.popups().clone());
+    pair.h.wait_for("the same-file pop-up", |h| {
+        popups.read_with(&h.cx, |p, _| !p.is_empty())
+    });
+    let key = popups.read_with(&pair.h.cx, |p, _| p.shown()[0].key.clone());
+    pair.h.update(|window, cx| {
+        popups.update(cx, |p, cx| p.open_menu(&key, window, cx));
+    });
+    let form = popups
+        .read_with(&pair.h.cx, |p, _| p.menu())
+        .expect("a menu");
+    assert!(form.read_with(&pair.h.cx, |f, _| f.pattern().is_none()));
+    pair.h.cx.update(|cx| form.update(cx, |f, cx| f.submit(cx)));
+    pair.h.settle();
+    assert!(pair.hidden().same_file);
+    assert!(!pair.kept("also changed") && !pair.popped("also changed"));
+    pair.edit("b.rs");
+    pair.run(0, "git checkout main");
+    pair.wait_kept("git checkout main");
+    assert!(!pair.kept("also changed"));
+
+    // The menu of the inbox row, which proposes the pattern.
+    let before = area.read_with(&pair.h.cx, |a, _| a.inbox().len());
+    let (id, words) = area.read_with(&pair.h.cx, |a, _| {
+        let entry = a.inbox().iter().find(|e| e.text.contains("checkout main"));
+        let entry = entry.expect("the entry");
+        (entry.id.clone(), entry.words.clone())
+    });
+    let window = pair
+        .h
+        .view
+        .read_with(&pair.h.cx, |v, _| v.main_window().cloned())
+        .expect("the main window");
+    let panel = window.read_with(&pair.h.cx, |w, _| w.cards_panel().clone());
+    pair.h.update(|window, cx| {
+        panel.update(cx, |p, cx| p.open_hide_menu(id, &words, window, cx));
+    });
+    let form = panel
+        .read_with(&pair.h.cx, |p, _| p.hide_menu())
+        .expect("a menu");
+    pair.h.cx.update(|cx| form.update(cx, |f, cx| f.submit(cx)));
+    pair.h.settle();
+    assert_eq!(pair.hidden().patterns, ["git checkout *"]);
+    assert!(!pair.kept("git checkout"));
+    assert_eq!(
+        area.read_with(&pair.h.cx, |a, _| a.inbox().len()),
+        before - 1
+    );
+
+    // In front, in a shared checkout, and as part of a chain.
+    pair.run(1, "git checkout .");
+    pair.run(1, "git -C . checkout .");
+    pair.run(1, "git checkout . && rm -rf y");
+    pair.wait_kept("rm -rf y");
+    assert!(!pair.kept("git checkout") && !pair.popped("git checkout"));
+    let session = pair.sessions[1].clone();
+    area.read_with(&pair.h.cx, |a, _| {
+        let unseen = a.unseen_warnings(&session);
+        assert!(unseen.iter().all(|w| !w.command.contains("checkout")));
+        // The activity log marks from all the Session's warnings, the hidden ones too.
+        let warnings = &a.digests()[&session].warnings;
+        assert!(warnings.iter().any(|w| w.command == "git checkout ."));
+    });
+
+    // The rows removed: nothing comes back, the next ones do.
+    pair.change_hidden(|h| *h = HiddenWarnings::default());
+    pair.edit("c.rs");
+    pair.run(1, "git checkout -f");
+    pair.wait_kept("git checkout -f");
+    pair.wait_kept("also changed c.rs");
+    assert!(!pair.kept("git checkout .") && !pair.kept("git checkout main"));
+    assert!(!pair.kept("also changed a.rs") && !pair.kept("also changed b.rs"));
+    assert!(pair.popped("git checkout -f") && pair.popped("also changed c.rs"));
+
+    // A restart: the unseen are still counted, the hidden stay away, nothing pops up.
+    let count = area.read_with(&pair.h.cx, |a, _| a.inbox().len());
+    pair.h
+        .cx
+        .update(|cx| area.update(cx, |a, cx| a.restart_inbox(cx)));
+    pair.h.settle();
+    assert_eq!(area.read_with(&pair.h.cx, |a, _| a.inbox().len()), count);
+    assert!(popups.read_with(&pair.h.cx, |p, _| p.is_empty()));
+    pair.h.finish();
+}
+
+#[test]
+fn settings_lists_hidden_warnings_to_add_and_remove() {
+    let mut h = Harness::new("hidden-settings");
+    h.open_workspace();
+    let page = |h: &mut Harness| {
+        let view = h.view.clone();
+        h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
+        h.view
+            .read_with(&h.cx, |v, _| v.settings_view().cloned())
+            .expect("settings view")
+    };
+    let stored = |h: &Harness| {
+        Settings::load_from(&h.dirs)
+            .expect("settings")
+            .hidden_warnings
+            .patterns
+    };
+    let settings = page(&mut h);
+    h.update(|window, cx| {
+        settings.update(cx, |s, cx| {
+            s.add_pattern("git push *", window, cx);
+            s.add_pattern("*", window, cx);
+        });
+    });
+    h.cx.update(|cx| settings.update(cx, |s, cx| s.save(cx)));
+    h.settle();
+    let error = settings.read_with(&h.cx, |s, _| s.footer_error());
+    assert!(error.is_some_and(|e| e.contains("name of a program")));
+    assert!(stored(&h).is_empty());
+    h.cx.update(|cx| {
+        settings.update(cx, |s, cx| {
+            s.remove_pattern(1, cx);
+            s.save(cx);
+        });
+    });
+    h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
+    assert_eq!(stored(&h), ["git push *"]);
+
+    let settings = page(&mut h);
+    h.update(|window, cx| {
+        settings.update(cx, |s, cx| {
+            s.remove_pattern(0, cx);
+            s.add_pattern("rm -rf out", window, cx);
+            s.save(cx);
+        });
+    });
+    h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
+    assert_eq!(stored(&h), ["rm -rf out"]);
+
+    // The same-file warning is a row too.
+    let view = h.view.clone();
+    h.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.change_settings(|s| s.hidden_warnings.same_file = true, window, cx)
+        })
+    });
+    let settings = page(&mut h);
+    h.cx.update(|cx| {
+        settings.update(cx, |s, cx| {
+            s.show_same_file(cx);
+            s.save(cx);
+        });
+    });
+    h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
+    let after = Settings::load_from(&h.dirs).expect("settings");
+    assert!(!after.hidden_warnings.same_file);
+    assert_eq!(stored(&h), ["rm -rf out"]);
     h.finish();
 }
 

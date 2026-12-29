@@ -11,6 +11,8 @@ pub struct DragSource {
 /// What the hub tells other views after a poll.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AreaEvent {
+    /// "Don't show this again" on a warning: the app writes it to the Settings.
+    HideWarnings(crate::hide_form::Hide),
     /// The set or state of Sessions changed ([`TerminalArea::sessions`]).
     SessionsChanged,
     /// Ticket files changed on disk and the index caught up.

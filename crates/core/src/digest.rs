@@ -546,6 +546,7 @@ impl DigestTracker {
                     subagent: h.subagent,
                     kind: WarningKind::Destructive(found.kind),
                     command: found.command,
+                    words: found.words,
                     state,
                 },
                 affected: found.affected,

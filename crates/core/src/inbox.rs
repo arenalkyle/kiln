@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::Result;
+use crate::patterns::HiddenWarnings;
 use crate::settings::write_atomic;
 
 /// The version of the file this build writes.
@@ -36,6 +37,9 @@ pub struct Entry {
     /// The destructive warning a same-checkout warning restates: seen with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// The words a pattern matches ([`crate::patterns`]); a same-file warning has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<String>,
     /// Unix time in seconds.
     pub at: i64,
 }
@@ -167,6 +171,7 @@ impl Inbox {
                 text: text.to_owned(),
                 session: None,
                 base: None,
+                words: Vec::new(),
                 at: now.unix_timestamp(),
             },
         };
@@ -196,6 +201,28 @@ impl Inbox {
         ids
     }
 
+    /// Remembers a hidden warning as seen, so that it is not new once it is shown again. True
+    /// when that changed anything.
+    pub fn silence(&mut self, id: &str, at: i64) -> bool {
+        if at < self.since || self.seen.iter().any(|s| s.id == id) {
+            return false;
+        }
+        self.entries.retain(|e| e.id != id);
+        self.seen.push(Seen { id: id.into(), at });
+        true
+    }
+
+    /// Takes the unseen warnings `hidden` covers out, as seen, and returns their IDs.
+    pub fn hide(&mut self, hidden: &HiddenWarnings) -> Vec<String> {
+        let covered: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|e| e.kind == EntryKind::Warning && hidden.hides(&e.words))
+            .map(|e| e.id.clone())
+            .collect();
+        covered.iter().flat_map(|id| self.see(id)).collect()
+    }
+
     pub fn see_all(&mut self) {
         while let Some(id) = self.entries.last().map(|e| e.id.clone()) {
             self.see(&id);
@@ -218,6 +245,7 @@ mod tests {
             text: format!("warning {id}"),
             session: Some("s".into()),
             base: None,
+            words: Vec::new(),
             at,
         }
     }
@@ -290,6 +318,33 @@ mod tests {
         inbox.see("s:1:0:other");
         assert!(inbox.entries().is_empty());
         assert!(!inbox.add_warning(warning("s:1:0", 9000)));
+    }
+
+    #[test]
+    fn a_hidden_warning_is_not_new_again_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut before = inbox(&dir);
+        let command = |id: &str, word: &str| Entry {
+            words: ["git", word, "."].map(String::from).to_vec(),
+            ..warning(id, 9000)
+        };
+        before.add_warning(command("a", "checkout"));
+        before.add_warning(command("b", "restore"));
+        let hidden = HiddenWarnings {
+            patterns: vec!["git checkout *".into()],
+            same_file: false,
+        };
+        assert_eq!(before.hide(&hidden), ["a"]);
+        assert!(before.silence("c", 9000));
+        assert!(!before.silence("c", 9000));
+        before.save().unwrap();
+
+        let mut after = inbox(&dir);
+        assert_eq!(after.entries().len(), 1);
+        for id in ["a", "b", "c"] {
+            assert!(!after.add_warning(warning(id, 9000)), "{id}");
+        }
+        assert_eq!(after.entries()[0].words, ["git", "restore", "."]);
     }
 
     #[test]

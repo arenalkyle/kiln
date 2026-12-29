@@ -250,12 +250,14 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
     "kind": "git | files | database | same_file | same_checkout",
     "state": "asked | ran | failed",
     "command": "git reset --hard", "other_session": null, "path": null,
-    "subagent": false, "text": "Ran `git reset --hard`"
+    "subagent": false, "hidden": false, "text": "Ran `git reset --hard`"
   }]
 }
 ```
 
 `other_session` is set for the two collisions, `path` for `same_file`, whose `command` is empty.
+
+`hidden` is `true` when the user chose not to be shown the warning (`hidden_warnings` in `docs/FORMATS.md`, "settings.toml"). It is listed all the same, and without `--json` its line ends in ` (hidden)`, here and in `session card`.
 
 `session card --json` prints, each part present only when known (`session`, `state` and `started_at` always):
 

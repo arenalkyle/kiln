@@ -178,6 +178,7 @@ impl AppView {
                 a.set_cwd(root);
                 a.set_context(ws, settings);
             });
+            area.update(cx, |a, acx| a.clear_hidden(acx));
         }
     }
 
