@@ -132,7 +132,6 @@ pub fn kind_of(alive: bool, phase: AgentPhase, detected: bool) -> Launch {
     }
 }
 
-/// The mark that tells Claude from a shell: a spark in the accent colour, or a prompt in grey.
 /// One of Kiln's own icons by its path.
 struct IconPath(&'static str);
 
@@ -142,6 +141,7 @@ impl IconNamed for IconPath {
     }
 }
 
+/// The mark that tells Claude from a shell: a spark in the accent colour, or a prompt in grey.
 pub fn kind_icon(
     terminal: TerminalId,
     place: &'static str,
