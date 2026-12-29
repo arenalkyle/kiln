@@ -1,6 +1,8 @@
 //! Claude accounts (ADR-0019): one row each, adding, signing in again and removing. What is
 //! done here is written at once, not on Save.
 
+mod lifecycle;
+
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,8 +18,8 @@ use kiln_core::accounts::{self, AccountName, First, SignIn, share};
 use kiln_core::settings::Account;
 
 use crate::accounts_model::{
-    COLOURS, Login, Row, RowState, colour, free_colour, keep_accounts, new_id, program, put_back,
-    removal_text, row, runs_in, take_out, users_first,
+    COLOURS, Login, Row, RowState, colour, free_colour, keep_accounts, new_id, program, row, used,
+    users_first,
 };
 use crate::settings_view::registry::{Control, Part, Section, Setting};
 use crate::settings_view::{SettingsEvent, SettingsView};
@@ -89,8 +91,10 @@ pub(in crate::settings_view) struct Accounts {
     pending: Option<Pending>,
     /// Counts sign-ins, so that the answer to a cancelled one is dropped.
     turn: u64,
-    /// The account the page asks about removing.
-    asked: Option<String>,
+    /// The account the page asks about removing; `Some(None)` is the first one.
+    asked: Option<Option<String>>,
+    /// The page asks whether to bring the first account back or add a new one.
+    adding: bool,
     names: HashMap<Option<String>, Entity<InputState>>,
     message: Option<String>,
     /// Knows which Sessions run.
@@ -225,6 +229,7 @@ impl SettingsView {
     #[cfg(test)]
     pub fn set_first_account(&mut self, first: First) {
         self.accounts.first = Some(first);
+        self.accounts.checked = false;
     }
 
     fn claude(&self) -> String {
@@ -237,7 +242,9 @@ impl SettingsView {
             return;
         }
         self.accounts.checked = true;
-        self.check_login(None, cx);
+        if !self.settings.first_account_removed {
+            self.check_login(None, cx);
+        }
         for account in self.settings.accounts.clone() {
             self.check_login(Some(account.id), cx);
         }
@@ -252,9 +259,13 @@ impl SettingsView {
             },
         };
         self.accounts.logins.insert(id.clone(), Login::Checking);
+        let first = id.is_none().then(|| self.first_account()).flatten();
         let program = self.claude();
         let job = cx.background_spawn(async move {
-            folder.and_then(|folder| accounts::status(&program, folder.as_deref()))
+            match first {
+                Some(first) => accounts::status_first(&program, &first),
+                None => folder.and_then(|folder| accounts::status(&program, folder.as_deref())),
+            }
         });
         cx.spawn(async move |this, cx| {
             let login = Login::from_status(job.await);
@@ -279,12 +290,17 @@ impl SettingsView {
         self.settings.accounts.iter().find(|a| a.id == id).cloned()
     }
 
-    fn in_use(&self, id: &str, cx: &gpui::App) -> bool {
-        self.accounts
-            .area
-            .as_ref()
-            .and_then(WeakEntity::upgrade)
-            .is_some_and(|area| runs_in(area.read(cx).sessions(), Some(id), std::process::id()))
+    fn in_use(&self, id: Option<&str>, cx: &gpui::App) -> bool {
+        self.used(id, kiln_core::retro::store::running(&self.dirs), cx)
+    }
+
+    fn used(&self, id: Option<&str>, retro: bool, cx: &gpui::App) -> bool {
+        let area = self.accounts.area.as_ref().and_then(WeakEntity::upgrade);
+        area.is_some_and(|area| {
+            let area = area.read(cx);
+            let ghosts = &area.ghosts().accounts;
+            used(area.sessions(), ghosts, retro, id, std::process::id())
+        })
     }
 
     /// Writes a change of the accounts into the settings file as it is by then, apart from what
@@ -344,11 +360,15 @@ impl SettingsView {
         }
     }
 
-    pub fn set_account_colour(&mut self, id: &str, colour: &str, cx: &mut Context<Self>) {
+    /// `None` is the first account.
+    pub fn set_account_colour(&mut self, id: Option<&str>, colour: &str, cx: &mut Context<Self>) {
         self.change_accounts(
-            |s| {
-                if let Some(account) = s.accounts.iter_mut().find(|a| a.id == id) {
-                    colour.clone_into(&mut account.colour);
+            |s| match id {
+                None => colour.clone_into(&mut s.first_account_colour),
+                Some(id) => {
+                    if let Some(account) = s.accounts.iter_mut().find(|a| a.id == id) {
+                        colour.clone_into(&mut account.colour);
+                    }
                 }
             },
             cx,
@@ -366,7 +386,8 @@ impl SettingsView {
                 |id| data.join(id).exists(),
                 seconds,
             ),
-            colour: free_colour(&self.settings.accounts).to_owned(),
+            colour: free_colour(&self.settings.accounts, &self.settings.first_account_colour)
+                .to_owned(),
             ..Account::default()
         };
         self.start_sign_in(Some(account.id.clone()), Some(account), window, cx);
@@ -388,6 +409,7 @@ impl SettingsView {
         }
         self.accounts.message = None;
         self.accounts.asked = None;
+        self.accounts.adding = false;
         let Some(first) = self.first_account() else {
             self.accounts.message = Some("There is no home folder.".to_owned());
             cx.notify();
@@ -398,16 +420,12 @@ impl SettingsView {
             .map(|account| accounts::folder(&self.dirs, &account))
             .transpose();
         let program = self.claude();
-        let started = folder.and_then(|folder| {
-            if folder
-                .as_deref()
-                .is_some_and(|f| share::overlap(&first.dir, f))
-            {
-                return Err(kiln_core::Error::Session(
-                    "that account's folder holds your own".to_owned(),
-                ));
-            }
-            accounts::sign_in(&program, folder.as_deref())
+        let started = folder.and_then(|folder| match folder {
+            None => accounts::sign_in_first(&program, &first),
+            Some(f) if share::overlap(&first.dir, &f) => Err(kiln_core::Error::Session(
+                "that account's folder holds your own".to_owned(),
+            )),
+            Some(f) => accounts::sign_in(&program, Some(&f)),
         });
         self.accounts.turn += 1;
         let turn = self.accounts.turn;
@@ -458,9 +476,17 @@ impl SettingsView {
             .as_ref()
             .is_some_and(|p| p.running.is_some())
         {
-            self.accounts.pending = None;
+            let cancelled = self.accounts.pending.take();
+            if cancelled.is_some_and(|p| self.was_adding(&p.id, p.new.is_some())) {
+                cx.emit(SettingsEvent::AccountStepEnded);
+            }
             cx.notify();
         }
+    }
+
+    /// Whether a sign-in of `id` was one that adds an account.
+    fn was_adding(&self, id: &Option<String>, new: bool) -> bool {
+        new || (id.is_none() && self.settings.first_account_removed)
     }
 
     fn sign_in_ended(&mut self, ok: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -482,9 +508,13 @@ impl SettingsView {
         let folder = account
             .map(|account| accounts::folder(&self.dirs, &account))
             .transpose();
+        let first = pending.first.clone();
         let program = self.claude();
         let job = cx.background_spawn(async move {
-            folder.and_then(|folder| accounts::status(&program, folder.as_deref()))
+            folder.and_then(|folder| match folder {
+                None => accounts::status_first(&program, &first),
+                Some(folder) => accounts::status(&program, Some(&folder)),
+            })
         });
         cx.spawn_in(window, async move |this, cx| {
             let login = Login::from_status(job.await);
@@ -498,6 +528,11 @@ impl SettingsView {
                 }
                 this.note_email(id.clone(), &login, cx);
                 let mut pending = this.accounts.pending.take();
+                let new = pending.as_ref().is_some_and(|p| p.new.is_some());
+                let adding = this.was_adding(&id, new);
+                if adding && id.is_none() {
+                    this.change_accounts(|s| s.first_account_removed = false, cx);
+                }
                 if let Some(account) = pending.as_ref().and_then(|p| p.new.clone()) {
                     let added = account.clone();
                     if !this.change_accounts(|s| s.accounts.push(added), cx) {
@@ -510,6 +545,9 @@ impl SettingsView {
                     this.name_input(Some(account.id), account.name, window, cx);
                 }
                 this.accounts.logins.insert(id, login);
+                if adding {
+                    cx.emit(SettingsEvent::AccountStepEnded);
+                }
                 cx.notify();
             });
         })
@@ -524,94 +562,39 @@ impl SettingsView {
             .take()
             .is_some_and(|p| p.new.is_some());
         self.accounts.message = Some("The sign-in did not finish.".to_owned());
+        if self.was_adding(&id, added) {
+            cx.emit(SettingsEvent::AccountStepEnded);
+        }
         if !added {
             self.check_login(id, cx);
         }
         cx.notify();
     }
 
-    /// Asks before removing, or takes the question back.
-    pub fn ask_remove_account(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
-        self.accounts.asked = id.map(str::to_owned);
-        cx.notify();
-    }
-
-    /// Removes the account asked about: its entry, then its login and its folder.
-    pub fn remove_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.accounts.asked.take() else {
-            return;
-        };
-        cx.notify();
-        if self.accounts.pending.is_some() || self.in_use(&id, cx) {
-            return;
-        }
-        let (Some(account), Some(first)) = (self.account(&id), self.first_account()) else {
-            return;
-        };
-        let folder = accounts::folder(&self.dirs, &account);
-        let mut folders = Vec::new();
-        let removed = self.change_accounts(|s| folders = take_out(s, &id), cx);
-        if !removed {
-            return;
-        }
-        let id = Some(id);
-        self.accounts.names.remove(&id);
-        self.accounts.logins.remove(&id);
-        self.accounts.message = None;
-        let (dirs, program, gone) = (self.dirs.clone(), self.claude(), account.clone());
-        let job = cx.background_spawn(async move {
-            let signed_out = match folder {
-                Ok(f) if f.exists() && !share::overlap(&first.dir, &f) => {
-                    accounts::sign_out(&program, Some(&f))
-                }
-                _ => Ok(()),
-            };
-            (signed_out, accounts::remove_folder(&dirs, &gone, &first))
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let (signed_out, folder) = job.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                match folder {
-                    Err(e) => {
-                        let back = account.clone();
-                        if this.change_accounts(|s| put_back(s, back, folders), cx) {
-                            let (id, name) = (account.id.clone(), account.name.clone());
-                            this.name_input(Some(id), name, window, cx);
-                            this.check_login(Some(account.id.clone()), cx);
-                        }
-                        this.accounts.message = Some(format!("Could not remove the account: {e}"));
-                    }
-                    Ok(_) => {
-                        this.accounts.message = signed_out
-                            .err()
-                            .map(|e| format!("Removed, but signing out failed: {e}"));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     /// The rows of the section, the one being added last.
     pub fn account_rows(&self, cx: &gpui::App) -> Vec<Row> {
         let pending = self.accounts.pending.as_ref();
+        let retro = kiln_core::retro::store::running(&self.dirs);
         let state = |id: Option<&str>| RowState {
             waiting: pending.is_some_and(|p| p.id.as_deref() == id && p.running.is_some()),
             signing_in: pending.is_some(),
-            in_use: id.is_some_and(|id| self.in_use(id, cx)),
-            confirming: id.is_some() && self.accounts.asked.as_deref() == id,
+            in_use: self.used(id, retro, cx),
+            confirming: self.accounts.asked.as_ref().map(Option::as_deref) == Some(id),
         };
         let login = |id: Option<&str>| self.accounts.logins.get(&id.map(str::to_owned));
         let mut settings = self.settings.clone();
         settings
             .accounts
             .extend(pending.and_then(|p| p.new.clone()));
-        let colours =
-            std::iter::once("").chain(settings.accounts.iter().map(|a| a.colour.as_str()));
+        // The removed first account has no row, save while it is being brought back.
+        let removed = settings.first_account_removed
+            && !pending.is_some_and(|p| p.id.is_none() && p.new.is_none());
+        let colours = std::iter::once(settings.first_account_colour.as_str())
+            .chain(settings.accounts.iter().map(|a| a.colour.as_str()));
         self.shown_names(&settings, cx)
             .iter()
             .zip(colours)
+            .filter(|(n, _)| !(removed && n.id.is_none()))
             .map(|(n, colour)| {
                 let id = n.id.as_deref();
                 row(id, &n.name, colour, login(id), state(id))
@@ -667,9 +650,9 @@ impl SettingsView {
                     .text_color(muted)
                     .child(row.line.clone()),
             );
-        if let Some(id) = input.and(row.id.clone()) {
+        if input.is_some() {
             let swatches = COLOURS.iter().map(|&(name, ..)| {
-                let of = id.clone();
+                let of = row.id.clone();
                 Button::new(part(name))
                     .ghost()
                     .h(HIT_TARGET)
@@ -678,9 +661,9 @@ impl SettingsView {
                     .accessibility_label(format!("Colour {name}"))
                     .tooltip(name)
                     .child(dot(colour(name, dark).unwrap_or(muted)))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.set_account_colour(&of, name, cx)),
-                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_account_colour(of.as_deref(), name, cx)
+                    }))
             });
             col = col.child(
                 div()
@@ -703,10 +686,11 @@ impl SettingsView {
         }
         if row.can_sign_in {
             let id = row.id.clone();
-            let label = if row.id.is_some() {
-                "Sign in again"
-            } else {
+            let out = self.accounts.logins.get(&None) == Some(&Login::Out);
+            let label = if row.id.is_none() && out {
                 "Sign in"
+            } else {
+                "Sign in again"
             };
             buttons = buttons.child(button("sign-in", label).on_click(cx.listener(
                 move |this, _, window, cx| {
@@ -730,34 +714,11 @@ impl SettingsView {
                 div()
                     .text_size(text::SMALL)
                     .text_color(muted)
-                    .child("Remove is off while one of its Sessions runs."),
+                    .child("Remove is off while Claude runs on it."),
             );
         }
         if row.confirming {
-            let own = row
-                .id
-                .as_deref()
-                .and_then(|id| self.account(id))
-                .is_none_or(|a| a.dir.is_none());
-            col =
-                col.child(div().text_size(text::SMALL).child(removal_text(own)))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(space::SM)
-                            .child(button("confirm", "Remove account").danger().on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.keep_row_focus(ROW, window, cx);
-                                    this.remove_account(window, cx);
-                                }),
-                            ))
-                            .child(button("keep", "Keep").on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.keep_row_focus(ROW, window, cx);
-                                    this.ask_remove_account(None, cx);
-                                },
-                            ))),
-                    );
+            col = col.child(self.removal_question(&row, button, cx));
         }
         col
     }
@@ -777,15 +738,24 @@ fn draw(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>) -> Div
         .collect();
     let add = Button::new("account-add")
         .h(HIT_TARGET)
-        .label("Add account")
+        .label("+ Add account")
         .on_click(cx.listener(|this, _, window, cx| {
             this.keep_row_focus(ROW, window, cx);
-            this.add_account(window, cx);
+            if this.settings.first_account_removed {
+                this.ask_which_account(cx);
+            } else {
+                this.add_account(window, cx);
+            }
         }));
     let add = if view.accounts.pending.is_some() {
         gpui_component::Disableable::disabled(add, true)
     } else {
         add
+    };
+    let add = if view.accounts.adding {
+        view.which_account(cx)
+    } else {
+        div().flex().child(add)
     };
     let message = view.account_message().map(str::to_owned);
     div()
@@ -793,6 +763,6 @@ fn draw(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>) -> Div
         .flex_col()
         .gap(space::SM)
         .children(rows)
-        .child(div().flex().child(add))
+        .child(add)
         .children(message.map(|m| crate::ui::error_text(&m, cx)))
 }

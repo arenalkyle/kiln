@@ -193,7 +193,7 @@ impl SettingsView {
         s != self.baseline || self.saving.baseline_errors.get(row.key) != Some(&errors)
     }
 
-    pub(super) fn unsaved(&self, cx: &App) -> usize {
+    pub(crate) fn unsaved(&self, cx: &App) -> usize {
         registry::shown()
             .filter(|(row, control)| self.is_unsaved(row, control, cx))
             .count()

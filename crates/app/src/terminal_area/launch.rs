@@ -1,11 +1,10 @@
 //! Starting terminals: shells, Sessions, new tabs and splits.
 
-use gpui::{Hsla, Task};
+use gpui::Task;
 use kiln_core::fresh::{self, Reason};
 use kiln_core::session::{account_of, split_command};
 
-use crate::accounts_model::{colour, users_first};
-use crate::start_box::account_label;
+use crate::accounts_model::users_first;
 
 use super::*;
 
@@ -17,6 +16,13 @@ pub(crate) struct Fresh {
     /// The suggestions on screen, by Session.
     offers: HashMap<String, Offer>,
     pending: Vec<Pending>,
+}
+
+impl Fresh {
+    /// Drops the note on the new Session `id`, which will not start.
+    pub(super) fn forget(&mut self, id: &str) {
+        self.pending.retain(|p| p.new.as_deref() != Some(id));
+    }
 }
 
 /// A suggestion to continue a Session in a fresh one.
@@ -45,6 +51,8 @@ pub(super) struct State {
     /// A shell in a further account is still being started.
     pub(super) shell_starting: bool,
     pub(super) fresh: Fresh,
+    /// A start that waits for an account to be added.
+    pub(super) held: Option<super::account::Held>,
 }
 
 impl TerminalArea {
@@ -758,36 +766,6 @@ impl TerminalArea {
         cx.notify();
     }
 
-    /// The colour and name of the account of a Session's terminal, once there is more than one
-    /// account. The first account has no colour.
-    pub(crate) fn account_mark(
-        &self,
-        terminal: TerminalId,
-        dark: bool,
-    ) -> Option<(Option<Hsla>, String)> {
-        let (_, settings) = self.context.as_ref()?;
-        if settings.accounts.is_empty() || !self.restore.agents.contains_key(&terminal) {
-            return None;
-        }
-        let id = self.terminal_accounts.get(&terminal);
-        let (name, edge) = account_label(
-            self.account_names(),
-            &settings.accounts,
-            id.map(String::as_str),
-        );
-        Some((edge.and_then(|c| colour(&c, dark)), name))
-    }
-
-    /// The account of the Session in `terminal`, by what it was started on here, else by its
-    /// record; `None` is the first account.
-    pub(crate) fn session_account(&self, terminal: TerminalId, session: &str) -> Option<String> {
-        let started = self.terminal_accounts.get(&terminal).cloned();
-        started.or_else(|| {
-            let record = self.sessions.iter().find(|s| s.id == session)?;
-            record.account.clone()
-        })
-    }
-
     /// Starts a terminal from `spec` as a new tab in `window`'s focused pane.
     pub fn open_tab(
         &mut self,
@@ -860,10 +838,25 @@ impl TerminalArea {
         opts: StartOptions,
         cx: &mut Context<Self>,
     ) -> Result<SessionId, String> {
+        let id = opts.id.clone().unwrap_or_else(SessionId::generate);
+        let resumes_first = opts.resume.is_some() && opts.account.is_none();
+        if self.account_needed(resumes_first) {
+            self.launching.claude_starting = false;
+            let mut opts = opts;
+            opts.id = Some(id.clone());
+            self.hold_for_account(resumes_first, Some(id.clone()), cx, move |a, cx| {
+                let started = a.context.clone().map(|(_, settings)| {
+                    a.launch_session(window, &settings, binding, cwd, opts, cx)
+                });
+                if let Some(Err(e)) = started {
+                    a.set_notice(format!("Could not start a Session: {e}"), cx);
+                }
+            });
+            return Ok(id);
+        }
         let first_account = self.first_account.clone();
         let (ws, _) = self.context.clone().ok_or("no Workspace is open")?;
         let hook = default_hook_path().map_err(|e| e.to_string())?;
-        let id = SessionId::generate();
         let (dirs, settings) = (self.dirs.clone(), settings.clone());
         let session_id = id.clone();
         let from_bar = opts.shell.is_some() && binding == Binding::Scratch;

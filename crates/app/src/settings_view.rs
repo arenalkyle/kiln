@@ -39,6 +39,8 @@ pub enum SettingsEvent {
         first_account_colour: String,
         first_account_removed: bool,
     },
+    /// An account was being added, and that is over: added, cancelled or failed.
+    AccountStepEnded,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}

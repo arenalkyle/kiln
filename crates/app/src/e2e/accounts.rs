@@ -17,7 +17,7 @@ const SIGNED_IN: &str = "a@example.com · Max plan · Signed in";
 
 /// What `claude auth login` of the fake does. Its `auth logout` adds a line to `calls` beside it,
 /// and fails while a file `fail-logout` is there or no config folder is named.
-enum SignIn {
+pub(super) enum SignIn {
     Succeeds,
     Fails,
     Waits,
@@ -80,7 +80,7 @@ fn fake_claude(h: &Harness, login: SignIn) -> PathBuf {
     path
 }
 
-fn open(h: &mut Harness) -> Entity<SettingsView> {
+pub(super) fn open(h: &mut Harness) -> Entity<SettingsView> {
     let view = h.view.clone();
     h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
     let page = h
@@ -95,7 +95,7 @@ fn open(h: &mut Harness) -> Entity<SettingsView> {
 
 /// The Accounts section over a Workspace whose agent is the fake `claude`, with a first account
 /// in the test's own folder.
-fn accounts(name: &str, login: SignIn) -> (Harness, Entity<SettingsView>) {
+pub(super) fn accounts(name: &str, login: SignIn) -> (Harness, Entity<SettingsView>) {
     let mut h = Harness::new(name);
     h.open_workspace();
     let fake = fake_claude(&h, login);
@@ -114,7 +114,7 @@ fn accounts(name: &str, login: SignIn) -> (Harness, Entity<SettingsView>) {
     (h, page)
 }
 
-fn rows(h: &mut Harness, page: &Entity<SettingsView>) -> Vec<Row> {
+pub(super) fn rows(h: &mut Harness, page: &Entity<SettingsView>) -> Vec<Row> {
     h.cx.update(|cx| page.read(cx).account_rows(cx))
 }
 
@@ -123,7 +123,7 @@ fn add(h: &mut Harness, page: &Entity<SettingsView>) {
     h.settle();
 }
 
-fn saved(h: &Harness) -> Settings {
+pub(super) fn saved(h: &Harness) -> Settings {
     Settings::load_from(&h.dirs).expect("settings")
 }
 
@@ -147,7 +147,7 @@ fn signing_in_leaves_the_name_empty() {
     h.cx.update(|cx| {
         page.update(cx, |p, cx| {
             p.set_account_name(&account.id, "Work", cx);
-            p.set_account_colour(&account.id, "pink", cx);
+            p.set_account_colour(Some(&account.id), "pink", cx);
         });
     });
     let account = saved(&h).accounts.remove(0);
@@ -242,7 +242,8 @@ fn a_button_that_goes_leaves_the_keyboard_on_its_row() {
     h.wait_for("the new account", |h| {
         rows(h, &page).get(1).is_some_and(|r| r.line == SIGNED_IN)
     });
-    let remove = 1 + 1 + 1 + COLOURS.len() + 2;
+    // Each row: the name, the colours, "Sign in again", "Remove".
+    let remove = 2 * (COLOURS.len() + 3);
     press_button(&mut h, &page, remove);
     assert!(rows(&mut h, &page)[1].confirming);
     assert!(keyboard_on_row(&mut h, &page), "after Remove");

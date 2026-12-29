@@ -24,6 +24,8 @@ pub enum AreaEvent {
     /// The shortcut asked for the Session bar of this window.
     FocusSessionBar(WindowId),
     OpenStartBox(WindowId),
+    /// A Claude start waits for an account: Settings is to offer Add account.
+    AddAccount,
     /// The usage lines have new numbers.
     UsageRead,
     /// Open the card panel on this card.

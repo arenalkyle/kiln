@@ -242,6 +242,12 @@ pub(super) struct Of {
     pub used: u64,
 }
 
+/// Whether a retro reads now, in this Kiln or another process of this computer.
+pub fn running(dirs: &Dirs) -> bool {
+    let file = File::open(dirs.data_dir().join("retro.lock"));
+    file.is_ok_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
 /// What [`Retro::run`] did.
 #[derive(Debug, Clone, Default)]
 pub struct Run {

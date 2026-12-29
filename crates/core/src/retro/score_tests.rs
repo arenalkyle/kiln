@@ -320,6 +320,9 @@ fn a_second_retro_waits_its_turn() {
         assert!(error.to_string().contains("another one is running"));
     }
     assert_eq!(w.calls(), 0);
+    assert!(store::running(&w.dirs));
+    drop(held);
+    assert!(!store::running(&w.dirs));
 }
 
 #[test]

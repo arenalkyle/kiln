@@ -1,6 +1,8 @@
 //! The logic of the Accounts section of Settings, with no window: the eight account colours, what
 //! a row says, new ids, and when an account may be removed.
 
+use std::collections::BTreeSet;
+
 use gpui::{Hsla, hsla};
 use kiln_core::accounts::{First, Status};
 use kiln_core::session::{SessionRecord, SessionState, split_command};
@@ -34,12 +36,12 @@ pub fn colour(name: &str, dark: bool) -> Option<Hsla> {
     Some(hsla(hue / 360.0, *saturation, lightness, 1.0))
 }
 
-/// The first colour no account has, else one by turns.
-pub fn free_colour(accounts: &[Account]) -> &'static str {
+/// The first colour no account has, else one by turns. `first` is the first account's.
+pub fn free_colour(accounts: &[Account], first: &str) -> &'static str {
     COLOURS
         .iter()
         .map(|c| c.0)
-        .find(|name| accounts.iter().all(|a| a.colour != *name))
+        .find(|name| *name != first && accounts.iter().all(|a| a.colour != *name))
         .unwrap_or(COLOURS[accounts.len() % COLOURS.len()].0)
 }
 
@@ -93,6 +95,18 @@ pub fn runs_in(sessions: &[SessionRecord], id: Option<&str>, own_pid: u32) -> bo
             && s.state != SessionState::Ended
             && s.pid.is_none_or(|p| p == own_pid)
     })
+}
+
+/// Whether a Claude that Kiln started may be on the account `id`: a Session, a Ghost on one of
+/// `ghosts`, or a retro, which reads Sessions of every account.
+pub fn used(
+    sessions: &[SessionRecord],
+    ghosts: &BTreeSet<Option<String>>,
+    retro: bool,
+    id: Option<&str>,
+    own_pid: u32,
+) -> bool {
+    retro || ghosts.contains(&id.map(str::to_owned)) || runs_in(sessions, id, own_pid)
 }
 
 /// Takes the account `id` out of the settings. Gives the folders that had it as theirs.
@@ -187,14 +201,14 @@ pub struct Row {
     /// `None` for the first account.
     pub id: Option<String>,
     pub name: String,
-    /// Empty for the first account, which has none.
+    /// Empty while the first account has been given none.
     pub colour: String,
     pub line: String,
     /// Claude waits for the browser; Cancel is offered.
     pub waiting: bool,
     pub can_sign_in: bool,
     pub can_remove: bool,
-    /// Remove is off because a Session of this account runs.
+    /// Remove is off because Claude runs on this account.
     pub in_use: bool,
     /// The row asks whether to remove.
     pub confirming: bool,
@@ -218,7 +232,6 @@ pub fn row(
     login: Option<&Login>,
     state: RowState,
 ) -> Row {
-    let further = id.is_some();
     let line = if state.waiting {
         "Waiting for the browser".to_owned()
     } else {
@@ -230,14 +243,19 @@ pub fn row(
         colour: colour.to_owned(),
         line,
         waiting: state.waiting,
-        can_sign_in: !state.signing_in && (further || login == Some(&Login::Out)),
-        can_remove: further && !state.in_use && !state.signing_in,
-        in_use: further && state.in_use,
-        confirming: further && state.confirming && !state.in_use && !state.signing_in,
+        can_sign_in: !state.signing_in,
+        can_remove: !state.in_use && !state.signing_in,
+        in_use: state.in_use,
+        confirming: state.confirming && !state.in_use && !state.signing_in,
     }
 }
 
-/// What removing takes away, asked before it is done. `own` is whether the folder is Kiln's.
+/// What removing the first account takes away, asked before it is done.
+pub const FIRST_REMOVAL_TEXT: &str = "Signs Claude out on this PC, also in terminals outside \
+     Kiln. Saved MCP logins and plugin secrets are lost too, and signing in again runs Claude's \
+     setup again. Its folder is not deleted.";
+
+/// What removing a further account takes away, asked before it is done. `own` is whether the folder is Kiln's.
 pub fn removal_text(own: bool) -> &'static str {
     if own {
         "Removes the login and this account's conversations on this PC, not the account itself."
@@ -330,10 +348,14 @@ mod tests {
     fn what_a_row_offers_follows_its_state() {
         let idle = RowState::default();
         let out = Login::Out;
-        let first = row(None, "Own", "", Some(&out), idle);
-        assert!(first.can_sign_in && !first.can_remove);
+        let signed_in = Login::In {
+            email: None,
+            plan: None,
+        };
+        let first = row(None, "Own", "teal", Some(&signed_in), idle);
+        assert!(first.can_sign_in && first.can_remove);
+        assert_eq!(first.colour, "teal");
         let checking = row(None, "Own", "", None, idle);
-        assert!(!checking.can_sign_in);
         assert_eq!(checking.line, "Checking the login");
 
         let further = row(Some("a"), "Work", "teal", Some(&out), idle);
@@ -389,8 +411,8 @@ mod tests {
             colour: colour.into(),
             ..Account::default()
         };
-        assert_eq!(free_colour(&[]), "lime");
-        assert_eq!(free_colour(&[account("a", "lime")]), "teal");
+        assert_eq!(free_colour(&[], ""), "lime");
+        assert_eq!(free_colour(&[account("a", "lime")], "teal"), "indigo");
         let taken = [account("account-a", "")];
         assert_eq!(new_id(&taken, |id| id == "account-b", 10), "account-c");
     }
@@ -428,7 +450,17 @@ mod tests {
             pid: Some(1),
             ..record()
         };
-        assert!(runs_in(&[first], None, 1), "the first account");
+        assert!(
+            runs_in(std::slice::from_ref(&first), None, 1),
+            "the first account"
+        );
+
+        let ghosts = BTreeSet::from([Some("g".to_owned()), None]);
+        assert!(used(&[], &ghosts, false, Some("g"), 1));
+        assert!(used(&[], &ghosts, false, None, 1));
+        assert!(!used(&[], &ghosts, false, Some("a"), 1));
+        assert!(used(&[], &ghosts, true, Some("a"), 1), "a retro");
+        assert!(used(&[first], &BTreeSet::new(), false, None, 1));
     }
 
     fn record() -> SessionRecord {

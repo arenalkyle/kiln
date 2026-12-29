@@ -180,7 +180,7 @@ pub fn current_branch(cwd: &Path) -> Option<String> {
 
 /// At `let file = program.rsplit(['/', …`: Both separators: a Windows path in Settings must be
 /// understood on any OS.
-pub(crate) fn is_claude(program: &str) -> bool {
+pub fn is_claude(program: &str) -> bool {
     let file = program.rsplit(['/', '\\']).next().unwrap_or(program);
     let stem = file.split('.').next().unwrap_or(file);
     stem.eq_ignore_ascii_case("claude")

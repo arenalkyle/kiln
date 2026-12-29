@@ -315,8 +315,17 @@ fn run(mut cmd: Command) -> Result<(ExitStatus, String)> {
 
 /// Whether the account is signed in, and as whom. Takes a while: not for the UI thread.
 pub fn status(program: &str, dir: Option<&Path>) -> Result<Status> {
-    let (_, out) = run(auth(program, &["status", "--json"], dir))?;
+    answered(auth(program, &["status", "--json"], dir))
+}
+
+fn answered(cmd: Command) -> Result<Status> {
+    let (_, out) = run(cmd)?;
     parse_status(&out).ok_or_else(|| Error::Session("claude auth status gave no answer".into()))
+}
+
+/// [`status`] of the first account, whatever folder Kiln's environment names.
+pub fn status_first(program: &str, first: &First) -> Result<Status> {
+    answered(auth_first(program, &["status", "--json"], first))
 }
 
 /// What work that needs an account fails with when there is none.
@@ -349,7 +358,11 @@ pub fn sign_out_first(program: &str, first: &First) -> Result<()> {
 }
 
 fn logout_first(program: &str, first: &First) -> Command {
-    let mut cmd = auth(program, &["logout"], first.auth_dir());
+    auth_first(program, &["logout"], first)
+}
+
+fn auth_first(program: &str, args: &[&str], first: &First) -> Command {
+    let mut cmd = auth(program, args, first.auth_dir());
     if first.auth_dir().is_none() {
         // Kiln's environment may name another account's folder.
         cmd.env_remove(ENV_CLAUDE_DIR);
@@ -406,7 +419,15 @@ pub fn sign_in(program: &str, dir: Option<&Path>) -> Result<SignIn> {
     if let Some(dir) = dir {
         std::fs::create_dir_all(dir).map_err(|e| Error::io("create", dir, e))?;
     }
-    let mut cmd = auth(program, &["login"], dir);
+    waiting(auth(program, &["login"], dir))
+}
+
+/// [`sign_in`] of the first account, whatever folder Kiln's environment names.
+pub fn sign_in_first(program: &str, first: &First) -> Result<SignIn> {
+    waiting(auth_first(program, &["login"], first))
+}
+
+fn waiting(mut cmd: Command) -> Result<SignIn> {
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

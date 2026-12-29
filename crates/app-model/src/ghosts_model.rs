@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kiln_core::ghost::director::State;
 use kiln_core::ghost::pr_of;
 use kiln_core::ghost::stage::{Run, Stage, Todo};
+use kiln_core::settings::{MergeRule, Settings};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::time::format_description::well_known::Rfc3339;
 use serde_json::Value;
@@ -78,6 +79,41 @@ pub struct Snapshot {
     pub error: Option<String>,
     /// The Tickets whose Ghost failed; `None` until the runs have been read.
     pub failed: Option<BTreeSet<String>>,
+    /// The accounts its Ghosts are on; `None` is the first one.
+    pub accounts: BTreeSet<Option<String>>,
+}
+
+/// The accounts Ghosts run on: of a step under way, and of the Tickets in `between` two steps.
+pub fn accounts_at_work<'a>(
+    runs: impl Iterator<Item = &'a Run>,
+    between: Option<&BTreeSet<String>>,
+) -> BTreeSet<Option<String>> {
+    runs.filter(|r| r.running || between.is_some_and(|on| on.contains(&r.ticket)))
+        .map(|r| r.account.clone())
+        .collect()
+}
+
+/// The Tickets whose pull request Kiln will merge once the checks pass, with nothing asked of
+/// the user first.
+pub fn to_be_merged(
+    settings: &Settings,
+    runs: &BTreeMap<String, Run>,
+    stop: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let when_green = |run: &Run| {
+        let mut repos = settings.repos.iter();
+        repos.any(|r| r.path == run.repo && r.merge == MergeRule::WhenGreen)
+    };
+    runs.values()
+        .filter(|r| r.todo == Todo::Watch && !r.merged && !r.failed && !r.stopped && !r.taken)
+        .filter(|r| r.cards.is_empty() && r.pr_card.is_none() && when_green(r))
+        .filter(|r| !stop.contains("*") && !stop.contains(&r.ticket))
+        .filter(|r| {
+            let mut followers = runs.values().filter(|f| f.with.as_ref() == Some(&r.ticket));
+            !followers.any(|f| f.stopped || stop.contains(&f.ticket))
+        })
+        .map(|r| r.ticket.clone())
+        .collect()
 }
 
 /// What is known about a run besides its saved state.
@@ -448,6 +484,27 @@ mod tests {
         OffsetDateTime::parse(ts, &Rfc3339)
             .unwrap()
             .unix_timestamp()
+    }
+
+    #[test]
+    fn a_ghost_is_on_its_account_while_a_step_runs_and_between_two() {
+        let on = |ticket, account: Option<&str>, running| {
+            let mut run = Run::new(ticket);
+            run.account = account.map(str::to_owned);
+            run.running = running;
+            run
+        };
+        let runs = [
+            on("a", Some("work"), true),
+            on("b", None, false),
+            on("c", Some("idle"), false),
+        ];
+        let between = BTreeSet::from(["b".to_owned()]);
+        assert_eq!(
+            accounts_at_work(runs.iter(), Some(&between)),
+            BTreeSet::from([None, Some("work".to_owned())])
+        );
+        assert_eq!(accounts_at_work(runs.iter(), None).len(), 1);
     }
 
     fn base() -> Facts {

@@ -86,6 +86,7 @@ use crate::warnings_model::Seen;
 use crate::writes::{QUIT_LIMIT, Writes};
 use restoring::Restoring;
 
+mod account;
 mod browser;
 mod cards;
 mod closing;
