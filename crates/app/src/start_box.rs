@@ -399,7 +399,7 @@ impl StartBox {
         {
             let message = "That account's folder is inside your own login's folder.";
             self.area
-                .update(cx, |a, cx| a.set_notice(message.into(), cx));
+                .update(cx, |a, cx| a.set_error(message.into(), cx));
             return;
         }
         match accounts::sign_in(&program, folder.as_deref()) {
@@ -417,7 +417,7 @@ impl StartBox {
             }
             Err(e) => {
                 let message = format!("Could not sign in: {e}");
-                self.area.update(cx, |a, cx| a.set_notice(message, cx));
+                self.area.update(cx, |a, cx| a.set_error(message, cx));
             }
         }
         cx.notify();

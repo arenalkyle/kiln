@@ -56,7 +56,6 @@ use kiln_core::ticket_usage::{TicketTotal, UsageCounter};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::ui_state::{load_open_tabs, restorable_tabs, save_open_tabs};
 use kiln_core::usage::{UsageReport, UsageStore};
-use kiln_core::warnings::Warning;
 use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows, window_at};
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 use kiln_core::{Dirs, Settings, Workspace};
@@ -82,7 +81,6 @@ use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
 use crate::tokens::motion::PULSE;
 use crate::usage_line::{Subject, Usage};
-use crate::warnings_model::Seen;
 use crate::writes::{QUIT_LIMIT, Writes};
 use restoring::Restoring;
 
@@ -92,6 +90,7 @@ mod closing;
 mod events;
 mod files;
 mod ghosts;
+mod inbox;
 mod keymap;
 mod launch;
 mod poll;
@@ -217,7 +216,7 @@ pub struct TerminalArea {
     deliveries: Vec<Delivery>,
     /// When the last poll succeeded.
     pub(crate) polled_at: Instant,
-    notice: Option<String>,
+    messages: inbox::State,
     pub(crate) notifications: Notifications,
     pub(crate) idle: IdleAlerts,
     pub(crate) awake: Awake,
@@ -256,6 +255,7 @@ impl TerminalArea {
         let service = TerminalService::new();
         crate::background::watch_ghosts(cx.weak_entity(), cx);
         let info = session_info::State::new(cx);
+        let messages = inbox::State::new(dirs, cx);
         let quit = cx.on_app_quit(|this: &mut Self, cx| {
             this.quit(cx);
             std::future::ready(())
@@ -304,7 +304,7 @@ impl TerminalArea {
             info,
             polled_at: Instant::now(),
             deliveries: Vec::new(),
-            notice: None,
+            messages,
             notifications: Notifications::default(),
             idle: IdleAlerts::default(),
             awake: Awake::default(),
@@ -332,7 +332,7 @@ impl TerminalArea {
     fn quit(&mut self, cx: &mut Context<Self>) {
         self.keep_unsaved(cx);
         self.card_state.card_writes.drain(QUIT_LIMIT);
-        self.save_tabs();
+        self.save_tabs(cx);
         self.save_usage();
         self.restore_quit();
         self.ghosts.shutdown();

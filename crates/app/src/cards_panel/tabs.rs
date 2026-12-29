@@ -24,12 +24,14 @@ impl CardsPanel {
                 || a.workspace()
                     .is_some_and(|ws| ws.root().join(".kiln").join("retro").is_dir())
         };
+        let inbox = !self.area.read(cx).inbox().is_empty();
         let tabs = [
             ("Sessions", PanelTarget::Sessions, sessions),
             ("Retro", PanelTarget::Retro, retro),
             ("Needs you", PanelTarget::NeedsYou, needs),
             ("Cards", PanelTarget::Cards(CardFilter::All), cards),
             ("Tickets", PanelTarget::Tickets, tickets),
+            ("Inbox", PanelTarget::Inbox, inbox),
         ];
         let mut row = div().flex().flex_wrap().items_center().gap(space::XS);
         for (label, target, has) in tabs {

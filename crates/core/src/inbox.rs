@@ -1,0 +1,313 @@
+//! The inbox: the warnings, errors and usage limits the user has not seen. Kept in local app
+//! data (`docs/FORMATS.md`, "Inbox file") so that they survive a restart.
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+use crate::Result;
+use crate::settings::write_atomic;
+
+/// The version of the file this build writes.
+const VERSION: u32 = 1;
+/// A warning from longer ago than this before the start is not taken in.
+const TAKEN_AT_START: Duration = Duration::from_secs(3600);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryKind {
+    Warning,
+    Error,
+    Limit,
+}
+
+/// One unseen thing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// A warning's own ID, else one made here.
+    pub id: String,
+    pub kind: EntryKind,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The destructive warning a same-checkout warning restates: seen with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// Unix time in seconds.
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Seen {
+    id: String,
+    at: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct File {
+    v: u32,
+    #[serde(default)]
+    entries: Vec<Entry>,
+    /// Warnings marked seen: they are derived from the event logs again after a restart.
+    #[serde(default)]
+    seen: Vec<Seen>,
+}
+
+#[derive(Debug)]
+pub struct Inbox {
+    path: PathBuf,
+    /// Oldest first.
+    entries: Vec<Entry>,
+    seen: Vec<Seen>,
+    /// Unix time: warnings from before it are not new.
+    since: i64,
+    /// The file is from a newer Kiln: it is left as it is.
+    newer: bool,
+}
+
+impl Inbox {
+    /// Reads `path`. A missing or unreadable file is an empty inbox.
+    pub fn load(path: PathBuf, started: OffsetDateTime) -> Self {
+        let since = (started - TAKEN_AT_START).unix_timestamp();
+        let value: Option<serde_json::Value> = fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        let newer = value
+            .as_ref()
+            .and_then(|v| v.get("v")?.as_u64())
+            .is_some_and(|v| v > u64::from(VERSION));
+        let mut file: File = value
+            .filter(|_| !newer)
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or(File {
+                v: VERSION,
+                entries: Vec::new(),
+                seen: Vec::new(),
+            });
+        // Older ones are never taken in again, so they need no memory.
+        file.seen.retain(|s| s.at >= since);
+        Self {
+            path,
+            entries: file.entries,
+            seen: file.seen,
+            since,
+            newer,
+        }
+    }
+
+    pub fn save(&self) -> Result<()> {
+        if self.newer {
+            return Ok(());
+        }
+        let file = File {
+            v: VERSION,
+            entries: self.entries.clone(),
+            seen: self.seen.clone(),
+        };
+        let bytes = serde_json::to_vec(&file).unwrap_or_default();
+        write_atomic(&self.path, &bytes)
+    }
+
+    /// The unseen entries, oldest first.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.entries.iter().any(|e| e.id == id)
+    }
+
+    /// Takes in a warning; true when it is new, so that it may pop up.
+    pub fn add_warning(&mut self, entry: Entry) -> bool {
+        let known = entry.at < self.since
+            || self.seen.iter().any(|s| s.id == entry.id)
+            || self
+                .entries
+                .iter()
+                .any(|e| e.id == entry.id || e.base.as_deref() == Some(&entry.id));
+        if known {
+            return false;
+        }
+        if let Some(base) = &entry.base {
+            self.entries.retain(|e| &e.id != base);
+        }
+        self.entries.push(entry);
+        true
+    }
+
+    /// Says a kept warning anew, as when the command it was asked about has run since. True when
+    /// that changed it.
+    pub fn reword(&mut self, id: &str, text: &str) -> bool {
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id && e.text != text);
+        entry.map(|e| text.clone_into(&mut e.text)).is_some()
+    }
+
+    /// Takes in an error or a limit and returns its ID. The same text while still unseen keeps
+    /// one entry, with the newest time.
+    pub fn add_message(&mut self, kind: EntryKind, text: &str, now: OffsetDateTime) -> String {
+        let same = self
+            .entries
+            .iter()
+            .position(|e| e.kind == kind && e.text == text);
+        let entry = match same {
+            Some(at) => {
+                let mut entry = self.entries.remove(at);
+                entry.at = now.unix_timestamp();
+                entry
+            }
+            None => Entry {
+                id: format!("message:{}", now.unix_timestamp_nanos()),
+                kind,
+                text: text.to_owned(),
+                session: None,
+                base: None,
+                at: now.unix_timestamp(),
+            },
+        };
+        let id = entry.id.clone();
+        self.entries.push(entry);
+        id
+    }
+
+    /// Marks one entry seen, and with it the warning it restates. Returns the IDs that are now
+    /// seen.
+    pub fn see(&mut self, id: &str) -> Vec<String> {
+        let Some(at) = self.entries.iter().position(|e| e.id == id) else {
+            return Vec::new();
+        };
+        let entry = self.entries.remove(at);
+        let mut ids = vec![entry.id.clone()];
+        if entry.kind == EntryKind::Warning {
+            ids.extend(entry.base);
+            for id in &ids {
+                self.entries.retain(|e| &e.id != id);
+                self.seen.push(Seen {
+                    id: id.clone(),
+                    at: entry.at,
+                });
+            }
+        }
+        ids
+    }
+
+    pub fn see_all(&mut self) {
+        while let Some(id) = self.entries.last().map(|e| e.id.clone()) {
+            self.see(&id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start() -> OffsetDateTime {
+        OffsetDateTime::UNIX_EPOCH + Duration::from_secs(10_000)
+    }
+
+    fn warning(id: &str, at: i64) -> Entry {
+        Entry {
+            id: id.into(),
+            kind: EntryKind::Warning,
+            text: format!("warning {id}"),
+            session: Some("s".into()),
+            base: None,
+            at,
+        }
+    }
+
+    fn inbox(dir: &tempfile::TempDir) -> Inbox {
+        Inbox::load(dir.path().join("inbox.json"), start())
+    }
+
+    #[test]
+    fn unseen_and_seen_survive_a_restart_without_being_new_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut before = inbox(&dir);
+        assert!(before.add_warning(warning("a", 9000)));
+        assert!(before.add_warning(warning("b", 9000)));
+        before.see("b");
+        before.save().unwrap();
+
+        let mut after = inbox(&dir);
+        assert_eq!(after.entries().len(), 1);
+        assert!(!after.add_warning(warning("a", 9000)));
+        assert!(!after.add_warning(warning("b", 9000)));
+    }
+
+    #[test]
+    fn a_kept_warning_is_reworded_without_being_new_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut inbox = inbox(&dir);
+        assert!(inbox.add_warning(warning("a", 9000)));
+        assert!(inbox.reword("a", "ran it"));
+        assert!(!inbox.reword("a", "ran it"));
+        assert!(!inbox.reword("b", "ran it"));
+        assert_eq!(inbox.entries()[0].text, "ran it");
+    }
+
+    #[test]
+    fn a_warning_from_more_than_an_hour_before_the_start_is_not_taken_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut inbox = inbox(&dir);
+        assert!(!inbox.add_warning(warning("old", 10_000 - 3601)));
+        assert!(inbox.add_warning(warning("new", 10_000 - 3599)));
+    }
+
+    #[test]
+    fn the_same_error_keeps_one_entry_with_the_newest_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut inbox = inbox(&dir);
+        let one = inbox.add_message(EntryKind::Error, "Could not save", start());
+        let later = start() + Duration::from_secs(60);
+        let two = inbox.add_message(EntryKind::Error, "Could not save", later);
+        assert_eq!(one, two);
+        assert_eq!(inbox.entries().len(), 1);
+        assert_eq!(inbox.entries()[0].at, later.unix_timestamp());
+        inbox.see(&one);
+        inbox.add_message(EntryKind::Error, "Could not save", later);
+        assert_eq!(inbox.entries().len(), 1);
+    }
+
+    #[test]
+    fn a_restating_warning_replaces_the_one_it_restates_and_both_are_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut inbox = inbox(&dir);
+        assert!(inbox.add_warning(warning("s:1:0", 9000)));
+        let shared = Entry {
+            base: Some("s:1:0".into()),
+            ..warning("s:1:0:other", 9000)
+        };
+        assert!(inbox.add_warning(shared));
+        assert_eq!(inbox.entries().len(), 1);
+        assert!(!inbox.add_warning(warning("s:1:0", 9000)));
+        inbox.see("s:1:0:other");
+        assert!(inbox.entries().is_empty());
+        assert!(!inbox.add_warning(warning("s:1:0", 9000)));
+    }
+
+    #[test]
+    fn mark_all_seen_empties_it_and_a_newer_file_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = inbox(&dir);
+        first.add_warning(warning("a", 9000));
+        first.add_message(EntryKind::Limit, "5-hour limit", start());
+        first.see_all();
+        assert!(first.entries().is_empty());
+
+        let path = dir.path().join("inbox.json");
+        fs::write(&path, r#"{"v":2,"entries":[]}"#).unwrap();
+        let newer = inbox(&dir);
+        newer.save().unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            r#"{"v":2,"entries":[]}"#
+        );
+    }
+}

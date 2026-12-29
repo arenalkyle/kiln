@@ -23,6 +23,7 @@ pub mod github;
 pub mod gitinfo;
 pub mod graph;
 pub mod idle;
+pub mod inbox;
 pub mod index;
 pub mod instance;
 pub mod kit;

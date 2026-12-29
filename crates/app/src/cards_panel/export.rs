@@ -17,7 +17,7 @@ impl CardsPanel {
     pub(super) fn open_mock(&self, path: &Path, cx: &mut Context<Self>) {
         if let Err(e) = crate::webview::open_mock(path) {
             self.area.update(cx, |a, acx| {
-                a.set_notice(format!("Could not open the mock-up: {e}"), acx);
+                a.set_error(format!("Could not open the mock-up: {e}"), acx);
             });
         }
     }
@@ -69,7 +69,7 @@ impl CardsPanel {
                     Ok(true) => this.pulses.fire(format!("card-{id}")),
                     Ok(false) => {}
                     Err(why) => this.area.update(cx, |a, acx| {
-                        a.set_notice(format!("Could not save the page: {why}"), acx);
+                        a.set_error(format!("Could not save the page: {why}"), acx);
                     }),
                 }
                 cx.notify();

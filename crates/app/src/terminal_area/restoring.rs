@@ -114,7 +114,7 @@ impl TerminalArea {
                     Ok(Start::Owned(file)) => file,
                     Ok(Start::Held) => None,
                     Err(e) => {
-                        a.set_notice(format!("Could not read the last Sessions: {e}"), acx);
+                        a.set_error(format!("Could not read the last Sessions: {e}"), acx);
                         None
                     }
                 }
@@ -209,7 +209,7 @@ impl TerminalArea {
                     a.restore.writes.finish(id);
                     if let Err(e) = saved {
                         a.restore.saved = None;
-                        a.set_notice(format!("Could not save the open terminals: {e}"), acx);
+                        a.set_error(format!("Could not save the open terminals: {e}"), acx);
                     }
                 });
                 if done.is_err() {
@@ -275,7 +275,7 @@ impl TerminalArea {
             let _ = this.update(cx, |a, acx| {
                 a.restore.writes.finish(id);
                 if let Err(e) = dropped {
-                    a.set_notice(format!("Could not drop the last Sessions: {e}"), acx);
+                    a.set_error(format!("Could not drop the last Sessions: {e}"), acx);
                 }
             });
         })
@@ -331,7 +331,7 @@ impl TerminalArea {
         {
             self.restore.progress = None;
             self.restore.offer = Some(Arc::new(offer));
-            self.set_notice("The offer has changed: look again".into(), cx);
+            self.set_error("The offer has changed: look again".into(), cx);
             return;
         }
         let steps = plan(&offer, chosen);
@@ -438,7 +438,7 @@ impl TerminalArea {
                 a.restore.writes.finish(id);
                 if let Err(e) = done {
                     a.restore.saved = None;
-                    a.set_notice(format!("Could not save the open terminals: {e}"), acx);
+                    a.set_error(format!("Could not save the open terminals: {e}"), acx);
                 }
             });
         })
@@ -494,7 +494,7 @@ impl TerminalArea {
         let (terminal, spec) = self.spawn_account_shell(folder, own, cx)?;
         self.terminal_accounts.insert(terminal, id);
         if !notices.is_empty() {
-            self.set_notice(notices.join("; "), cx);
+            self.set_error(notices.join("; "), cx);
         }
         Ok((terminal, spec))
     }
@@ -600,7 +600,7 @@ impl TerminalArea {
             self.windows.set_focused(MAIN_WINDOW);
         }
         if !failed.is_empty() {
-            self.notice = Some(format!("Could not restore {}", failed.join("; ")));
+            self.set_error(format!("Could not restore {}", failed.join("; ")), cx);
         }
         self.after_change(cx);
     }

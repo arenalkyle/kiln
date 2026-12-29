@@ -33,6 +33,7 @@ mod notifications;
 mod notifier;
 mod page_shots_view;
 mod phone;
+mod popups;
 mod processes_panel;
 mod quick_open;
 mod restore_bar;
@@ -66,8 +67,9 @@ use gpui_platform::application;
 #[cfg(windows)]
 use kiln_app_model::console;
 use kiln_app_model::{
-    cards_model, chips, diff_poll, ghosts_model, panel_sides, result_view, status_bar_model,
-    terminal_header, ticker_model, tickets_model, warnings_model, wide_view, writes,
+    cards_model, chips, diff_poll, ghosts_model, panel_sides, popups_model, result_view,
+    status_bar_model, terminal_header, ticker_model, tickets_model, warnings_model, wide_view,
+    writes,
 };
 use kiln_core::Dirs;
 use kiln_core::instance::{self, Claim};

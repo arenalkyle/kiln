@@ -677,8 +677,9 @@ impl TerminalArea {
         changed |= self.running.apply(result.processes) || self.running.ports_wanted();
         changed |= result.digests != self.digests;
         self.digests = result.digests;
+        self.take_in_warnings(cx);
         self.deliveries = result.deliveries;
-        changed |= self.pump_deliveries(None);
+        changed |= self.pump_deliveries(None, cx);
         changed |= self.fresh_tick(cx);
         if changed {
             cx.notify();

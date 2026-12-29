@@ -1,50 +1,12 @@
-//! How warnings are shown (see [`kiln_core::warnings`]): which are still unseen, what is pinned
-//! in the activity feed and what the diff sidebar says about a shared file. Seen is kept in
-//! memory only, and nothing here blocks or acts.
+//! How warnings are shown (see [`kiln_core::warnings`]): which rows say one command twice and
+//! what the diff sidebar says about a shared file. What is unseen is the inbox
+//! ([`kiln_core::inbox`]). Nothing here blocks or acts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::time::Duration;
 
 use kiln_core::activity::{ActivityEntry, ActivityKind};
 use kiln_core::digest::Digest;
-use kiln_core::time::OffsetDateTime;
 use kiln_core::warnings::{Warning, WarningKind};
-
-/// After a restart, only warnings this recent start unseen.
-const UNSEEN_AT_START: Duration = Duration::from_secs(3600);
-/// Warnings pinned in the activity feed; the rest are counted.
-pub const PINNED: usize = 3;
-
-#[derive(Debug)]
-pub struct Seen {
-    since: OffsetDateTime,
-    ids: HashSet<String>,
-}
-
-impl Seen {
-    pub fn new(started: OffsetDateTime) -> Self {
-        Self {
-            since: started - UNSEEN_AT_START,
-            ids: HashSet::new(),
-        }
-    }
-
-    pub fn unseen(&self, warning: &Warning) -> bool {
-        warning.ts >= self.since && !self.ids.contains(&warning.id)
-    }
-
-    pub fn mark(&mut self, id: &str) {
-        self.ids.insert(id.to_owned());
-    }
-
-    /// Marks the row `id` of `rows`, and with it the warning it restates.
-    pub fn mark_row<'a>(&mut self, id: &str, rows: impl IntoIterator<Item = &'a Warning>) {
-        if let Some(base) = rows.into_iter().find(|w| w.id == id).and_then(restated) {
-            self.mark(base);
-        }
-        self.mark(id);
-    }
-}
 
 /// The destructive warning a same-checkout warning about this Session's own command restates.
 pub fn restated(warning: &Warning) -> Option<&str> {
@@ -64,13 +26,6 @@ pub fn merged(warnings: Vec<&Warning>) -> Vec<&Warning> {
         .into_iter()
         .filter(|w| !restated.contains(w.id.as_str()))
         .collect()
-}
-
-/// Of the unseen warnings, newest first, those pinned and how many more there are.
-pub fn pinned<T>(mut unseen: Vec<T>) -> (Vec<T>, usize) {
-    let more = unseen.len().saturating_sub(PINNED);
-    unseen.truncate(PINNED);
-    (unseen, more)
 }
 
 /// "2 unseen warnings".
@@ -141,8 +96,10 @@ pub fn also(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kiln_core::time::OffsetDateTime;
     use kiln_core::warnings::Touched;
     use kiln_core::warnings::{Destructive, WarningState};
+    use std::time::Duration;
 
     fn warning(id: &str, ts: OffsetDateTime) -> Warning {
         Warning {
@@ -157,24 +114,7 @@ mod tests {
     }
 
     #[test]
-    fn pinned_keeps_three_in_order_and_counts_the_rest() {
-        assert_eq!(pinned(vec![5, 4, 3, 2, 1]), (vec![5, 4, 3], 2));
-        assert_eq!(pinned(vec![1]), (vec![1], 0));
-    }
-
-    #[test]
-    fn seen_and_older_than_an_hour_before_the_start_are_not_unseen() {
-        let start = OffsetDateTime::UNIX_EPOCH + Duration::from_secs(10_000);
-        let mut seen = Seen::new(start);
-        let recent = warning("a", start - Duration::from_secs(3599));
-        assert!(seen.unseen(&recent));
-        assert!(!seen.unseen(&warning("b", start - Duration::from_secs(3601))));
-        seen.mark("a");
-        assert!(!seen.unseen(&recent));
-    }
-
-    #[test]
-    fn one_command_in_a_shared_checkout_is_one_row_and_stays_seen() {
+    fn one_command_in_a_shared_checkout_is_one_row() {
         let ts = OffsetDateTime::UNIX_EPOCH;
         let own = warning("s:1:0", ts);
         let mut shared = warning("s:1:0:other", ts);
@@ -182,13 +122,7 @@ mod tests {
             other: "other".into(),
             by_other: false,
         };
-        let rows = merged(vec![&shared, &own]);
-        assert_eq!(rows, vec![&shared]);
-
-        let mut seen = Seen::new(ts);
-        seen.mark_row(&shared.id, rows);
-        assert!(!seen.unseen(&shared));
-        assert!(!seen.unseen(&own));
+        assert_eq!(merged(vec![&shared, &own]), vec![&shared]);
     }
 
     #[test]

@@ -44,6 +44,7 @@ mod copy;
 mod drafts;
 mod evidence;
 mod export;
+mod inbox;
 mod list;
 mod panel_view;
 mod pr;

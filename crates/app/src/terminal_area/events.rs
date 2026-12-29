@@ -26,6 +26,8 @@ pub enum AreaEvent {
     OpenStartBox(WindowId),
     /// The usage lines have new numbers.
     UsageRead,
+    /// Open the card panel on the inbox.
+    ShowInbox,
     /// Open the card panel on this card.
     ShowCard(String),
     /// Open the card panel on the card of this Session.

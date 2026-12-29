@@ -152,10 +152,10 @@ impl TerminalArea {
     }
 
     /// [`open_file`](Self::open_file) at the line a path or link named; failures are shown in
-    /// the notice line.
+    /// a pop-up.
     pub fn open_at(&mut self, target: &OpenPath, cx: &mut Context<Self>) {
         if let Err(e) = self.open_file(&target.path, cx) {
-            self.notice = Some(e);
+            self.set_error(e, cx);
             cx.notify();
             return;
         }
@@ -170,7 +170,7 @@ impl TerminalArea {
     pub fn open_source(&mut self, path: &Path, cx: &mut Context<Self>) {
         let open: Vec<TerminalId> = self.files.keys().copied().collect();
         if let Err(e) = self.open_file(path, cx) {
-            self.notice = Some(e);
+            self.set_error(e, cx);
             cx.notify();
             return;
         }

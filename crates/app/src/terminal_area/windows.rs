@@ -301,10 +301,10 @@ impl TerminalArea {
         self.pane_bounds.borrow_mut().retain(|k, _| k.0 != id);
         let moved = self.windows.close_window(id);
         if !moved.is_empty() {
-            self.notice = Some(format!(
-                "Re-docked {} tab(s) into the main window",
-                moved.len()
-            ));
+            self.set_notice(
+                format!("Re-docked {} tab(s) into the main window", moved.len()),
+                cx,
+            );
         }
         self.after_change(cx);
     }
@@ -629,7 +629,7 @@ impl TerminalArea {
     pub fn detach(&mut self, terminal: TerminalId, cx: &mut Context<Self>) -> Option<WindowId> {
         let id = self.windows.detach(terminal);
         if id.is_none() {
-            self.notice = Some("That tab is already alone in its window".to_string());
+            self.set_notice("That tab is already alone in its window".to_string(), cx);
         }
         self.after_change(cx);
         id

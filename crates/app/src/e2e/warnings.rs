@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 use kiln_core::events::append_line;
+use kiln_core::inbox::Inbox;
 use kiln_core::settings::Settings;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::MAIN_WINDOW;
@@ -12,6 +13,7 @@ use super::sessions::{
     active, area, fake_claude, hook_beside_this_test, wait_agent, wait_greeting,
 };
 use super::{Harness, LOADED_TIMEOUT};
+use crate::popups_model::Popup;
 use crate::session_bar::Launch;
 
 fn git(repo: &Path, args: &[&str]) {
@@ -110,31 +112,38 @@ fn two_sessions_on_one_file_name_each_other() {
         );
     }
 
-    let window = h
-        .view
-        .read_with(&h.cx, |v, _| v.main_window().cloned())
-        .expect("main window");
-    let feed = window.read_with(&h.cx, |w, _| w.feed().clone());
-    let pinned = |h: &Harness| feed.read_with(&h.cx, |f, cx| f.pinned(cx).0);
-    let says =
-        |pins: &[(String, String)], words: &str| pins.iter().any(|(_, text)| text.contains(words));
+    let popups = area.read_with(&h.cx, |a, _| a.popups().clone());
+    let popped = |h: &Harness| popups.read_with(&h.cx, |p, _| p.shown());
+    let says = |shown: &[Popup], words: &str| shown.iter().any(|p| p.text.contains(words));
+    let kept = |h: &Harness, words: &str| {
+        area.read_with(&h.cx, |a, _| {
+            a.inbox().iter().any(|e| e.text.contains(words))
+        })
+    };
     h.wait_for("the other Session named", |h| {
-        says(&pinned(h), "Session 1 also changed a.rs")
+        says(&popped(h), "Session 1 also changed a.rs")
     });
     h.wait_for("the command of the Session behind", |h| {
-        area.read_with(&h.cx, |a, _| {
-            a.unseen_warnings(&sessions[0])
-                .iter()
-                .any(|w| w.command == "git reset --hard")
-        })
+        kept(h, "Ran `git reset --hard`")
     });
+    // Raised behind: counted, and no pop-up, also once its Session is in front.
+    assert!(!says(&popped(&h), "Ran `git reset"));
     h.cx.update(|cx| {
         area.update(cx, |a, cx| a.show_numbered(MAIN_WINDOW, terminals[0], cx));
     });
     h.settle();
-    assert!(says(&pinned(&h), "Session 2 also changed a.rs"));
-    assert!(says(&pinned(&h), "Ran `git reset --hard`"));
-    assert!(!feed.read_with(&h.cx, |f, _| f.is_open()));
+    assert!(!says(&popped(&h), "Ran `git reset"));
+    assert!(area.read_with(&h.cx, |a, _| {
+        a.unseen_warnings(&sessions[0])
+            .iter()
+            .any(|w| w.command == "git reset --hard")
+    }));
+    let count = area.read_with(&h.cx, |a, _| a.inbox().len());
+    assert!(area.read_with(&h.cx, |a, _| {
+        a.ticker_items()
+            .iter()
+            .any(|i| i.text == format!("{count} unseen"))
+    }));
 
     h.cx.update(|cx| {
         h.view.update(cx, |v, cx| v.toggle_diff_panel(cx));
@@ -150,17 +159,49 @@ fn two_sessions_on_one_file_name_each_other() {
                 .any(|r| p.also(r, "a.rs", cx).as_deref() == Some("also Session 2"))
         })
     });
-    h.wait_for("the feed", |h| {
-        feed.read_with(&h.cx, |f, cx| !f.pinned(cx).0.is_empty())
-    });
     h.screenshot_pending("warnings");
 
-    for _ in 0..3 {
-        for (id, _) in pinned(&h) {
-            h.cx.update(|cx| area.update(cx, |a, cx| a.mark_warning_seen(&id, cx)));
-        }
-        h.settle();
-    }
-    assert!(pinned(&h).is_empty());
+    // A restart: what was unseen still is.
+    let after = Inbox::load(h.dirs.inbox_file(), OffsetDateTime::now_utc());
+    assert_eq!(after.entries().len(), count);
+
+    h.cx.update(|cx| area.update(cx, |a, cx| a.mark_all_seen(cx)));
+    h.settle();
+    assert!(popped(&h).is_empty());
+    assert!(area.read_with(&h.cx, |a, _| a.inbox().is_empty()));
+    assert!(area.read_with(&h.cx, |a, _| a.unseen_warnings(&sessions[0]).is_empty()));
+    h.finish();
+}
+
+#[test]
+fn a_failed_save_is_kept_once_and_a_result_is_not() {
+    let mut h = Harness::sized("messages", 900.0);
+    h.open_workspace();
+    let area = area(&mut h);
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            a.set_error("Could not save settings: no".into(), cx);
+            a.set_error("Could not save settings: no".into(), cx);
+            a.set_notice("Answered.".into(), cx);
+        });
+    });
+    let popups = area.read_with(&h.cx, |a, _| a.popups().clone());
+    assert_eq!(popups.read_with(&h.cx, |p, _| p.shown().len()), 2);
+    // "Seen" takes the pop-up and the inbox entry together.
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            a.set_error("Could not open it: no".into(), cx);
+            let id = a.inbox().last().expect("an entry").id.clone();
+            a.mark_seen(&id, cx);
+        });
+    });
+    assert_eq!(popups.read_with(&h.cx, |p, _| p.shown().len()), 2);
+    assert_eq!(area.read_with(&h.cx, |a, _| a.inbox().len()), 1);
+    h.wait_for("the pop-ups to leave", |h| {
+        popups.read_with(&h.cx, |p, _| p.is_empty())
+    });
+    assert_eq!(area.read_with(&h.cx, |a, _| a.inbox().len()), 1);
+    let after = Inbox::load(h.dirs.inbox_file(), OffsetDateTime::now_utc());
+    assert_eq!(after.entries().len(), 1);
     h.finish();
 }

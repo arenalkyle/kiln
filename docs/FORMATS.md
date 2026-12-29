@@ -556,7 +556,7 @@ Which tests, builds and lints a Session ran, and what they showed. Derived from 
 
 ## Warnings
 
-Derived from the event logs with the same read as "Proof of checks", and never stored. They are advisory: nothing is blocked, and a warning can come after the command ran.
+Derived from the event logs with the same read as "Proof of checks"; only what the user has not seen, and the IDs of what they have, are stored (see "Inbox file"). They are advisory: nothing is blocked, and a warning can come after the command ran.
 
 - Destructive commands, main agent and sub-agents alike, split as for checks (heredoc bodies are read only for databases):
   - `git`, past `-C` and `-c`: `reset --hard`; `checkout` with `--`, `.`, `-f` or a path (a single word is a path only when it is a file in the command's folder); `switch -f`/`--discard-changes`; `restore` unless only `--staged`; `clean -f` without `-n`; `stash` except `list` and `show`; `push` with `--force*`, `-f`, `--delete`, `--mirror` or a `+` refspec, without `--dry-run`; `branch -d`, `-D`, `--delete`; `worktree remove --force`.
@@ -568,6 +568,20 @@ Derived from the event logs with the same read as "Proof of checks", and never s
   - `same_checkout`: one ran a destructive git command that changes a working tree the other had worked in by then. A linked worktree is its own tree. Listed on both.
 - The ID is made of the Session and where the log line starts (plus the other Session for a collision).
 - Not seen: edits made by shell commands, git aliases, and what scripts do.
+
+## Inbox file
+
+`inbox.json` in local app data, shared by all Workspaces (`kiln_core::inbox`):
+
+```json
+{"v": 1,
+ "entries": [{"id": "message:1798500000000000000", "kind": "error", "text": "Could not save settings", "at": 1798500000}],
+ "seen": [{"id": "01a2b3c4:120", "at": 1798500000}]}
+```
+
+- `entries`: what is unseen, oldest first. `kind` is `warning`, `error` or `limit`. A warning has its ID from "Warnings", its `session` and, when it restates a destructive command in a shared checkout, `base`, the ID it replaces. An error or limit has a `message:` ID, and the same text while unseen keeps one entry with the newest time. `at` is in Unix seconds.
+- `seen`: warnings already seen, so that reading an event log again does not bring one back. Warnings from more than an hour before the app started are not taken in, and older `seen` entries are dropped on load.
+- A missing or unreadable file reads as empty. A file of a newer version reads as empty and is not overwritten.
 
 ## Session card
 

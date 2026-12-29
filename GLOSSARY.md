@@ -55,6 +55,14 @@ _Avoid_: Cost, spend
 The live view of one agent Session in the card panel: what was asked, what it is doing, what it changed and what it waits for. Derived from the event log and transcript, never stored, and not a Card: it is not in the card log or any count.
 _Avoid_: Status card, live card, result card
 
+**Pop-up**:
+A short message at the bottom right that leaves by itself: a warning of the focused Session, or something Kiln has to say.
+_Avoid_: Toast, notice line, notification (that is the desktop one)
+
+**Inbox**:
+The warnings, errors and limits the user has not seen. An entry stays until "Seen", across restarts.
+_Avoid_: Notification centre, history
+
 **Primer**:
 The short context a Session's agent receives at start: its Ticket, Working Doc and Scripts.
 

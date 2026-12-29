@@ -605,7 +605,9 @@ fn the_card_button_opens_and_closes_from_one_place() {
         .append_created(&card)
         .expect("card");
     h.wait_for("the card", |h| {
-        ticker.read_with(&h.cx, |t, cx| !t.items(cx).is_empty())
+        ticker.read_with(&h.cx, |t, cx| {
+            t.items(cx).iter().any(|i| i.text == "1 decision")
+        })
     });
     h.settle();
     let panel = h

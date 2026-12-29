@@ -73,7 +73,7 @@ impl TerminalArea {
     }
 
     /// Remembers the open document and diff tabs of every window.
-    pub(super) fn save_tabs(&mut self) {
+    pub(super) fn save_tabs(&mut self, cx: &mut Context<Self>) {
         let tabs = self
             .windows
             .terminal_ids()
@@ -81,13 +81,13 @@ impl TerminalArea {
             .filter_map(|id| self.windows.tab(id))
             .map(|t| &t.spec);
         if let Err(e) = save_open_tabs(&self.dirs, tabs.chain(&self.file_state.held_tabs)) {
-            self.notice = Some(format!("Could not save the open tabs: {e}"));
+            self.set_error(format!("Could not save the open tabs: {e}"), cx);
         }
     }
 
     /// Persists the open tabs, syncs OS windows, focuses the active terminal and repaints.
     pub(super) fn after_change(&mut self, cx: &mut Context<Self>) {
-        self.save_tabs();
+        self.save_tabs(cx);
         self.restore_changed(cx);
         self.sync_windows(cx);
         self.sync_browser_panels(cx);

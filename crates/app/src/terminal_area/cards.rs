@@ -148,31 +148,6 @@ fn answered_elsewhere(store: &CardStore, id: &str, error: String) -> String {
 /// Resolved cards kept for the panel's "show resolved" list.
 pub(super) const RESOLVED_KEPT: usize = 100;
 
-/// The notice after an answer or an accepted finding, in the words of the card's delivery line.
-fn resolved_notice(said: &str, delivery: Option<&crate::cards_model::DeliveryView>) -> String {
-    match delivery {
-        Some(d) => format!("{said}. {}.", d.label),
-        None => format!("{said}."),
-    }
-}
-
-/// The notice after a paste: what went to the agents.
-fn sent_notice(answers: usize, findings: usize) -> String {
-    let count = |n: usize, what: &str| match n {
-        0 => None,
-        1 => Some(format!("1 {what}")),
-        n => Some(format!("{n} {what}s")),
-    };
-    let parts: Vec<String> = [
-        count(answers, "answer"),
-        count(findings, "accepted finding"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    format!("Sent {} to the agent.", parts.join(" and "))
-}
-
 #[derive(Default)]
 pub(super) struct State {
     /// Card resolutions (results attached included), off the UI thread and in order.
@@ -187,8 +162,8 @@ pub(super) struct State {
 impl TerminalArea {
     /// Sends accepted findings whose Session is ready for them (see [`deliver`]). `force` is a
     /// delivery the user asked to send now. True when something changed on screen.
-    pub(super) fn pump_deliveries(&mut self, force: Option<&str>) -> bool {
-        self.pump_deliveries_at(force, OffsetDateTime::now_utc())
+    pub(super) fn pump_deliveries(&mut self, force: Option<&str>, cx: &mut Context<Self>) -> bool {
+        self.pump_deliveries_at(force, OffsetDateTime::now_utc(), cx)
     }
 
     /// `--smoke` only: one whole poll now, then a delivery pass with the clock `ahead` of real
@@ -203,14 +178,19 @@ impl TerminalArea {
             return false;
         };
         self.apply_poll(Some(result), cx);
-        if self.pump_deliveries_at(None, OffsetDateTime::now_utc() + ahead) {
+        if self.pump_deliveries_at(None, OffsetDateTime::now_utc() + ahead, cx) {
             cx.notify();
         }
         true
     }
 
     /// [`Self::pump_deliveries`] with the time the delivery waits are measured against.
-    fn pump_deliveries_at(&mut self, force: Option<&str>, now: OffsetDateTime) -> bool {
+    fn pump_deliveries_at(
+        &mut self,
+        force: Option<&str>,
+        now: OffsetDateTime,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.deliveries.iter().any(Delivery::is_pending)
             && self.card_state.delivery_verdicts.is_empty()
         {
@@ -238,7 +218,7 @@ impl TerminalArea {
                         .iter()
                         .filter(|d| d.answer && ids.contains(&&d.id))
                         .count();
-                    self.notice = Some(sent_notice(answers, ids.len() - answers));
+                    self.set_notice(inbox::sent_notice(answers, ids.len() - answers), cx);
                     self.deliveries = DeliveryStore::for_dirs(&self.dirs)
                         .load()
                         .unwrap_or_default();
@@ -248,7 +228,7 @@ impl TerminalArea {
                 changed
             }
             Err(e) => {
-                self.notice = Some(format!("Could not send to the agent: {e}"));
+                self.set_error(format!("Could not send to the agent: {e}"), cx);
                 true
             }
         }
@@ -309,7 +289,7 @@ impl TerminalArea {
     /// "Send now": tries the delivery at once, skipping the wait for an idle agent (never a
     /// permission prompt, a question, a shell or an ended Session).
     pub fn send_delivery_now(&mut self, card: &str, cx: &mut Context<Self>) {
-        self.pump_deliveries(Some(card));
+        self.pump_deliveries(Some(card), cx);
         let still = self.card_state.delivery_verdicts.get(card).copied();
         if let Some(v) = still
             && !self
@@ -317,7 +297,7 @@ impl TerminalArea {
                 .iter()
                 .any(|d| d.id == card && !d.is_pending())
         {
-            self.notice = Some(format!("Not sent: {}.", v.label()));
+            self.set_error(format!("Not sent: {}.", v.label()), cx);
         }
         cx.notify();
     }
@@ -331,7 +311,7 @@ impl TerminalArea {
                     .unwrap_or_default();
                 self.card_state.delivery_verdicts.remove(card);
             }
-            Err(e) => self.notice = Some(format!("Could not cancel the delivery: {e}")),
+            Err(e) => self.set_error(format!("Could not cancel the delivery: {e}"), cx),
         }
         cx.notify();
     }
@@ -451,7 +431,7 @@ impl TerminalArea {
                             c.put_aside = done.put_aside;
                         }
                     }
-                    Err(e) => a.notice = Some(format!("Could not put the card aside: {e}")),
+                    Err(e) => a.set_error(format!("Could not put the card aside: {e}"), cx),
                 }
                 cx.notify();
             });
@@ -551,16 +531,18 @@ impl TerminalArea {
                         {
                             cx.emit(AreaEvent::TicketsChanged);
                         }
-                        a.notice = if answered || accepted {
-                            a.pump_deliveries(None);
+                        if answered || accepted {
+                            a.pump_deliveries(None, cx);
                             let said = if answered { "Answered" } else { "Accepted" };
-                            Some(resolved_notice(said, a.delivery_view(&id).as_ref()))
-                        } else {
-                            (option == "attach")
-                                .then(|| "Result attached to the Working Doc.".to_owned())
-                        };
+                            a.set_notice(
+                                inbox::resolved_notice(said, a.delivery_view(&id).as_ref()),
+                                cx,
+                            );
+                        } else if option == "attach" {
+                            a.set_notice("Result attached to the Working Doc.".to_owned(), cx);
+                        }
                     }
-                    Err(e) => a.notice = Some(format!("Could not resolve the card: {e}")),
+                    Err(e) => a.set_error(format!("Could not resolve the card: {e}"), cx),
                 }
                 cx.notify();
             });
@@ -628,16 +610,18 @@ impl TerminalArea {
                 match result {
                     Ok(done) => {
                         let facts = pr_card::PrFacts::of(&done);
-                        a.notice = match facts.and_then(|f| f.note) {
-                            Some(note) if done.is_open() => Some(note),
-                            _ => None,
-                        };
+                        // A note on a card still open says what did not work.
+                        if let Some(note) = facts.and_then(|f| f.note)
+                            && done.is_open()
+                        {
+                            a.set_error(note, cx);
+                        }
                         a.card_writes_done += 1;
                         if let Some(c) = a.cards.iter_mut().find(|c| c.id == id) {
                             *c = done;
                         }
                     }
-                    Err(e) => a.notice = Some(format!("Could not resolve the card: {e}")),
+                    Err(e) => a.set_error(format!("Could not resolve the card: {e}"), cx),
                 }
                 cx.notify();
             });
@@ -692,7 +676,7 @@ impl TerminalArea {
         let (tx, rx) = flume::bounded(1);
         let record = session.and_then(|s| self.sessions.iter().find(|r| r.id == s));
         let Some(record) = record.cloned() else {
-            self.set_notice("That card has no Session to chat with.".into(), cx);
+            self.set_error("That card has no Session to chat with.".into(), cx);
             return rx;
         };
         let id = record.id.to_string();
@@ -734,7 +718,7 @@ impl TerminalArea {
                     }
                     Ok((conversation, None)) => conversation,
                     Err(e) => {
-                        a.set_notice(format!("Could not resume the Session: {e}"), cx);
+                        a.set_error(format!("Could not resume the Session: {e}"), cx);
                         let _ = tx.send(false);
                         return None;
                     }
@@ -788,7 +772,7 @@ impl TerminalArea {
                         true
                     }
                     Err(e) => {
-                        a.set_notice(format!("Could not resume the Session: {e}"), cx);
+                        a.set_error(format!("Could not resume the Session: {e}"), cx);
                         false
                     }
                 };
@@ -802,7 +786,7 @@ impl TerminalArea {
     /// Shows the terminal of the running Session `id`, or says why it cannot.
     fn show_running(&mut self, window: WindowId, id: &str, cx: &mut Context<Self>) -> bool {
         let Some(Some(terminal)) = self.living_terminal(id) else {
-            self.set_notice(
+            self.set_error(
                 "That Session is running, but not in a terminal of this Kiln.".into(),
                 cx,
             );
@@ -847,9 +831,10 @@ impl TerminalArea {
         }
         match &card.ticket {
             Some(t) => self.open_ticket(t, cx),
-            None => {
-                self.notice = Some("That card has no Ticket or running Session to open.".into())
-            }
+            None => self.set_error(
+                "That card has no Ticket or running Session to open.".into(),
+                cx,
+            ),
         }
         cx.notify();
         card.ticket.is_some()
@@ -866,8 +851,8 @@ impl TerminalArea {
                 cx.emit(AreaEvent::ShowDiff);
             }
             None => {
-                self.notice =
-                    Some("That card's Session is not open, so its diff is not shown.".into());
+                let why = "That card's Session is not open, so its diff is not shown.";
+                self.set_error(why.into(), cx);
                 cx.notify();
             }
         }

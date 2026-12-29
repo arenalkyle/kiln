@@ -3,6 +3,7 @@ use kiln_core::windows::MAIN_WINDOW;
 
 use super::AppView;
 use crate::background;
+use crate::cards_model::PanelTarget;
 use crate::restore_bar::RestoreBar;
 use crate::session_bar::SessionBar;
 use crate::terminal_area::{AreaEvent, TerminalArea};
@@ -95,6 +96,9 @@ impl AppView {
         match (ev, panel) {
             (AreaEvent::ShowCard(id), Some(panel)) => {
                 panel.update(cx, |p, cx| p.show_card(id.clone(), cx));
+            }
+            (AreaEvent::ShowInbox, Some(panel)) => {
+                panel.update(cx, |p, cx| p.show(PanelTarget::Inbox, None, cx));
             }
             (AreaEvent::ShowSessionCard(session), Some(panel)) => {
                 panel.update(cx, |p, cx| p.show_asked(session.clone(), cx));

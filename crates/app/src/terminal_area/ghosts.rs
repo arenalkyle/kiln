@@ -795,7 +795,7 @@ impl TerminalArea {
             };
             if let Err(e) = done {
                 let why = format!("Cannot start the Ghost on {ticket}: {e}");
-                let _ = this.update(cx, |a, cx| a.set_notice(why, cx));
+                let _ = this.update(cx, |a, cx| a.set_error(why, cx));
             }
         })
         .detach();
@@ -900,7 +900,7 @@ impl TerminalArea {
                 self.save_link(ticket, session, cx);
             }
             Err(why) => {
-                self.set_notice(format!("Could not open the Ghost on {ticket}: {why}"), cx);
+                self.set_error(format!("Could not open the Ghost on {ticket}: {why}"), cx);
                 self.release_ghost(ticket, cx);
             }
         }
@@ -936,7 +936,7 @@ impl TerminalArea {
             .links
             .waits(ticket, self.starting > 0, restorable);
         if let Some(why) = why {
-            self.set_notice(format!("The Ghost on {ticket}: {why}"), cx);
+            self.set_error(format!("The Ghost on {ticket}: {why}"), cx);
         }
         why.is_some()
     }
@@ -954,7 +954,7 @@ impl TerminalArea {
                 let root = ws.root().to_owned();
                 self.ghosts.links.load(&root, stored);
             }
-            Err(e) => self.set_notice(format!("Could not read what is taken over: {e}"), cx),
+            Err(e) => self.set_error(format!("Could not read what is taken over: {e}"), cx),
         }
     }
 
@@ -978,7 +978,7 @@ impl TerminalArea {
                 .await;
             if let Err(e) = done {
                 let _ = this.update(cx, |a, cx| {
-                    a.set_notice(format!("Could not save what is taken over: {e}"), cx);
+                    a.set_error(format!("Could not save what is taken over: {e}"), cx);
                 });
             }
         })
@@ -1021,7 +1021,7 @@ impl TerminalArea {
                 .await;
             if let Err(e) = done {
                 let _ = this.update(cx, |a, cx| {
-                    a.set_notice(format!("Could not give the Ticket back: {e}"), cx);
+                    a.set_error(format!("Could not give the Ticket back: {e}"), cx);
                 });
             }
         })

@@ -185,11 +185,10 @@ impl CardsPanel {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.saving.remove(&id);
-                let said = match undone {
-                    Ok(files) => format!("Took back {} file(s).", files.len()),
-                    Err(e) => format!("Could not take it back: {e}"),
-                };
-                this.area.update(cx, |a, acx| a.set_notice(said, acx));
+                this.area.update(cx, |a, acx| match undone {
+                    Ok(files) => a.set_notice(format!("Took back {} file(s).", files.len()), acx),
+                    Err(e) => a.set_error(format!("Could not take it back: {e}"), acx),
+                });
                 cx.notify();
             });
         })
