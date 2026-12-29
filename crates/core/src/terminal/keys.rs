@@ -90,6 +90,22 @@ pub fn line_key(key: &str, mods: KeyMods, cmd: bool, ctx: KeyContext) -> Option<
     (word && (ctx.mac || zsh)).then(|| vec![0x1b, if back { b'b' } else { b'f' }])
 }
 
+/// Delete from the cursor to the start of the line in Claude's prompt, which reads Ctrl+U for it:
+/// Cmd+Backspace on macOS, Ctrl+Shift+Backspace elsewhere. Ctrl+Backspace still deletes a word,
+/// and shells keep what they get today.
+pub fn delete_line_key(key: &str, mods: KeyMods, cmd: bool, ctx: KeyContext) -> Option<Vec<u8>> {
+    if key != "backspace" || !ctx.claude {
+        return None;
+    }
+    let KeyMods { ctrl, alt, shift } = mods;
+    let delete = if ctx.mac {
+        cmd && !ctrl && !alt && !shift
+    } else {
+        ctrl && shift && !cmd && !alt
+    };
+    delete.then(|| vec![0x15])
+}
+
 /// Whether a key press is left to the platform's text input, which delivers its text once, after
 /// dead keys, AltGr and an IME have had their say. Sending it from the key press as well would
 /// type it twice, and keeping it from the platform would break a dead key.
@@ -370,6 +386,51 @@ mod tests {
         assert_eq!(send(false, false, false), [0x1b, 0x7f]);
         assert_eq!(send(false, true, true), [0x1b, 0x7f]);
         assert_eq!(send(false, false, true), [0x08], "an editor keeps ^H");
+    }
+
+    #[test]
+    fn delete_to_line_start_is_ctrl_u_in_claude_only() {
+        let send = |mac, cmd, mods, claude| {
+            let ctx = KeyContext {
+                mac,
+                claude,
+                ..KeyContext::default()
+            };
+            delete_line_key("backspace", mods, cmd, ctx)
+        };
+        assert_eq!(send(true, true, NONE, true), Some(vec![0x15]));
+        assert_eq!(send(false, false, CTRL_SHIFT, true), Some(vec![0x15]));
+        assert_eq!(
+            send(false, false, CTRL, true),
+            None,
+            "Ctrl+Backspace is a word"
+        );
+        assert_eq!(
+            send(true, true, NONE, false),
+            None,
+            "a shell keeps Cmd+Backspace"
+        );
+        assert_eq!(send(false, false, CTRL_SHIFT, false), None);
+        assert_eq!(send(true, true, CTRL, true), None);
+        assert_eq!(
+            send(false, true, CTRL_SHIFT, true),
+            None,
+            "Win or Super is not Cmd"
+        );
+    }
+
+    #[test]
+    fn ctrl_backspace_keeps_its_bytes_on_windows_and_linux() {
+        let send = |windows| {
+            let ctx = KeyContext {
+                windows,
+                claude: true,
+                ..KeyContext::default()
+            };
+            encode_terminal_key("backspace", None, CTRL, ctx).unwrap()
+        };
+        assert_eq!(send(true), [0x08]);
+        assert_eq!(send(false), [0x1b, 0x7f]);
     }
 
     #[test]
