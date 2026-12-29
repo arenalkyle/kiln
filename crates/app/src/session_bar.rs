@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
+use gpui_component::{ActiveTheme, Icon, IconName, IconNamed, Sizable};
 use kiln_core::clock::Clock;
 use kiln_core::settings::Side;
 use kiln_core::terminal::{AgentPhase, TerminalId};
@@ -133,6 +133,15 @@ pub fn kind_of(alive: bool, phase: AgentPhase, detected: bool) -> Launch {
 }
 
 /// The mark that tells Claude from a shell: a spark in the accent colour, or a prompt in grey.
+/// One of Kiln's own icons by its path.
+struct IconPath(&'static str);
+
+impl IconNamed for IconPath {
+    fn path(self) -> SharedString {
+        self.0.into()
+    }
+}
+
 pub fn kind_icon(
     terminal: TerminalId,
     place: &'static str,
@@ -140,10 +149,14 @@ pub fn kind_icon(
     theme: &gpui_component::Theme,
 ) -> IconSwap {
     let (icon, color) = match kind {
-        Launch::Claude => (IconName::Asterisk, theme.primary),
-        Launch::Shell => (IconName::SquareTerminal, theme.muted_foreground),
+        Launch::Claude => (crate::assets::CLAUDE_ICON, theme.primary),
+        Launch::Shell => ("icons/square-terminal.svg", theme.muted_foreground),
     };
-    IconSwap::new(SharedString::from(format!("{place}-{}", terminal.0)), icon).color(color)
+    IconSwap::new(
+        SharedString::from(format!("{place}-{}", terminal.0)),
+        IconPath(icon),
+    )
+    .color(color)
 }
 
 /// Where a new Session starts: the focused terminal's folder while it exists, else the
@@ -781,7 +794,11 @@ impl SessionBar {
             }));
         let button = match launch {
             Launch::Claude => button
-                .child(Icon::new(IconName::Asterisk).size(SPARK_ICON))
+                .child(
+                    Icon::empty()
+                        .path(crate::assets::CLAUDE_ICON)
+                        .size(SPARK_ICON),
+                )
                 .primary(),
             Launch::Shell => button
                 .child(Icon::new(IconName::SquareTerminal).size(SHELL_ICON))
