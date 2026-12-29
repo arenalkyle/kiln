@@ -218,16 +218,29 @@ fn save(tx: &rusqlite::Transaction<'_>, s: &SessionRecord) -> Result<()> {
     Ok(())
 }
 
-/// Existing Workspace Tickets: lowercase ID to the ID as written.
-fn known_tickets(conn: &rusqlite::Connection) -> Result<HashMap<String, String>> {
-    let mut stmt = conn.prepare("SELECT id FROM tickets")?;
-    let ids = stmt.query_map([], |r| r.get::<_, String>(0))?;
-    let mut out = HashMap::new();
-    for id in ids {
-        let id = id?;
-        out.insert(id.to_lowercase(), id);
+/// What drift recognises IDs against (see [`DriftEnv`]).
+struct Known {
+    ids: HashMap<String, String>,
+    parents: HashMap<String, String>,
+}
+
+/// Existing Workspace Tickets and which of them are sub-Tickets of another.
+fn known_tickets(conn: &rusqlite::Connection) -> Result<Known> {
+    let mut stmt = conn.prepare("SELECT id, parent FROM tickets")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+    })?;
+    let mut ids = HashMap::new();
+    let mut parents = HashMap::new();
+    for row in rows {
+        let (id, parent) = row?;
+        if let Some(parent) = parent {
+            parents.insert(id.to_lowercase(), parent.to_lowercase());
+        }
+        ids.insert(id.to_lowercase(), id);
     }
-    Ok(out)
+    parents.retain(|_, parent| ids.contains_key(parent));
+    Ok(Known { ids, parents })
 }
 
 impl Index {
@@ -346,11 +359,7 @@ impl Index {
         dirs: &Dirs,
         detector: &Detector,
         with_drift: bool,
-    ) -> Result<(
-        SessionSyncReport,
-        Vec<Pending>,
-        Option<HashMap<String, String>>,
-    )> {
+    ) -> Result<(SessionSyncReport, Vec<Pending>, Option<Known>)> {
         let key = workspace_key_of(&self.ws);
         let mut files: HashMap<String, std::path::PathBuf> = HashMap::new();
         if let Ok(read) = fs::read_dir(dirs.events_dir()) {
@@ -447,7 +456,8 @@ impl Index {
                         {
                             let env = DriftEnv {
                                 prefix: &prefix,
-                                known,
+                                known: &known.ids,
+                                parents: &known.parents,
                                 detector,
                             };
                             let found = match &h.kind {
@@ -525,7 +535,7 @@ impl Index {
         &self,
         dirs: &Dirs,
         detector: &Detector,
-        known: &HashMap<String, String>,
+        known: &Known,
         pending: Vec<Pending>,
     ) -> Result<Vec<Card>> {
         let store = CardStore::new(dirs.cards_file());
@@ -540,7 +550,8 @@ impl Index {
             {
                 let env = DriftEnv {
                     prefix: self.ws.prefix(),
-                    known,
+                    known: &known.ids,
+                    parents: &known.parents,
                     detector,
                 };
                 p.drifts

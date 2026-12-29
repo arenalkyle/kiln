@@ -12,11 +12,17 @@ _Avoid_: Vault
 One unit of work, stored as a markdown file, in one of three states: Not Started, In Progress, Done.
 _Avoid_: Issue, task
 
+**Plan**:
+A parent Ticket, seen with its Phases.
+
 **Phase**:
-A parent Ticket.
+A sub-Ticket of a Plan.
+
+**Acceptance criterion**:
+A task line under the heading "Acceptance criteria" in a Ticket (ADR-0033).
 
 **Sub-phase**:
-A child Ticket of a Phase.
+An Acceptance criterion of a Phase.
 
 **Todo**:
 One line of the user's own quick list, `todo.md` in the Workspace, ordered by priority (High, Medium, Low). Not a Ticket: no ID, no state machine, no Session.
