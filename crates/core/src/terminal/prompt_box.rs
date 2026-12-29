@@ -59,11 +59,34 @@ fn find(model: &TermModel) -> Option<Found> {
 /// unsure: no cursor, or no box around it.
 pub fn prompt_box(model: &TermModel) -> Option<Range<Line>> {
     let found = find(model)?;
-    let last = (found.bottom..rows(model))
+    Some(Line(found.top)..Line(used_end(model, found.bottom)))
+}
+
+/// The row after the last one with text from `from` down, at least the one after `from`.
+fn used_end(model: &TermModel, from: i32) -> i32 {
+    let last = (from..rows(model))
         .rev()
         .find(|l| !model.line_text(*l).is_empty())
-        .unwrap_or(found.bottom);
-    Some(Line(found.top)..Line(last + 1))
+        .unwrap_or(from);
+    last + 1
+}
+
+/// The live rows of Claude's prompt area, which belong on the pane's bottom edge with the
+/// screen's empty rows above them: the prompt box and what is under it or, while Claude asks, what
+/// starts at the last rule that is on the first row or under an empty one. `None` when no start is
+/// found, so that the screen is drawn as it is.
+pub fn prompt_area(model: &TermModel) -> Option<Range<usize>> {
+    let area = match prompt_box(model) {
+        Some(area) => area.start.0..area.end.0,
+        None if asks(model) => {
+            let start = (0..rows(model))
+                .rev()
+                .find(|&l| is_rule(model, l) && (l == 0 || model.line_text(l - 1).is_empty()))?;
+            start..used_end(model, start)
+        }
+        None => return None,
+    };
+    Some(usize::try_from(area.start).ok()?..usize::try_from(area.end).ok()?)
 }
 
 /// The part of `area` that is drawn over a pane of `screen` rows: at most half of it, and

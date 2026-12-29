@@ -83,6 +83,71 @@ fn a_screen_without_the_box_is_not_guessed() {
 }
 
 #[test]
+fn a_new_sessions_prompt_area_reaches_the_bottom_edge() {
+    let m = recorded!("empty");
+    let area = prompt_area(&m).unwrap();
+    assert_eq!(area, 14..19);
+    let gap = m.size().lines - area.end;
+    assert!(m.line_text(18).contains("manual mode on"));
+    assert_eq!(
+        18 + gap,
+        m.size().lines - 1,
+        "the mode line is on the last row"
+    );
+    assert!(
+        !m.line_text(1).is_empty(),
+        "the conversation stays at the top"
+    );
+    assert!(
+        m.line_text(14).starts_with(RULE),
+        "the gap ends above the box"
+    );
+}
+
+#[test]
+fn a_dialogs_prompt_area_starts_at_its_rule() {
+    for (name, model, expected) in [
+        ("permission", recorded!("permission"), 14..29),
+        ("narrow permission", recorded!("narrow_permission"), 12..29),
+        ("question", recorded!("question"), 18..29),
+        ("trust", recorded!("trust"), 1..12),
+        ("model menu", recorded!("model_menu"), 13..27),
+    ] {
+        assert_eq!(prompt_area(&model), Some(expected), "{name}");
+    }
+    let m = recorded!("permission");
+    let gap = m.size().lines - prompt_area(&m).unwrap().end;
+    assert!(m.line_text(28).contains("sc to cancel"));
+    assert_eq!(28 + gap, m.size().lines - 1, "it ends on the last row");
+}
+
+/// The `/config` and `/status` screens are written here, not recorded.
+#[test]
+fn a_screen_without_a_found_start_has_no_prompt_area() {
+    let size = GridSize { cols: 20, lines: 8 };
+    let rule = "─".repeat(20);
+    for (name, feed) in [
+        ("shell", "$ ls\r\nfile\r\n$ ".to_owned()),
+        (
+            "config",
+            format!("{rule}\r\n  Settings\r\n\r\n  ⌕ Search\x1b[4;5H"),
+        ),
+        (
+            "status",
+            format!("{rule}\r\n  Status\r\n  esc to close\x1b[?25l"),
+        ),
+        (
+            "asks with no rule after an empty row",
+            format!("text\r\n{rule}\r\nAllow?\r\nesc to cancel\x1b[?25l"),
+        ),
+    ] {
+        let mut m = TermModel::new(size, 100);
+        m.feed(feed.as_bytes());
+        assert_eq!(prompt_area(&m), None, "{name}");
+    }
+}
+
+#[test]
 fn only_an_empty_box_or_a_dim_suggestion_counts_as_empty() {
     assert!(prompt_is_empty(&recorded!("empty")));
     assert!(!prompt_is_empty(&recorded!("one")));
