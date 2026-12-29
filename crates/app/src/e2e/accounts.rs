@@ -36,6 +36,7 @@ fn fake_claude(h: &Harness, login: SignIn) -> PathBuf {
             "@echo off\r\n\
              if \"%2\"==\"status\" goto status\r\n\
              if \"%2\"==\"logout\" goto logout\r\n\
+             if not \"%2\"==\"login\" exit /b 0\r\n\
              {login}\r\n\
              :status\r\n\
              if not defined CLAUDE_CONFIG_DIR goto out\r\n\
@@ -110,6 +111,12 @@ pub(super) fn accounts(name: &str, login: SignIn) -> (Harness, Entity<SettingsVi
     let page = open(&mut h);
     let first = First::named(h.root.join("first"));
     fs::create_dir_all(&first.dir).expect("first account");
+    // The terminals too, so that no test reads or writes the user's own Claude folder.
+    let area = h
+        .view
+        .read_with(&h.cx, |v, _| v.terminals().cloned())
+        .expect("terminals");
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_first_account(first.clone())));
     h.cx.update(|cx| page.update(cx, |p, _| p.set_first_account(first)));
     (h, page)
 }
@@ -118,7 +125,7 @@ pub(super) fn rows(h: &mut Harness, page: &Entity<SettingsView>) -> Vec<Row> {
     h.cx.update(|cx| page.read(cx).account_rows(cx))
 }
 
-fn add(h: &mut Harness, page: &Entity<SettingsView>) {
+pub(super) fn add(h: &mut Harness, page: &Entity<SettingsView>) {
     h.update(|window, cx| page.update(cx, |p, cx| p.add_account(window, cx)));
     h.settle();
 }
@@ -127,7 +134,7 @@ pub(super) fn saved(h: &Harness) -> Settings {
     Settings::load_from(&h.dirs).expect("settings")
 }
 
-fn folders(h: &Harness) -> usize {
+pub(super) fn folders(h: &Harness) -> usize {
     fs::read_dir(h.dirs.data_dir().join("accounts")).map_or(0, Iterator::count)
 }
 
@@ -212,7 +219,7 @@ fn a_failed_sign_in_leaves_nothing_behind() {
     h.finish();
 }
 
-fn press_tabs(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
+pub(super) fn press_tabs(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
     let of = page.clone();
     h.update(|window, cx| of.update(cx, |p, cx| p.focus_row("accounts", window, cx)));
     h.settle();
@@ -222,13 +229,13 @@ fn press_tabs(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
 }
 
 /// Presses the button `tabs` steps after the section's row.
-fn press_button(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
+pub(super) fn press_button(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
     press_tabs(h, page, tabs);
     h.press("space");
     release(h, "space");
 }
 
-fn keyboard_on_row(h: &mut Harness, page: &Entity<SettingsView>) -> bool {
+pub(super) fn keyboard_on_row(h: &mut Harness, page: &Entity<SettingsView>) -> bool {
     let of = page.clone();
     let mut on = false;
     h.update(|window, cx| on = of.read(cx).row_has_focus("accounts", window, cx));

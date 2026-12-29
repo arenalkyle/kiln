@@ -95,6 +95,9 @@ pub(in crate::settings_view) struct Accounts {
     asked: Option<Option<String>>,
     /// The page asks whether to bring the first account back or add a new one.
     adding: bool,
+    /// Where the first account's sign-in button was last drawn.
+    #[cfg(test)]
+    first_sign_in: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     names: HashMap<Option<String>, Entity<InputState>>,
     message: Option<String>,
     /// Knows which Sessions run.
@@ -224,6 +227,11 @@ impl SettingsView {
             self.accounts.first = users_first(&self.dirs, Some(&self.settings));
         }
         self.accounts.first.clone()
+    }
+
+    #[cfg(test)]
+    pub fn first_sign_in_bounds(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.accounts.first_sign_in.get()
     }
 
     #[cfg(test)]
@@ -692,12 +700,26 @@ impl SettingsView {
             } else {
                 "Sign in again"
             };
-            buttons = buttons.child(button("sign-in", label).on_click(cx.listener(
-                move |this, _, window, cx| {
+            let sign_in =
+                button("sign-in", label).on_click(cx.listener(move |this, _, window, cx| {
                     this.keep_row_focus(ROW, window, cx);
                     this.sign_in_again(id.as_deref(), window, cx);
-                },
-            )));
+                }));
+            #[cfg(test)]
+            let sign_in = if row.id.is_none() {
+                let seen = self.accounts.first_sign_in.clone();
+                gpui::ParentElement::child(
+                    sign_in,
+                    gpui::canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| ())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
+            } else {
+                sign_in
+            };
+            buttons = buttons.child(sign_in);
         }
         if row.can_remove && !row.confirming {
             let id = row.id.clone();

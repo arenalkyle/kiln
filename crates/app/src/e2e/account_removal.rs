@@ -7,10 +7,14 @@ use kiln_core::session::Binding;
 use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
-use super::accounts::{SignIn, accounts, open, rows, saved};
+use super::accounts::{
+    SignIn, accounts, add, folders, keyboard_on_row, open, press_button, press_tabs, rows, saved,
+};
+use super::restore::{a_run_with_claude_and_a_shell, restart};
+use super::sessions::click;
 use super::settings::release;
-use crate::accounts_model::FIRST_REMOVAL_TEXT;
-use crate::session_bar::Launch;
+use crate::accounts_model::{COLOURS, FIRST_REMOVAL_TEXT};
+use crate::session_bar::{Launch, SessionBar};
 use crate::settings_view::SettingsView;
 use crate::terminal_area::TerminalArea;
 
@@ -198,28 +202,33 @@ fn with_no_account_a_start_asks_for_one_and_starts_once_it_is_there() {
     h.finish();
 }
 
+/// Pins a folder for the start box to offer.
+fn pin_project(h: &mut Harness) -> Entity<SessionBar> {
+    let project = h.root.join("projects").join("app");
+    fs::create_dir_all(&project).expect("a folder");
+    let change = kiln_core::recent_folders::FolderChange::Pin {
+        folder: project,
+        pinned: true,
+    };
+    let area = area(h);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.change_folders(change, cx)));
+    h.view
+        .read_with(&h.cx, |v, _| v.session_bar().cloned())
+        .expect("Session bar")
+}
+
+fn open_box(h: &mut Harness, bar: &Entity<SessionBar>) {
+    h.update(|window, cx| bar.update(cx, |b, cx| b.open_box(Launch::Claude, window, cx)));
+    h.settle();
+}
+
 #[test]
 fn the_start_box_keeps_what_was_typed_when_no_account_is_added() {
     let (mut h, page) = accounts("removal-box", SignIn::Succeeds);
     forget(&mut h, &page);
     h.press("escape");
-    let project = h.root.join("projects").join("app");
-    fs::create_dir_all(&project).expect("a folder");
-    let area = area(&h);
-    let change = kiln_core::recent_folders::FolderChange::Pin {
-        folder: project,
-        pinned: true,
-    };
-    h.cx.update(|cx| area.update(cx, |a, cx| a.change_folders(change, cx)));
-    let bar = h
-        .view
-        .read_with(&h.cx, |v, _| v.session_bar().cloned())
-        .expect("Session bar");
-    let open_box = |h: &mut Harness| {
-        h.update(|window, cx| bar.update(cx, |b, cx| b.open_box(Launch::Claude, window, cx)));
-        h.settle();
-    };
-    open_box(&mut h);
+    let bar = pin_project(&mut h);
+    open_box(&mut h, &bar);
     h.type_text("app");
     h.settle();
     h.press("enter");
@@ -227,7 +236,7 @@ fn the_start_box_keeps_what_was_typed_when_no_account_is_added() {
     h.settle();
     assert_eq!(h.screen(), super::ScreenKind::Settings);
     h.press("escape");
-    open_box(&mut h);
+    open_box(&mut h, &bar);
     let start = bar.read_with(&h.cx, |b, _| b.start_box().clone());
     assert_eq!(start.read_with(&h.cx, |b, cx| b.typed(cx)), "app");
     h.finish();
@@ -304,5 +313,218 @@ fn resuming_a_conversation_of_the_removed_account_asks_first() {
         h.screen() == super::ScreenKind::Settings
     });
     assert_eq!(terminals(&h), before);
+    h.finish();
+}
+
+#[test]
+fn with_the_first_account_removed_the_start_box_shows_the_one_that_serves() {
+    let (mut h, page) = accounts("removal-serving", SignIn::Succeeds);
+    add(&mut h, &page);
+    h.wait_for("the new account", |h| saved(h).accounts.len() == 1);
+    let id = saved(&h).accounts[0].id.clone();
+    h.cx.update(|cx| page.update(cx, |p, cx| p.set_account_name(&id, "Work", cx)));
+    forget(&mut h, &page);
+    h.press("escape");
+
+    let bar = pin_project(&mut h);
+    open_box(&mut h, &bar);
+    let start = bar.read_with(&h.cx, |b, _| b.start_box().clone());
+    h.wait_for("its sign-in", |h| {
+        start.read_with(&h.cx, |b, cx| b.signed_in(cx))
+    });
+    assert_eq!(start.read_with(&h.cx, |b, cx| b.account(cx)), Some(id));
+    let offered = start.read_with(&h.cx, |b, cx| b.offered(cx));
+    let names: Vec<_> = offered.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(names, ["Work"]);
+    h.finish();
+}
+
+#[test]
+fn only_a_removed_first_account_is_asked_about_and_a_new_one_gets_its_own_folder() {
+    let (mut h, page) = accounts("removal-new", SignIn::Succeeds);
+    sign_in_first(&h);
+    h.wait_for("the sign-in to show", |h| {
+        rows(h, &page)[0].line.ends_with("Signed in")
+    });
+    // A row: the name, the colours, "Sign in again", "Remove"; then "+ Add account".
+    let row = COLOURS.len() + 3;
+
+    // With the first account listed, the button adds at once.
+    press_button(&mut h, &page, row + 1);
+    h.wait_for("the further account", |h| saved(h).accounts.len() == 1);
+    assert_eq!(folders(&h), 1);
+
+    forget(&mut h, &page);
+    press_button(&mut h, &page, row + 1);
+    assert_eq!(folders(&h), 1, "asked first");
+    // "Main account", "New account", "Cancel".
+    press_button(&mut h, &page, row + 2);
+    h.wait_for("the new account", |h| saved(h).accounts.len() == 2);
+    assert_eq!(folders(&h), 2);
+    assert!(saved(&h).first_account_removed);
+    h.finish();
+}
+
+#[test]
+fn with_no_account_the_add_button_is_the_only_one() {
+    let (mut h, page) = accounts("removal-only-button", SignIn::Succeeds);
+    forget(&mut h, &page);
+    assert!(rows(&mut h, &page).is_empty());
+    press_tabs(&mut h, &page, 1);
+    assert!(keyboard_on_row(&mut h, &page), "the button");
+    press_tabs(&mut h, &page, 2);
+    assert!(!keyboard_on_row(&mut h, &page), "nothing after it");
+    h.finish();
+}
+
+#[test]
+fn a_failed_sign_in_starts_nothing_and_keeps_the_text() {
+    super::sessions::hook_beside_this_test();
+    let (mut h, page) = accounts("removal-start-fails", SignIn::Fails);
+    forget(&mut h, &page);
+    h.press("escape");
+    let before = terminals(&h);
+    let bar = pin_project(&mut h);
+    let first = kiln_core::accounts::First::named(h.root.join("first"));
+    let ask = |h: &mut Harness| {
+        open_box(h, &bar);
+        // The box keeps the text of the last try.
+        let start = bar.read_with(&h.cx, |b, _| b.start_box().clone());
+        if start.read_with(&h.cx, |b, cx| b.typed(cx)).is_empty() {
+            h.type_text("app");
+            h.settle();
+        }
+        h.press("enter");
+        release(h, "enter");
+        h.settle();
+        assert_eq!(h.screen(), super::ScreenKind::Settings);
+        let asked = self::page(h);
+        h.cx.update(|cx| asked.update(cx, |p, _| p.set_first_account(first.clone())));
+        asked
+    };
+    let failed = |h: &mut Harness, asked: &Entity<SettingsView>| {
+        h.wait_for("the failure", |h| {
+            h.cx.update(|cx| asked.read(cx).account_message().is_some())
+        });
+        h.settle();
+        assert_eq!(terminals(h), before);
+        assert_eq!(folders(h), 0);
+        assert!(saved(h).first_account_removed);
+        h.press("escape");
+    };
+
+    let asked = ask(&mut h);
+    bring_back(&mut h, &asked);
+    failed(&mut h, &asked);
+    open_box(&mut h, &bar);
+    let start = bar.read_with(&h.cx, |b, _| b.start_box().clone());
+    assert_eq!(start.read_with(&h.cx, |b, cx| b.typed(cx)), "app");
+    h.press("escape");
+
+    let asked = ask(&mut h);
+    add(&mut h, &asked);
+    failed(&mut h, &asked);
+
+    // What waited is gone: an account added later starts nothing.
+    sign_in_first(&h);
+    let later = open(&mut h);
+    h.cx.update(|cx| later.update(cx, |p, _| p.set_first_account(first.clone())));
+    bring_back(&mut h, &later);
+    h.wait_for("the row to come back", |h| !saved(h).first_account_removed);
+    h.settle();
+    assert_eq!(terminals(&h), before);
+    h.finish();
+}
+
+#[test]
+fn a_restore_that_resumes_the_removed_account_waits_for_it() {
+    let mut h = Harness::new("removal-restore");
+    let (ws, _) = a_run_with_claude_and_a_shell(&mut h);
+    let mut settings = saved(&h);
+    settings.first_account_removed = true;
+    settings.save_to(&h.dirs).expect("settings");
+    restart(&mut h, ws.clone());
+    let area = area(&h);
+    h.wait_for("the offer", |h| {
+        area.read_with(&h.cx, |a, _| a.restore_offer().is_some())
+    });
+    let restore = |h: &mut Harness| {
+        h.cx.update(|cx| area.update(cx, |a, cx| a.restore_run(&[0, 1].into(), cx)));
+        h.wait_for("the question", |h| {
+            h.screen() == super::ScreenKind::Settings
+        });
+        assert_eq!(terminals(h), 0);
+        area.read_with(&h.cx, |a, _| {
+            assert!(a.restore_offer().is_some() && a.restore_progress().is_none());
+        });
+    };
+
+    restore(&mut h);
+    let asked = self::page(&h);
+    h.cx.update(|cx| asked.update(cx, |p, cx| p.cancel_add(cx)));
+    h.settle();
+    assert_eq!(terminals(&h), 0, "cancelled");
+    h.press("escape");
+
+    restore(&mut h);
+    // As the step does once the account is back.
+    settings.first_account_removed = false;
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_context(ws.clone(), settings.clone())));
+    h.cx.update(|cx| area.update(cx, |a, cx| assert!(a.account_step_ended(cx))));
+    h.wait_for("both terminals", |h| terminals(h) == 2);
+    h.finish();
+}
+
+#[test]
+fn opening_a_ghost_of_the_removed_account_waits_for_it() {
+    super::sessions::hook_beside_this_test();
+    let (mut h, page) = accounts("removal-ghost-open", SignIn::Succeeds);
+    sign_in_first(&h);
+    forget(&mut h, &page);
+    h.press("escape");
+    let worktree = std::path::absolute(h.root.join("tree")).expect("absolute");
+    fs::create_dir_all(&worktree).expect("worktree");
+    let runs = serde_json::json!({ "v": 2, "runs": [{
+        "ticket": "kiln-1", "todo": "build", "conversation": "c1", "worktree": worktree,
+    }] });
+    let file = h.dirs.usage_file().with_file_name("ghosts.json");
+    fs::create_dir_all(file.parent().expect("a parent")).expect("folder");
+    fs::write(file, runs.to_string()).expect("runs");
+    let ws = kiln_core::Workspace::open(h.root.join("ws")).expect("Workspace");
+    let area = area(&h);
+    let before = terminals(&h);
+
+    h.cx.update(|cx| area.update(cx, |a, cx| a.open_ghost(MAIN_WINDOW, "kiln-1", cx)));
+    h.wait_for("the question", |h| {
+        h.screen() == super::ScreenKind::Settings
+    });
+    assert_eq!(terminals(&h), before);
+    h.wait_for("the Ghost to be given back", |h| {
+        let held = kiln_core::ghost::take::taken(&h.dirs, &ws);
+        held.expect("holds").is_empty()
+    });
+
+    let asked = self::page(&h);
+    let first = kiln_core::accounts::First::named(h.root.join("first"));
+    h.cx.update(|cx| asked.update(cx, |p, _| p.set_first_account(first)));
+    bring_back(&mut h, &asked);
+    h.wait_for("the Ghost's Session", |h| terminals(h) == before + 1);
+    h.finish();
+}
+
+#[test]
+fn a_click_on_sign_in_again_signs_the_first_account_in() {
+    let (mut h, page) = accounts("removal-sign-in-click", SignIn::Waits);
+    sign_in_first(&h);
+    h.wait_for("the sign-in to show", |h| {
+        rows(h, &page)[0].line.ends_with("Signed in")
+    });
+    h.settle();
+    let button = page.read_with(&h.cx, |p, _| p.first_sign_in_bounds());
+    assert!(button.size.width > gpui::px(0.0), "drawn");
+    click(&mut h, button.center());
+    let row = rows(&mut h, &page).remove(0);
+    assert!(row.waiting, "{row:?}");
+    h.cx.update(|cx| page.update(cx, |p, cx| p.cancel_sign_in(cx)));
     h.finish();
 }

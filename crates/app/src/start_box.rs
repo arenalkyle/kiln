@@ -347,7 +347,7 @@ impl StartBox {
     }
 
     /// The accounts the list offers: all but a removed first one.
-    fn offered(&self, cx: &gpui::App) -> Vec<AccountName> {
+    pub(crate) fn offered(&self, cx: &gpui::App) -> Vec<AccountName> {
         let area = self.area.read(cx);
         let removed = area.settings().is_some_and(|s| s.first_account_removed);
         let names = area.account_names().iter();
