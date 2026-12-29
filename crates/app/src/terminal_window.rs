@@ -162,11 +162,12 @@ impl TerminalWindow {
         subs.push(
             cx.observe_window_activation(window, move |this, window, cx| {
                 let active = window.is_window_active();
-                this.area.update(cx, |a, _| {
+                this.area.update(cx, |a, cx| {
                     a.set_window_active(this.id, active);
                     if active {
                         a.window_activated(this.id);
                     }
+                    a.window_switched(cx);
                 });
             }),
         );

@@ -9,13 +9,15 @@ use crate::warnings::GIT_VALUED;
 /// Why [`check`] refuses a pattern.
 pub const NO_PROGRAM: &str = "Start with the name of a program";
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HiddenWarnings {
     /// Command patterns: `*` stands for zero or more words.
     pub patterns: Vec<String>,
     /// The same-file warning, for all files.
     pub same_file: bool,
+    #[serde(flatten)]
+    pub extra: toml::Table,
 }
 
 impl HiddenWarnings {
@@ -31,31 +33,105 @@ impl HiddenWarnings {
         }
         self.patterns.iter().any(|p| matches(p, words))
     }
+
+    /// `self` with what was changed from `before` to `after`: what others changed meanwhile
+    /// stays.
+    pub fn with_changes(&self, before: &Self, after: &Self) -> Self {
+        let mut out = self.clone();
+        out.patterns
+            .retain(|p| after.patterns.contains(p) || !before.patterns.contains(p));
+        for pattern in &after.patterns {
+            if !before.patterns.contains(pattern) && !out.patterns.contains(pattern) {
+                out.patterns.push(pattern.clone());
+            }
+        }
+        if after.same_file != before.same_file {
+            out.same_file = after.same_file;
+        }
+        out
+    }
 }
 
-/// The words of a pattern; double quotes hold one with spaces together.
-fn tokens(pattern: &str) -> Vec<String> {
+/// The words of a pattern, `None` for the wildcard `*`. Double quotes hold a word with spaces
+/// together, `\"` is a quote itself and `\*` a star itself; any other backslash is as written.
+fn tokens(pattern: &str) -> Vec<Option<String>> {
     let mut out = Vec::new();
     let mut word = None::<String>;
     let mut quoted = false;
+    // Backslashes not yet written: before a quote, two of them are one.
+    let mut slashes = 0;
     for c in pattern.chars() {
-        if c == '"' {
-            quoted = !quoted;
-            word.get_or_insert_default();
-        } else if c.is_whitespace() && !quoted {
-            out.extend(word.take());
-        } else {
-            word.get_or_insert_default().push(c);
+        if c == '\\' {
+            slashes += 1;
+            continue;
         }
+        if c == '"' {
+            let word = word.get_or_insert_default();
+            word.extend(std::iter::repeat_n('\\', slashes / 2));
+            if slashes % 2 == 1 {
+                word.push('"');
+            } else {
+                quoted = !quoted;
+            }
+        } else {
+            if slashes > 0 {
+                word.get_or_insert_default()
+                    .extend(std::iter::repeat_n('\\', slashes));
+            }
+            if c.is_whitespace() && !quoted {
+                out.extend(word.take());
+            } else {
+                word.get_or_insert_default().push(c);
+            }
+        }
+        slashes = 0;
+    }
+    if slashes > 0 {
+        word.get_or_insert_default()
+            .extend(std::iter::repeat_n('\\', slashes));
     }
     out.extend(word);
+    out.into_iter()
+        .map(|word| match word.as_str() {
+            "*" => None,
+            _ if is_star(&word) => Some(word[1..].to_owned()),
+            _ => Some(word),
+        })
+        .collect()
+}
+
+/// Whether `word` is a `*`, with or without backslashes before it.
+fn is_star(word: &str) -> bool {
+    word.trim_start_matches('\\') == "*"
+}
+
+/// `word` as a pattern writes it, so that [`tokens`] reads it back.
+fn written(word: &str) -> String {
+    let spaced = word.is_empty() || word.contains(char::is_whitespace);
+    let mut out = String::new();
+    let mut slashes = 0;
+    for c in word.chars() {
+        if c == '"' {
+            out.extend(std::iter::repeat_n('\\', slashes + 1));
+        }
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+        out.push(c);
+    }
+    if spaced {
+        out.extend(std::iter::repeat_n('\\', slashes));
+        out = format!("\"{out}\"");
+    } else if is_star(&out) {
+        out.insert(0, '\\');
+    }
     out
 }
 
 /// `pattern` trimmed, or why it cannot be saved.
 pub fn check(pattern: &str) -> Result<&str, &'static str> {
     match tokens(pattern).first() {
-        Some(first) if !first.is_empty() && !first.contains('*') && !first.starts_with('-') => {
+        Some(Some(first))
+            if !first.is_empty() && !first.contains('*') && !first.starts_with('-') =>
+        {
             Ok(pattern.trim())
         }
         _ => Err(NO_PROGRAM),
@@ -89,11 +165,11 @@ fn git_subcommand(words: &[String]) -> Option<usize> {
     None
 }
 
-fn glob(pattern: &[String], words: &[String]) -> bool {
+fn glob(pattern: &[Option<String>], words: &[String]) -> bool {
     match pattern.split_first() {
         None => words.is_empty(),
-        Some((first, rest)) if first == "*" => (0..=words.len()).any(|at| glob(rest, &words[at..])),
-        Some((first, rest)) => words
+        Some((None, rest)) => (0..=words.len()).any(|at| glob(rest, &words[at..])),
+        Some((Some(first), rest)) => words
             .split_first()
             .is_some_and(|(word, more)| word == first && glob(rest, more)),
     }
@@ -105,7 +181,10 @@ pub fn matches(pattern: &str, words: &[String]) -> bool {
     if check(pattern).is_err() {
         return false;
     }
-    let pattern = named(tokens(pattern));
+    let mut pattern = tokens(pattern);
+    if let Some(Some(first)) = pattern.first_mut() {
+        *first = program(first);
+    }
     let run = named(words.to_vec());
     let bare = git_subcommand(&run).map(|at| [&run[..1], &run[at..]].concat());
     glob(&pattern, &run) || bare.is_some_and(|bare| glob(&pattern, &bare))
@@ -114,13 +193,13 @@ pub fn matches(pattern: &str, words: &[String]) -> bool {
 /// The pattern offered for a command: program, subcommand and `*`, else the command as run.
 pub fn propose(words: &[String]) -> String {
     if let Some(at) = git_subcommand(words) {
-        return format!("git {} *", words[at]);
+        return format!("git {} *", written(&words[at]));
     }
-    let quoted = |w: &String| match w.is_empty() || w.contains(char::is_whitespace) {
-        true => format!("\"{w}\""),
-        false => w.clone(),
-    };
-    words.iter().map(quoted).collect::<Vec<_>>().join(" ")
+    words
+        .iter()
+        .map(|w| written(w))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
@@ -140,6 +219,36 @@ mod tests {
         assert_eq!(propose(&words("rm -rf build")), "rm -rf build");
         let spaced = words("rm -rf 'my dir'");
         assert!(matches(&propose(&spaced), &spaced));
+    }
+
+    #[test]
+    fn every_proposal_matches_its_own_words() {
+        for command in [
+            r#"psql -c 'DROP TABLE "users"'"#,
+            r#"rm -rf '"q'"#,
+            r#"rm -rf 'a\"b c'"#,
+            r"rm -rf 'C:\Users\me\build'",
+            r"rm -rf 'C:\my dir\'",
+            r"rm -rf 'C:\tmp\'",
+            r"rm -rf '\\server\share'",
+            r"rm -rf 'C:\tmp\*'",
+            r"rm -rf '\*' x",
+            "rm -rf '' build",
+        ] {
+            let words = words(command);
+            let pattern = propose(&words);
+            assert!(matches(&pattern, &words), "{command} -> {pattern}");
+        }
+    }
+
+    #[test]
+    fn a_star_in_a_command_is_proposed_as_itself() {
+        let pattern = propose(&words("rm -rf '*'"));
+        assert_eq!(pattern, r"rm -rf \*");
+        assert!(matches(&pattern, &words("rm -rf '*'")));
+        for other in ["rm -rf /", "rm -rf '~'"] {
+            assert!(!matches(&pattern, &words(other)), "{other}");
+        }
     }
 
     #[test]
@@ -166,10 +275,32 @@ mod tests {
     }
 
     #[test]
+    fn only_the_changes_made_are_applied_and_unknown_keys_stay() {
+        let read: HiddenWarnings = toml::from_str("future = 1").unwrap();
+        assert!(!read.is_default());
+        assert!(toml::to_string(&read).unwrap().contains("future = 1"));
+
+        let of = |patterns: &[&str]| HiddenWarnings {
+            patterns: patterns.iter().map(|p| (*p).to_owned()).collect(),
+            ..read.clone()
+        };
+        let disk = HiddenWarnings {
+            same_file: true,
+            ..of(&["kept", "added elsewhere", "dropped here"])
+        };
+        let before = of(&["kept", "dropped here", "dropped elsewhere"]);
+        let after = of(&["kept", "dropped elsewhere", "added here"]);
+        let merged = disk.with_changes(&before, &after);
+        assert_eq!(merged.patterns, ["kept", "added elsewhere", "added here"]);
+        assert!(merged.same_file);
+        assert_eq!(merged.extra, read.extra);
+    }
+
+    #[test]
     fn a_chained_command_keeps_the_parts_no_pattern_matches() {
         let hidden = HiddenWarnings {
             patterns: vec!["git checkout *".into()],
-            same_file: false,
+            ..HiddenWarnings::default()
         };
         let shown = |command: &str| {
             let parts = parts(command, Shell::Posix);

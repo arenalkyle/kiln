@@ -356,7 +356,8 @@ impl Render for ActivityFeed {
                 let height = Rc::clone(&self.height);
                 canvas(
                     move |bounds, _, _| {
-                        if !popped {
+                        // A log opened under a pop-up is measured once, then held.
+                        if !popped || height.get() == px(0.0) {
                             height.set(bounds.size.height);
                         }
                     },

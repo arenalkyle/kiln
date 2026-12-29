@@ -412,6 +412,7 @@ fn store_hidden(view: &SettingsView, s: &mut Settings, errors: &mut Errors, cx: 
     let mut hidden = HiddenWarnings {
         patterns: Vec::new(),
         same_file: view.notifications.same_file,
+        extra: s.hidden_warnings.extra.clone(),
     };
     for (i, input) in view.notifications.patterns.iter().enumerate() {
         let value = input.read(cx).value();

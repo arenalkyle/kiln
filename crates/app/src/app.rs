@@ -379,6 +379,10 @@ impl Render for AppView {
             self.renders += 1;
         }
         self.claim_first_run_focus(window, cx);
+        if let Some(area) = &self.terminals {
+            let covered = !matches!(self.screen, ScreenKind::Main);
+            area.update(cx, |a, cx| a.cover_main(covered, cx));
+        }
         let (columns, stretches) = self.lay_out(window, cx);
         let mut heading = div()
             .flex()

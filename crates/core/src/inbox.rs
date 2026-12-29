@@ -5,7 +5,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use time::OffsetDateTime;
 
 use crate::Result;
@@ -50,14 +52,21 @@ struct Seen {
     at: i64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct File {
     v: u32,
-    #[serde(default)]
     entries: Vec<Entry>,
     /// Warnings marked seen: they are derived from the event logs again after a restart.
-    #[serde(default)]
     seen: Vec<Seen>,
+}
+
+/// The items of the list `key`. One this build cannot read is left out, not the whole file.
+fn list<T: DeserializeOwned>(file: Option<&Value>, key: &str) -> Vec<T> {
+    file.and_then(|f| f.get(key)?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|item| serde_json::from_value(item.clone()).ok())
+        .collect()
 }
 
 #[derive(Debug)]
@@ -76,27 +85,22 @@ impl Inbox {
     /// Reads `path`. A missing or unreadable file is an empty inbox.
     pub fn load(path: PathBuf, started: OffsetDateTime) -> Self {
         let since = (started - TAKEN_AT_START).unix_timestamp();
-        let value: Option<serde_json::Value> = fs::read(&path)
+        let value: Option<Value> = fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok());
         let newer = value
             .as_ref()
             .and_then(|v| v.get("v")?.as_u64())
             .is_some_and(|v| v > u64::from(VERSION));
-        let mut file: File = value
-            .filter(|_| !newer)
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or(File {
-                v: VERSION,
-                entries: Vec::new(),
-                seen: Vec::new(),
-            });
+        let kept = value.as_ref().filter(|_| !newer);
+        let entries = list(kept, "entries");
+        let mut seen: Vec<Seen> = list(kept, "seen");
         // Older ones are never taken in again, so they need no memory.
-        file.seen.retain(|s| s.at >= since);
+        seen.retain(|s| s.at >= since);
         Self {
             path,
-            entries: file.entries,
-            seen: file.seen,
+            entries,
+            seen,
             since,
             newer,
         }
@@ -201,11 +205,25 @@ impl Inbox {
         ids
     }
 
+    /// A seen warning met again: it is remembered from its newest time, so that a restart does
+    /// not take it for a new one. True when that moved.
+    pub fn met(&mut self, id: &str, at: i64) -> bool {
+        let mut moved = false;
+        for seen in self.seen.iter_mut().filter(|s| s.id == id && s.at < at) {
+            seen.at = at;
+            moved = true;
+        }
+        moved
+    }
+
     /// Remembers a hidden warning as seen, so that it is not new once it is shown again. True
     /// when that changed anything.
     pub fn silence(&mut self, id: &str, at: i64) -> bool {
-        if at < self.since || self.seen.iter().any(|s| s.id == id) {
+        if at < self.since {
             return false;
+        }
+        if self.seen.iter().any(|s| s.id == id) {
+            return self.met(id, at);
         }
         self.entries.retain(|e| e.id != id);
         self.seen.push(Seen { id: id.into(), at });
@@ -332,7 +350,7 @@ mod tests {
         before.add_warning(command("b", "restore"));
         let hidden = HiddenWarnings {
             patterns: vec!["git checkout *".into()],
-            same_file: false,
+            ..HiddenWarnings::default()
         };
         assert_eq!(before.hide(&hidden), ["a"]);
         assert!(before.silence("c", 9000));
@@ -345,6 +363,43 @@ mod tests {
             assert!(!after.add_warning(warning(id, 9000)), "{id}");
         }
         assert_eq!(after.entries()[0].words, ["git", "restore", "."]);
+    }
+
+    #[test]
+    fn a_seen_or_hidden_warning_met_again_is_kept_from_its_newest_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut before = inbox(&dir);
+        before.add_warning(warning("seen", 10_000));
+        before.see("seen");
+        assert!(before.silence("hidden", 10_000));
+        assert!(before.met("seen", 17_000));
+        assert!(!before.met("seen", 17_000));
+        assert!(before.silence("hidden", 17_000));
+        before.save().unwrap();
+
+        let later = OffsetDateTime::UNIX_EPOCH + Duration::from_secs(18_000);
+        let mut after = Inbox::load(dir.path().join("inbox.json"), later);
+        for id in ["seen", "hidden"] {
+            assert!(!after.add_warning(warning(id, 17_000)), "{id}");
+        }
+    }
+
+    #[test]
+    fn an_item_of_an_unknown_kind_is_left_out_and_the_rest_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inbox.json");
+        fs::write(
+            &path,
+            r#"{"v":1,"entries":[
+                {"id":"x","kind":"later","text":"t","session":null,"base":null,"at":9000},
+                {"id":"a","kind":"warning","text":"t","session":null,"base":null,"at":9000}],
+              "seen":[{"id":1},{"id":"b","at":9000}]}"#,
+        )
+        .unwrap();
+        let mut read = inbox(&dir);
+        assert_eq!(read.entries().len(), 1);
+        assert!(read.contains("a"));
+        assert!(!read.add_warning(warning("b", 9000)));
     }
 
     #[test]

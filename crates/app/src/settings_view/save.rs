@@ -142,6 +142,9 @@ impl SettingsView {
                 s.pinned_folders.clone_from(&disk.pinned_folders);
                 s.folder_accounts.clone_from(&disk.folder_accounts);
                 s.first_account_name.clone_from(&disk.first_account_name);
+                s.hidden_warnings = disk
+                    .hidden_warnings
+                    .with_changes(&self.settings.hidden_warnings, &s.hidden_warnings);
             }
             match s.save_to(&self.dirs) {
                 Ok(()) => {

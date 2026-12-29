@@ -2,10 +2,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
-use gpui::Entity;
+use gpui::{Entity, MouseMoveEvent, PlatformInput, px};
 use kiln_core::events::append_line;
-use kiln_core::inbox::Inbox;
+use kiln_core::inbox::{EntryKind, Inbox};
 use kiln_core::patterns::HiddenWarnings;
 use kiln_core::settings::Settings;
 use kiln_core::terminal::TerminalId;
@@ -16,8 +17,10 @@ use super::sessions::{
     active, area, fake_claude, hook_beside_this_test, wait_agent, wait_greeting,
 };
 use super::{Harness, LOADED_TIMEOUT, ScreenKind};
+use crate::popups::Popups;
 use crate::session_bar::Launch;
 use crate::terminal_area::TerminalArea;
+use crate::ui::painted_bounds;
 
 fn git(repo: &Path, args: &[&str]) {
     let done = Command::new("git")
@@ -398,8 +401,35 @@ fn settings_lists_hidden_warnings_to_add_and_remove() {
     h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
     assert_eq!(stored(&h), ["rm -rf out"]);
 
-    // The same-file warning is a row too.
+    // Hidden and removed elsewhere while the page is open: its Save keeps both.
     let view = h.view.clone();
+    let settings = page(&mut h);
+    h.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.change_settings(
+                |s| s.hidden_warnings.patterns = vec!["git push *".into()],
+                window,
+                cx,
+            )
+        });
+        settings.update(cx, |s, cx| {
+            s.add_pattern("git clean *", window, cx);
+            s.save(cx);
+        });
+    });
+    h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
+    assert_eq!(stored(&h), ["git push *", "git clean *"]);
+    h.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.change_settings(
+                |s| s.hidden_warnings.patterns = vec!["rm -rf out".into()],
+                window,
+                cx,
+            )
+        })
+    });
+
+    // The same-file warning is a row too.
     h.update(|window, cx| {
         view.update(cx, |v, cx| {
             v.change_settings(|s| s.hidden_warnings.same_file = true, window, cx)
@@ -449,5 +479,150 @@ fn a_failed_save_is_kept_once_and_a_result_is_not() {
     assert_eq!(area.read_with(&h.cx, |a, _| a.inbox().len()), 1);
     let after = Inbox::load(h.dirs.inbox_file(), OffsetDateTime::now_utc());
     assert_eq!(after.entries().len(), 1);
+    h.finish();
+}
+
+/// Passes `millis` of the app's time.
+fn pass(h: &mut Harness, millis: u64) {
+    for _ in 0..millis / 100 {
+        h.cx.advance_clock(Duration::from_millis(100));
+        h.settle();
+    }
+}
+
+#[test]
+fn the_log_under_pop_ups_keeps_its_height_and_stays_open() {
+    let mut pair = Pair::new("popups-log");
+    pair.wait_kept("also changed a.rs");
+    let area = pair.area.clone();
+    let popups = area.read_with(&pair.h.cx, |a, _| a.popups().clone());
+    let window = pair
+        .h
+        .view
+        .read_with(&pair.h.cx, |v, _| v.main_window().cloned())
+        .expect("main window");
+    let feed = window.read_with(&pair.h.cx, |w, _| w.feed().clone());
+    let terminal = pair.terminals[1];
+    area.read_with(&pair.h.cx, |a, _| a.terminal(terminal))
+        .expect("the terminal")
+        .set_claude_seen(true);
+    pair.h.wait_for("the log's steps", |h| {
+        feed.read_with(&h.cx, |f, cx| f.has_steps(cx))
+    });
+    let note = |h: &mut Harness| {
+        h.cx.update(|cx| area.update(cx, |a, cx| a.set_notice("Answered.".into(), cx)));
+        h.settle();
+    };
+    let card = || painted_bounds("activity-feed").expect("the log");
+
+    // Opened under a pop-up: the stack stands above it, and it is held as first painted.
+    note(&mut pair.h);
+    pair.h
+        .update(|window, cx| feed.update(cx, |f, cx| f.toggle(window, cx)));
+    pair.h.settle();
+    pass(&mut pair.h, 500);
+    let held = card().size.height;
+    let stack = painted_bounds("popups").expect("the stack");
+    assert!(held > px(0.0));
+    assert!(stack.bottom() <= card().top(), "{stack:?} {:?}", card());
+    for file in ["b.rs", "c.rs", "d.rs"] {
+        pair.edit(file);
+    }
+    for _ in 0..4 {
+        note(&mut pair.h);
+        pass(&mut pair.h, 3000);
+        assert_eq!(card().size.height, held);
+    }
+    assert!(feed.read_with(&pair.h.cx, |f, _| f.is_open()), "past 8 s");
+
+    // The pop-ups gone: the new steps show, and it closes 8 s later.
+    clear_popups(&mut pair.h, &popups);
+    pass(&mut pair.h, 500);
+    assert!(card().size.height > held);
+    pass(&mut pair.h, 9000);
+    assert!(!feed.read_with(&pair.h.cx, |f, _| f.is_open()));
+    pair.h.finish();
+}
+
+fn clear_popups(h: &mut Harness, popups: &Entity<Popups>) {
+    h.cx.update(|cx| popups.update(cx, Popups::clear));
+    h.settle();
+}
+
+#[test]
+fn pop_ups_wait_out_settings_and_a_window_switch() {
+    let mut h = Harness::sized("popups-held", 900.0);
+    h.open_workspace();
+    let dir = h.neutral().to_path_buf();
+    h.fake_shell(&dir, &["a shell"]);
+    let area = area(&mut h);
+    let popups = area.read_with(&h.cx, |a, _| a.popups().clone());
+    let shown = |h: &Harness| popups.read_with(&h.cx, |p, _| p.shown().len());
+    let note = |h: &mut Harness| {
+        h.cx.update(|cx| area.update(cx, |a, cx| a.set_notice("Answered.".into(), cx)));
+        h.settle();
+    };
+
+    // Raised while Settings cover the main window, or just before: still there after.
+    note(&mut h);
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
+    h.settle();
+    note(&mut h);
+    pass(&mut h, 10_000);
+    assert_eq!(shown(&h), 2);
+    let settings = h
+        .view
+        .read_with(&h.cx, |v, _| v.settings_view().cloned())
+        .expect("settings view");
+    h.cx.update(|cx| settings.update(cx, |s, cx| s.save(cx)));
+    h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
+    h.settle();
+    pass(&mut h, 6000);
+    assert_eq!(shown(&h), 0);
+
+    // The pointer over one holds it; a window switch, which no pointer event follows, lets go.
+    note(&mut h);
+    // The pointer finds only what the last frame drew.
+    h.update(|window, cx| window.draw(cx).clear(cx));
+    let over = painted_bounds("popups").expect("the stack").center();
+    h.update(|window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: over,
+                ..MouseMoveEvent::default()
+            }),
+            cx,
+        );
+    });
+    h.settle();
+    pass(&mut h, 10_000);
+    assert_eq!(shown(&h), 1);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.window_switched(cx)));
+    pass(&mut h, 6000);
+    assert_eq!(shown(&h), 0);
+    h.finish();
+}
+
+#[test]
+fn a_limit_is_kept_and_pops_up_only_when_asked() {
+    let mut h = Harness::sized("limit", 900.0);
+    h.open_workspace();
+    let area = area(&mut h);
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            a.set_limit("5-hour limit reached".into(), true, cx);
+            a.set_limit("Weekly limit reached".into(), false, cx);
+        });
+    });
+    h.settle();
+    let popups = area.read_with(&h.cx, |a, _| a.popups().clone());
+    let texts: Vec<String> = popups.read_with(&h.cx, |p, _| {
+        p.shown().iter().map(|p| p.text.clone()).collect()
+    });
+    assert_eq!(texts, ["5-hour limit reached"]);
+    let kept = Inbox::load(h.dirs.inbox_file(), OffsetDateTime::now_utc());
+    let kinds: Vec<_> = kept.entries().iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [EntryKind::Limit, EntryKind::Limit]);
     h.finish();
 }

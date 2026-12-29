@@ -38,6 +38,8 @@ pub struct Queue {
     pub hovered: bool,
     /// The menu of a pop-up is open.
     pub menu: bool,
+    /// No window draws the pop-ups.
+    pub covered: bool,
 }
 
 impl Queue {
@@ -48,7 +50,7 @@ impl Queue {
             .at
             .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
         self.at = Some(now);
-        if self.hovered || self.menu {
+        if self.hovered || self.menu || self.covered {
             return false;
         }
         for (_, left) in self.items.iter_mut().take(SHOWN) {

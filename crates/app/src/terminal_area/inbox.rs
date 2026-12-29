@@ -19,6 +19,8 @@ pub(super) struct State {
     popups: Entity<Popups>,
     /// Numbers the plain pop-ups, which have no inbox entry to name them.
     plain: u64,
+    /// The main window shows another screen than the one that draws the pop-ups.
+    main_covered: bool,
     /// The last message said.
     #[cfg(test)]
     last: Option<String>,
@@ -29,10 +31,12 @@ impl State {
         let popups = cx.new(|_| Popups::default());
         cx.subscribe(&popups, |area, _, ev, cx| area.popup_event(ev, cx))
             .detach();
+        cx.observe_self(TerminalArea::cover_popups).detach();
         Self {
             inbox: Inbox::load(dirs.inbox_file(), OffsetDateTime::now_utc()),
             popups,
             plain: 0,
+            main_covered: false,
             #[cfg(test)]
             last: None,
         }
@@ -50,6 +54,30 @@ fn popup_kind(kind: EntryKind) -> PopupKind {
 impl TerminalArea {
     pub fn popups(&self) -> &Entity<Popups> {
         &self.messages.popups
+    }
+
+    /// Whether the main window shows a screen without pop-ups, such as Settings.
+    pub fn cover_main(&mut self, covered: bool, cx: &mut Context<Self>) {
+        if covered != self.messages.main_covered {
+            self.messages.main_covered = covered;
+            self.cover_popups(cx);
+        }
+    }
+
+    /// A window got or lost the keyboard: a pointer over its pop-ups is never heard to leave.
+    pub fn window_switched(&mut self, cx: &mut Context<Self>) {
+        self.messages
+            .popups
+            .update(cx, |p, pcx| p.hover(false, pcx));
+        cx.notify();
+    }
+
+    /// The front window draws the pop-ups; with none drawing them their time stands.
+    fn cover_popups(&mut self, cx: &mut Context<Self>) {
+        let covered = self.messages.main_covered && self.windows.focused() == MAIN_WINDOW;
+        self.messages
+            .popups
+            .update(cx, |p, pcx| p.cover(covered, pcx));
     }
 
     /// The unseen entries, oldest first.
@@ -165,6 +193,10 @@ impl TerminalArea {
         for entry in found {
             if !self.messages.inbox.add_warning(entry.clone()) {
                 changed |= self.messages.inbox.reword(&entry.id, &entry.text);
+                // A same-file warning keeps its ID while its time moves with each edit.
+                for id in std::iter::once(&entry.id).chain(&entry.base) {
+                    changed |= self.messages.inbox.met(id, entry.at);
+                }
                 continue;
             }
             changed = true;

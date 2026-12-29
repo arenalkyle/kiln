@@ -15,6 +15,7 @@ use crate::hide_form::{Hide, HideEvent, HideForm};
 use crate::motion::wipe_in;
 use crate::popups_model::{Popup, PopupKind, Queue};
 use crate::tokens::{HIT_TARGET, radius, space, text};
+use crate::ui::paint_probe;
 
 /// How often the time left is reckoned.
 const TICK: Duration = Duration::from_millis(50);
@@ -136,9 +137,15 @@ impl Popups {
         self.queue.shown().cloned().collect()
     }
 
-    fn hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+    pub fn hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
         self.queue.advance(cx.background_executor().now());
         self.queue.hovered = hovered;
+    }
+
+    /// Holds the time while no window draws the pop-ups, so that none is missed.
+    pub fn cover(&mut self, covered: bool, cx: &mut Context<Self>) {
+        self.queue.advance(cx.background_executor().now());
+        self.queue.covered = covered;
     }
 }
 
@@ -176,7 +183,6 @@ impl Render for Popups {
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.popover)
-                    .occlude()
                     .when(popup.words.is_some(), |d| {
                         let key = key.clone();
                         d.on_mouse_down(
@@ -247,7 +253,11 @@ impl Render for Popups {
             .flex_col()
             .items_end()
             .gap(space::XS)
+            // On the stack, not the cards: a card that occluded would take the hover from it.
+            .occlude()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.hover(*hovered, cx)))
+            .relative()
+            .child(paint_probe("popups"))
             .children((more > 0).then(|| {
                 div().debug_selector(|| "popup-more".to_owned()).child(
                     Button::new("popup-more")
