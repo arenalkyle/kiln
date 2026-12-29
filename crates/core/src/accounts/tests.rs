@@ -311,3 +311,16 @@ fn the_first_added_account_serves_while_the_first_is_removed() {
     let error = serving(&settings, None).unwrap_err();
     assert!(error.to_string().contains(NO_ACCOUNT), "{error}");
 }
+
+/// A main account that logs in by key would otherwise show as signed out.
+#[test]
+fn the_first_accounts_status_keeps_a_login_by_key() {
+    let cmd = status_of_first("claude", &First::named("folder".into()));
+    for name in LOGIN_ENV {
+        assert!(!cmd.get_envs().any(|(k, _)| k == name), "{name}");
+    }
+    assert!(
+        cmd.get_envs()
+            .any(|(k, v)| k == ENV_CLAUDE_DIR && v.is_some())
+    );
+}

@@ -325,7 +325,7 @@ fn answered(cmd: Command) -> Result<Status> {
 
 /// [`status`] of the first account, whatever folder Kiln's environment names.
 pub fn status_first(program: &str, first: &First) -> Result<Status> {
-    answered(auth_first(program, &["status", "--json"], first))
+    answered(status_of_first(program, first))
 }
 
 /// What work that needs an account fails with when there is none.
@@ -355,6 +355,17 @@ pub fn sign_out(program: &str, dir: Option<&Path>) -> Result<()> {
 /// folder is deleted by Kiln. Takes a while: not for the UI thread.
 pub fn sign_out_first(program: &str, first: &First) -> Result<()> {
     logout(logout_first(program, first))
+}
+
+/// Keeps the login variables, also when the folder is named: the first account may log in by key.
+fn status_of_first(program: &str, first: &First) -> Command {
+    let mut cmd = auth(program, &["status", "--json"], None);
+    match first.auth_dir() {
+        Some(dir) => cmd.env(ENV_CLAUDE_DIR, dir),
+        // Kiln's environment may name another account's folder.
+        None => cmd.env_remove(ENV_CLAUDE_DIR),
+    };
+    cmd
 }
 
 fn logout_first(program: &str, first: &First) -> Command {
