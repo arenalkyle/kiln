@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::shellcmd::program;
-use crate::warnings::GIT_VALUED;
+use crate::warnings::{GIT_VALUED, after_xargs};
 
 /// Why [`check`] refuses a pattern.
 pub const NO_PROGRAM: &str = "Start with the name of a program";
@@ -52,8 +52,12 @@ impl HiddenWarnings {
     }
 }
 
+/// The characters a one-line field drops, and how a pattern writes each.
+const DROPPED: [(char, char); 3] = [('\n', '␊'), ('\r', '␍'), ('\t', '␉')];
+
 /// The words of a pattern, `None` for the wildcard `*`. Double quotes hold a word with spaces
 /// together, `\"` is a quote itself and `\*` a star itself; any other backslash is as written.
+/// `␊`, `␍` and `␉` are a line feed, a carriage return and a tab.
 fn tokens(pattern: &str) -> Vec<Option<String>> {
     let mut out = Vec::new();
     let mut word = None::<String>;
@@ -81,6 +85,7 @@ fn tokens(pattern: &str) -> Vec<Option<String>> {
             if c.is_whitespace() && !quoted {
                 out.extend(word.take());
             } else {
+                let c = DROPPED.iter().find(|d| d.1 == c).map_or(c, |d| d.0);
                 word.get_or_insert_default().push(c);
             }
         }
@@ -115,7 +120,7 @@ fn written(word: &str) -> String {
             out.extend(std::iter::repeat_n('\\', slashes + 1));
         }
         slashes = if c == '\\' { slashes + 1 } else { 0 };
-        out.push(c);
+        out.push(DROPPED.iter().find(|d| d.0 == c).map_or(c, |d| d.1));
     }
     if spaced {
         out.extend(std::iter::repeat_n('\\', slashes));
@@ -165,6 +170,13 @@ fn git_subcommand(words: &[String]) -> Option<usize> {
     None
 }
 
+/// The command `xargs` runs, when `words` are those of a warning about it: the pipeline that
+/// feeds it, then `xargs` and its command.
+fn fed(words: &[String]) -> Option<&[String]> {
+    let (name, args) = words.rsplit(|w| w == "|").next()?.split_first()?;
+    (program(name) == "xargs").then(|| after_xargs(args))
+}
+
 fn glob(pattern: &[Option<String>], words: &[String]) -> bool {
     match pattern.split_first() {
         None => words.is_empty(),
@@ -176,7 +188,8 @@ fn glob(pattern: &[Option<String>], words: &[String]) -> bool {
 }
 
 /// Whether `pattern` matches the words of one part of a command, as run or without the options
-/// before the subcommand.
+/// before the subcommand. For what `xargs` runs, a pattern with neither `|` nor `xargs` first is
+/// matched against that command alone; any other against the whole pipeline.
 pub fn matches(pattern: &str, words: &[String]) -> bool {
     if check(pattern).is_err() {
         return false;
@@ -185,6 +198,11 @@ pub fn matches(pattern: &str, words: &[String]) -> bool {
     if let Some(Some(first)) = pattern.first_mut() {
         *first = program(first);
     }
+    let whole = pattern.iter().any(|w| w.as_deref() == Some("|"))
+        || pattern
+            .first()
+            .is_some_and(|w| w.as_deref() == Some("xargs"));
+    let words = fed(words).filter(|_| !whole).unwrap_or(words);
     let run = named(words.to_vec());
     let bare = git_subcommand(&run).map(|at| [&run[..1], &run[at..]].concat());
     glob(&pattern, &run) || bare.is_some_and(|bare| glob(&pattern, &bare))
@@ -192,8 +210,9 @@ pub fn matches(pattern: &str, words: &[String]) -> bool {
 
 /// The pattern offered for a command: program, subcommand and `*`, else the command as run.
 pub fn propose(words: &[String]) -> String {
-    if let Some(at) = git_subcommand(words) {
-        return format!("git {} *", written(&words[at]));
+    let run = fed(words).unwrap_or(words);
+    if let Some(at) = git_subcommand(run) {
+        return format!("git {} *", written(&run[at]));
     }
     words
         .iter()
@@ -239,6 +258,46 @@ mod tests {
             let pattern = propose(&words);
             assert!(matches(&pattern, &words), "{command} -> {pattern}");
         }
+    }
+
+    /// The words patterns match, for the command that destroys in a pipeline.
+    fn fed(command: &str) -> Vec<String> {
+        let parts = parts(command, Shell::Posix);
+        (0..parts.len())
+            .find_map(|at| destructive(&parts, at, "/repo", Shell::Posix))
+            .expect("a warning")
+            .words
+    }
+
+    #[test]
+    fn accepting_what_xargs_was_fed_never_hides_another_listing() {
+        for (first, second) in [
+            ("ls build | xargs rm -rf", "ls -d /* | xargs rm -rf"),
+            ("ls build | xargs rm -rf", "ls src | xargs rm -rf"),
+            ("ls build | xargs rm -rf", "xargs -a list rm -rf"),
+            ("xargs -a list rm -rf", "ls -d /* | xargs rm -rf"),
+            (
+                "git ls-files x | xargs rm -rf",
+                "git ls-files | xargs rm -rf",
+            ),
+        ] {
+            let pattern = propose(&fed(first));
+            assert!(matches(&pattern, &fed(first)), "{first} -> {pattern}");
+            assert!(!matches(&pattern, &fed(second)), "{second} -> {pattern}");
+        }
+        assert_eq!(
+            propose(&fed("echo main | xargs git reset --hard")),
+            "git reset *"
+        );
+    }
+
+    #[test]
+    fn a_pattern_without_a_pipe_still_matches_what_xargs_runs() {
+        let piped = fed("ls build | xargs rm -rf");
+        assert!(matches("rm -rf", &piped));
+        assert!(matches("rm -rf *", &piped));
+        assert!(!matches("ls *", &piped));
+        assert!(!matches("git clean *", &fed("git clean -n | xargs rm -rf")));
     }
 
     #[test]

@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use gpui::{Entity, MouseMoveEvent, PlatformInput, px};
+use gpui::{AppContext as _, Entity, MouseMoveEvent, PlatformInput, px};
 use kiln_core::events::append_line;
 use kiln_core::inbox::{EntryKind, Inbox};
-use kiln_core::patterns::HiddenWarnings;
+use kiln_core::patterns::{self, HiddenWarnings};
 use kiln_core::settings::Settings;
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
@@ -17,6 +17,7 @@ use super::sessions::{
     active, area, fake_claude, hook_beside_this_test, wait_agent, wait_greeting,
 };
 use super::{Harness, LOADED_TIMEOUT, ScreenKind};
+use crate::hide_form::HideForm;
 use crate::popups::Popups;
 use crate::session_bar::Launch;
 use crate::terminal_area::TerminalArea;
@@ -625,4 +626,21 @@ fn a_limit_is_kept_and_pops_up_only_when_asked() {
     let kinds: Vec<_> = kept.entries().iter().map(|e| e.kind).collect();
     assert_eq!(kinds, [EntryKind::Limit, EntryKind::Limit]);
     h.finish();
+}
+
+/// The field drops line breaks and tabs: what it holds must still match the command.
+#[test]
+fn a_proposal_with_line_breaks_and_tabs_survives_the_field() {
+    let mut pair = Pair::new("multi-line-pattern");
+    for gap in ["\n", "\r\n", "\t"] {
+        let words = ["psql", "-c", &format!("{gap}DROP TABLE users;{gap}")].map(str::to_owned);
+        let value = pair.h.update(|window, cx| {
+            let form = cx.new(|cx| HideForm::new(&words, window, cx));
+            let input = form.read(cx).pattern().expect("a field");
+            input.read(cx).value()
+        });
+        assert!(patterns::matches(&value, &words), "{gap:?}: {value}");
+        let one_line = ["psql", "-c", "DROP TABLE users;"].map(str::to_owned);
+        assert!(!patterns::matches(&value, &one_line), "{gap:?}: {value}");
+    }
 }
