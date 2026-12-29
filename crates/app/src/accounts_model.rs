@@ -78,11 +78,14 @@ pub fn keep_accounts(kept: &mut Settings, saved: &Settings) {
     kept.first_account_removed = saved.first_account_removed;
 }
 
-/// The user's own account, never the folder of a further one. Tests name their own folder
-/// instead: none may reach the user's, least of all to sign it out.
+/// The user's own account, never the folder of a further one. In tests it is a folder of the
+/// test's own data: none may reach the user's, and with none named `claude auth status` would
+/// take the one Kiln's environment names.
 pub fn users_first(dirs: &Dirs, settings: Option<&Settings>) -> Option<First> {
     if cfg!(test) {
-        return None;
+        return std::path::absolute(dirs.data_dir().join("own-login"))
+            .ok()
+            .map(First::named);
     }
     let further = settings.map(|s| s.accounts.as_slice()).unwrap_or_default();
     First::of_user(dirs, further, |k| std::env::var_os(k))
