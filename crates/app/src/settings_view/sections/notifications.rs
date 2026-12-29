@@ -58,7 +58,7 @@ impl SettingsView {
     }
 
     pub fn add_pattern(&mut self, pattern: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let pattern = pattern.to_owned();
+        let pattern = patterns::shown(pattern);
         let row = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(pattern)

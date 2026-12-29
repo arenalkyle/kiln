@@ -41,6 +41,8 @@ pub enum HideEvent {
 pub struct HideForm {
     /// `None` for the same-file warning, which has no command.
     pattern: Option<Entity<InputState>>,
+    /// The warning is about a command fed by a pipe.
+    piped: bool,
     error: Option<&'static str>,
     focus: FocusHandle,
     _sub: Option<Subscription>,
@@ -72,6 +74,7 @@ impl HideForm {
         }
         Self {
             pattern,
+            piped: patterns::is_piped(words),
             error: None,
             focus,
             _sub: sub,
@@ -109,6 +112,7 @@ impl Render for HideForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let says = match self.pattern {
+            Some(_) if self.piped => "Hides only this whole command, also in a shared checkout.",
             Some(_) => "Hides matching commands, also in a shared checkout. * is any words.",
             None => "Hides this warning for all files. Settings lists it.",
         };

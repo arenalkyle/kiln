@@ -633,6 +633,14 @@ fn a_limit_is_kept_and_pops_up_only_when_asked() {
 fn a_proposal_with_line_breaks_and_tabs_survives_the_field() {
     let mut pair = Pair::new("multi-line-pattern");
     for gap in ["\n", "\r\n", "\t"] {
+        // A command fed by a pipe, kept whole.
+        let whole = ["", &format!("ls a |{gap}xargs rm -rf")].map(str::to_owned);
+        let value = pair.h.update(|window, cx| {
+            let form = cx.new(|cx| HideForm::new(&whole, window, cx));
+            let input = form.read(cx).pattern().expect("a field");
+            input.read(cx).value()
+        });
+        assert!(patterns::matches(&value, &whole), "{gap:?}: {value}");
         let words = ["psql", "-c", &format!("{gap}DROP TABLE users;{gap}")].map(str::to_owned);
         let value = pair.h.update(|window, cx| {
             let form = cx.new(|cx| HideForm::new(&words, window, cx));
@@ -643,4 +651,30 @@ fn a_proposal_with_line_breaks_and_tabs_survives_the_field() {
         let one_line = ["psql", "-c", "DROP TABLE users;"].map(str::to_owned);
         assert!(!patterns::matches(&value, &one_line), "{gap:?}: {value}");
     }
+}
+
+/// A line break in a pattern of `settings.toml` is shown as its symbol, and Save keeps it.
+#[test]
+fn saving_settings_keeps_the_meaning_of_a_pattern_with_a_line_break() {
+    let mut pair = Pair::new("settings-line-break");
+    let words = ["psql", "-c", "\nDROP TABLE users;"].map(str::to_owned);
+    let saved = "psql -c \"\nDROP TABLE users;\"".to_owned();
+    pair.change_hidden(|h| h.patterns = vec![saved.clone()]);
+    let view = pair.h.view.clone();
+    pair.h
+        .update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
+    let settings = pair
+        .h
+        .view
+        .read_with(&pair.h.cx, |v, _| v.settings_view().cloned())
+        .expect("settings view");
+    pair.h
+        .cx
+        .update(|cx| settings.update(cx, |v, cx| v.save(cx)));
+    pair.h.settle();
+    let stored = pair.hidden().patterns;
+    assert!(
+        stored.iter().any(|p| patterns::matches(p, &words)),
+        "{stored:?}"
+    );
 }

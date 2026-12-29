@@ -174,7 +174,20 @@ pub(crate) struct Found {
     pub(crate) kind: Destructive,
     pub(crate) command: String,
     pub(crate) words: Vec<String>,
+    /// Its targets come through a pipe.
+    pub(crate) piped: bool,
     pub(crate) affected: Option<Affected>,
+}
+
+impl Found {
+    /// The words patterns match, `command` being the whole command this was found in.
+    pub(crate) fn words_for(&self, command: &str) -> Vec<String> {
+        if self.piped {
+            crate::patterns::piped_words(command)
+        } else {
+            self.words.clone()
+        }
+    }
 }
 
 /// Whether `parts[at]`, run in `dir`, destroys work.
@@ -192,6 +205,8 @@ pub(crate) fn destructive(parts: &[Part], at: usize, dir: &str, shell: Shell) ->
     }
     let mut command = part.words.join(" ");
     let mut affected = None;
+    // A removal that names no target takes them from its input.
+    let mut unnamed = false;
     let kind = match name.as_str() {
         "git" => {
             affected = git_destroys(args, dir)?;
@@ -206,6 +221,7 @@ pub(crate) fn destructive(parts: &[Part], at: usize, dir: &str, shell: Shell) ->
             if fed {
                 targets.retain(|t| t != "{}");
             } else if targets.is_empty() {
+                unnamed = true;
                 targets = piped_from(parts, at).unwrap_or_default();
             }
             lost(&targets, dir).then_some(Destructive::Files)?
@@ -223,26 +239,18 @@ pub(crate) fn destructive(parts: &[Part], at: usize, dir: &str, shell: Shell) ->
         command = command.chars().take(COMMAND_MAX - 1).collect();
         command.push('…');
     }
-    // What `xargs` was fed tells one run of the command from another.
-    let words = if fed {
-        parts[pipeline_start(parts, at)..at]
-            .iter()
-            .flat_map(|p| p.words.iter().cloned().chain(["|".to_owned()]))
-            .chain(part.words.iter().cloned())
-            .collect()
-    } else {
-        words.to_vec()
-    };
+    let piped = part.piped && (fed || unnamed || args.iter().any(|a| a.contains('$')));
     Some(Found {
         kind,
         command,
-        words,
+        words: words.to_vec(),
+        piped,
         affected,
     })
 }
 
 /// The command `xargs` runs.
-pub(crate) fn after_xargs(args: &[String]) -> &[String] {
+fn after_xargs(args: &[String]) -> &[String] {
     let mut i = 0;
     while let Some(flag) = args.get(i).filter(|a| a.starts_with('-')) {
         let valued = ["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"];
@@ -255,18 +263,12 @@ pub(crate) fn after_xargs(args: &[String]) -> &[String] {
     &args[i.min(args.len())..]
 }
 
-/// Where the pipeline that holds `parts[at]` starts.
-fn pipeline_start(parts: &[Part], at: usize) -> usize {
+/// The folders listed at the start of the pipeline that feeds `parts[at]`.
+fn piped_from(parts: &[Part], at: usize) -> Option<Vec<String>> {
     let mut start = at;
     while start > 0 && parts[start - 1].next == Some(Op::Pipe) {
         start -= 1;
     }
-    start
-}
-
-/// The folders listed at the start of the pipeline that feeds `parts[at]`.
-fn piped_from(parts: &[Part], at: usize) -> Option<Vec<String>> {
-    let start = pipeline_start(parts, at);
     let (name, args) = parts
         .get(start)
         .filter(|_| start < at)?

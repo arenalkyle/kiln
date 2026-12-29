@@ -38,6 +38,8 @@ pub struct Part {
     pub negated: bool,
     /// Run under `timeout`, which may kill it without a word.
     pub timed: bool,
+    /// Standard input is a pipe, its own or that of a group or loop it is in.
+    pub piped: bool,
     /// The bodies of the heredocs fed to it.
     pub heredoc: String,
 }
@@ -57,6 +59,7 @@ pub fn parts(command: &str, shell: Shell) -> Vec<Part> {
                     p.merged |= part.merged;
                     p.negated |= part.negated;
                     p.timed |= part.timed;
+                    p.piped |= part.piped;
                 }
                 if let Some(last) = inner.last_mut() {
                     last.next = part.next;
@@ -181,6 +184,11 @@ struct Splitter {
     in_word: bool,
     /// The next word is a redirect target.
     target: bool,
+    /// A pipe leads to the part being read.
+    after_pipe: bool,
+    /// For each open bracket, and each open loop or branch: whether a pipe feeds it.
+    groups: Vec<bool>,
+    blocks: Vec<bool>,
 }
 
 impl Splitter {
@@ -198,19 +206,38 @@ impl Splitter {
         }
     }
 
+    fn piped(&self) -> bool {
+        self.after_pipe || self.groups.last() == Some(&true) || self.blocks.last() == Some(&true)
+    }
+
     fn end_part(&mut self, op: Option<Op>) {
         self.end_word();
         self.target = false;
+        let piped = self.piped();
         let mut part = std::mem::take(&mut self.part);
         if part.words.is_empty() {
             if let (Some(last), Some(op)) = (self.parts.last_mut(), op)
                 && op != Op::Seq
             {
                 last.next = Some(op);
+                self.after_pipe = op == Op::Pipe;
             }
             return;
         }
         part.next = op;
+        part.piped |= piped;
+        self.after_pipe = op == Some(Op::Pipe);
+        let keyword = part
+            .words
+            .iter()
+            .find(|w| !matches!(w.as_str(), "do" | "then" | "else" | "!"));
+        match keyword.map(String::as_str) {
+            Some("for" | "while" | "until" | "if" | "case") => self.blocks.push(part.piped),
+            Some("done" | "fi" | "esac") => {
+                self.blocks.pop();
+            }
+            _ => {}
+        }
         self.parts.push(part);
     }
 }
@@ -225,6 +252,9 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
         word: String::new(),
         in_word: false,
         target: false,
+        after_pipe: false,
+        groups: Vec::new(),
+        blocks: Vec::new(),
     };
     let mut heredocs: Vec<(String, usize)> = Vec::new();
     let mut depth = 0u32;
@@ -299,9 +329,18 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
                     }
                 }
             }
-            '{' | '}' if shell == Shell::PowerShell => s.end_part(Some(Op::Seq)),
-            '{' | '}' if !s.in_word && at(i).is_none_or(|n| " \t\r\n;&|<>)".contains(n)) => {
+            '{' | '}'
+                if shell == Shell::PowerShell
+                    || !s.in_word && at(i).is_none_or(|n| " \t\r\n;&|<>)".contains(n)) =>
+            {
+                // `% {` after a pipe: the block is fed as its command is.
+                let piped = s.piped();
                 s.end_part(Some(Op::Seq));
+                if c == '{' {
+                    s.groups.push(piped);
+                } else {
+                    s.groups.pop();
+                }
             }
             '#' if !s.in_word => {
                 while at(i).is_some_and(|c| c != '\n') {
@@ -309,7 +348,15 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
                 }
             }
             ' ' | '\t' | '\r' => s.end_word(),
-            '(' | ')' => s.end_word(),
+            '(' => {
+                s.end_word();
+                s.groups.push(s.piped());
+            }
+            ')' => {
+                s.end_word();
+                s.part.piped |= s.piped();
+                s.groups.pop();
+            }
             '\n' => {
                 s.end_part(Some(Op::Seq));
                 for (end, owner) in heredocs.drain(..) {

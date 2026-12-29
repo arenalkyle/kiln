@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::shellcmd::program;
-use crate::warnings::{GIT_VALUED, after_xargs};
+use crate::warnings::GIT_VALUED;
 
 /// Why [`check`] refuses a pattern.
 pub const NO_PROGRAM: &str = "Start with the name of a program";
@@ -120,7 +120,7 @@ fn written(word: &str) -> String {
             out.extend(std::iter::repeat_n('\\', slashes + 1));
         }
         slashes = if c == '\\' { slashes + 1 } else { 0 };
-        out.push(DROPPED.iter().find(|d| d.0 == c).map_or(c, |d| d.1));
+        out.push(dropped_as_symbol(c));
     }
     if spaced {
         out.extend(std::iter::repeat_n('\\', slashes));
@@ -170,11 +170,59 @@ fn git_subcommand(words: &[String]) -> Option<usize> {
     None
 }
 
-/// The command `xargs` runs, when `words` are those of a warning about it: the pipeline that
-/// feeds it, then `xargs` and its command.
-fn fed(words: &[String]) -> Option<&[String]> {
-    let (name, args) = words.rsplit(|w| w == "|").next()?.split_first()?;
-    (program(name) == "xargs").then(|| after_xargs(args))
+/// The words kept for a command whose targets come through a pipe: an empty word, which no
+/// program is, then the whole command as run.
+pub(crate) fn piped_words(command: &str) -> Vec<String> {
+    vec![String::new(), command.to_owned()]
+}
+
+fn whole_command(words: &[String]) -> Option<&str> {
+    match words {
+        [mark, command] if mark.is_empty() => Some(command),
+        _ => None,
+    }
+}
+
+/// Whether `words` are those of a command fed by a pipe, hidden only as a whole.
+pub fn is_piped(words: &[String]) -> bool {
+    whole_command(words).is_some()
+}
+
+/// The pattern for a whole command: as run, with what a field drops and a lone `*` written out.
+fn written_command(command: &str) -> String {
+    command
+        .trim()
+        .split_inclusive(char::is_whitespace)
+        .flat_map(|chunk| {
+            let star = is_star(chunk.trim_end()).then_some('\\');
+            star.into_iter().chain(chunk.chars())
+        })
+        .map(dropped_as_symbol)
+        .collect()
+}
+
+fn dropped_as_symbol(c: char) -> char {
+    DROPPED.iter().find(|d| d.0 == c).map_or(c, |d| d.1)
+}
+
+/// A saved `pattern` as a one-line field can hold it, with the same meaning: in quotes a line
+/// break or tab becomes its symbol, between words a space.
+pub fn shown(pattern: &str) -> String {
+    let mut quoted = false;
+    let mut slashes = 0;
+    pattern
+        .chars()
+        .map(|c| {
+            if c == '"' && slashes % 2 == 0 {
+                quoted = !quoted;
+            }
+            slashes = if c == '\\' { slashes + 1 } else { 0 };
+            match dropped_as_symbol(c) {
+                symbol if symbol != c && !quoted => ' ',
+                symbol => symbol,
+            }
+        })
+        .collect()
 }
 
 fn glob(pattern: &[Option<String>], words: &[String]) -> bool {
@@ -188,31 +236,31 @@ fn glob(pattern: &[Option<String>], words: &[String]) -> bool {
 }
 
 /// Whether `pattern` matches the words of one part of a command, as run or without the options
-/// before the subcommand. For what `xargs` runs, a pattern with neither `|` nor `xargs` first is
-/// matched against that command alone; any other against the whole pipeline.
+/// before the subcommand. A command fed by a pipe is matched only by its whole command.
 pub fn matches(pattern: &str, words: &[String]) -> bool {
-    if check(pattern).is_err() {
+    let Ok(trimmed) = check(pattern) else {
         return false;
+    };
+    if let Some(command) = whole_command(words) {
+        return trimmed == written_command(command);
     }
     let mut pattern = tokens(pattern);
     if let Some(Some(first)) = pattern.first_mut() {
         *first = program(first);
     }
-    let whole = pattern.iter().any(|w| w.as_deref() == Some("|"))
-        || pattern
-            .first()
-            .is_some_and(|w| w.as_deref() == Some("xargs"));
-    let words = fed(words).filter(|_| !whole).unwrap_or(words);
     let run = named(words.to_vec());
     let bare = git_subcommand(&run).map(|at| [&run[..1], &run[at..]].concat());
     glob(&pattern, &run) || bare.is_some_and(|bare| glob(&pattern, &bare))
 }
 
 /// The pattern offered for a command: program, subcommand and `*`, else the command as run.
+/// For a command fed by a pipe, the whole of it.
 pub fn propose(words: &[String]) -> String {
-    let run = fed(words).unwrap_or(words);
-    if let Some(at) = git_subcommand(run) {
-        return format!("git {} *", written(&run[at]));
+    if let Some(command) = whole_command(words) {
+        return written_command(command);
+    }
+    if let Some(at) = git_subcommand(words) {
+        return format!("git {} *", written(&words[at]));
     }
     words
         .iter()
@@ -260,44 +308,134 @@ mod tests {
         }
     }
 
-    /// The words patterns match, for the command that destroys in a pipeline.
-    fn fed(command: &str) -> Vec<String> {
-        let parts = parts(command, Shell::Posix);
-        (0..parts.len())
-            .find_map(|at| destructive(&parts, at, "/repo", Shell::Posix))
-            .expect("a warning")
-            .words
+    /// The words patterns match, for the command in `command` that destroys.
+    fn warned_in(command: &str, shell: Shell) -> Vec<String> {
+        let parts = parts(command, shell);
+        let found = (0..parts.len()).find_map(|at| destructive(&parts, at, "/repo", shell));
+        found.expect(command).words_for(command)
+    }
+
+    fn warned(command: &str) -> Vec<String> {
+        warned_in(command, Shell::Posix)
+    }
+
+    /// Accepting the offer for `first` hides it again, and not `second`.
+    fn hides_only_itself(first: &str, second: &str, shell: Shell) {
+        let pattern = propose(&warned_in(first, shell));
+        assert!(check(&pattern).is_ok(), "{pattern}");
+        assert!(
+            matches(&pattern, &warned_in(first, shell)),
+            "{first} -> {pattern}"
+        );
+        assert!(
+            !matches(&pattern, &warned_in(second, shell)),
+            "{second} -> {pattern}"
+        );
     }
 
     #[test]
-    fn accepting_what_xargs_was_fed_never_hides_another_listing() {
+    fn a_piped_deletion_is_hidden_by_its_whole_command_only() {
         for (first, second) in [
             ("ls build | xargs rm -rf", "ls -d /* | xargs rm -rf"),
-            ("ls build | xargs rm -rf", "ls src | xargs rm -rf"),
-            ("ls build | xargs rm -rf", "xargs -a list rm -rf"),
-            ("xargs -a list rm -rf", "ls -d /* | xargs rm -rf"),
+            ("ls build | xargs rm -rf", "ls -d /tmp | xargs rm -rf"),
+            (
+                "for f in a b; do echo $f; done | xargs rm -rf",
+                "for f in /*; do echo $f; done | xargs rm -rf",
+            ),
+            ("(ls a; ls b) | xargs rm -rf", "(ls /; ls b) | xargs rm -rf"),
+            (
+                "sh -c 'ls a; ls b' | xargs rm -rf",
+                "sh -c 'ls /; ls b' | xargs rm -rf",
+            ),
+            (
+                "ls a | sh -c 'cd x; xargs rm -rf'",
+                "ls / | sh -c 'cd x; xargs rm -rf'",
+            ),
+            ("ls a | (cd x; xargs rm -rf)", "ls / | (cd x; xargs rm -rf)"),
+            (
+                "ls a | while read f; do rm -rf \"$f\"; done",
+                "ls / | while read f; do rm -rf \"$f\"; done",
+            ),
             (
                 "git ls-files x | xargs rm -rf",
-                "git ls-files | xargs rm -rf",
+                "git -C /other ls-files x | xargs rm -rf",
             ),
+            ("ls * | xargs rm -rf", "ls src | xargs rm -rf"),
         ] {
-            let pattern = propose(&fed(first));
-            assert!(matches(&pattern, &fed(first)), "{first} -> {pattern}");
-            assert!(!matches(&pattern, &fed(second)), "{second} -> {pattern}");
+            hides_only_itself(first, second, Shell::Posix);
         }
+        for end in [
+            "| Remove-Item -Recurse -Force",
+            "| ri -Recurse",
+            "| % { Remove-Item -Recurse $_ }",
+        ] {
+            hides_only_itself(
+                &format!("Get-ChildItem a -Recurse {end}"),
+                &format!("Get-ChildItem C:\\ -Recurse {end}"),
+                Shell::PowerShell,
+            );
+        }
+    }
+
+    #[test]
+    fn a_pattern_short_of_the_whole_command_hides_nothing_piped() {
+        for command in [
+            "ls build | xargs rm -rf",
+            "ls / | xargs -d '|' rm -rf",
+            "git clean -n | xargs -d '|' rm -rf",
+        ] {
+            let words = warned(command);
+            for pattern in ["rm -rf", "rm -rf *", "ls *", "xargs *", "git clean *"] {
+                assert!(!matches(pattern, &words), "{pattern} -> {command}");
+            }
+        }
+        let piped = propose(&warned("git ls-files x | xargs -d '|' rm -rf"));
+        assert_ne!(piped, "git ls-files *");
+    }
+
+    #[test]
+    fn a_command_not_fed_by_a_pipe_is_offered_as_before() {
+        assert_eq!(propose(&warned("xargs -a list rm -rf")), "rm -rf");
+        assert_eq!(propose(&warned("xargs rm -rf < list")), "rm -rf");
         assert_eq!(
-            propose(&fed("echo main | xargs git reset --hard")),
+            propose(&warned("git status | cat; rm -rf src")),
+            "rm -rf src"
+        );
+        assert_eq!(
+            propose(&warned("(ls a | cat); xargs -a list rm -rf")),
+            "rm -rf"
+        );
+        assert_eq!(
+            propose(&warned("ls | cat && git reset --hard")),
             "git reset *"
         );
     }
 
     #[test]
-    fn a_pattern_without_a_pipe_still_matches_what_xargs_runs() {
-        let piped = fed("ls build | xargs rm -rf");
-        assert!(matches("rm -rf", &piped));
-        assert!(matches("rm -rf *", &piped));
-        assert!(!matches("ls *", &piped));
-        assert!(!matches("git clean *", &fed("git clean -n | xargs rm -rf")));
+    fn a_piped_offer_hides_the_same_command_after_a_restart_and_old_entries_hide_none() {
+        let command = "ls a |\r\n\txargs rm -rf '*'";
+        let hidden = HiddenWarnings {
+            patterns: vec![propose(&warned(command))],
+            ..Default::default()
+        };
+        let read: HiddenWarnings = toml::from_str(&toml::to_string(&hidden).unwrap()).unwrap();
+        assert!(read.hides(&warned(command)), "{:?}", read.patterns);
+        // What was stored for a piped command before: its last part alone.
+        let old = ["rm", "-rf"].map(str::to_owned);
+        assert!(!matches(&propose(&old), &warned("ls a | xargs rm -rf")));
+    }
+
+    #[test]
+    fn a_saved_line_break_or_tab_is_shown_with_the_same_meaning() {
+        let words = ["psql", "-c", "\nDROP\tTABLE\r\n"].map(str::to_owned);
+        for saved in ["psql -c \"\nDROP\tTABLE\r\n\"", "psql\t-c\n*"] {
+            let field = shown(saved);
+            assert!(!field.contains(['\n', '\r', '\t']), "{field:?}");
+            assert!(
+                matches(saved, &words) && matches(&field, &words),
+                "{field:?}"
+            );
+        }
     }
 
     #[test]
