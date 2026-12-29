@@ -2,7 +2,8 @@
 //! and whether a worktree changed in it, by its HEAD reflog and the file times of what git
 //! reports as changed. Runs git; call it off the UI thread.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -20,17 +21,15 @@ const SLACK: Duration = Duration::from_secs(1);
 /// A turn that ran a command and has not been seen to end.
 #[derive(Debug, Clone)]
 pub(super) struct Turn {
-    /// When its first command started.
-    from: OffsetDateTime,
     /// Its last event.
     last: OffsetDateTime,
-    dirs: BTreeSet<PathBuf>,
+    /// The folders commands ran in, each with when its first one started.
+    dirs: BTreeMap<PathBuf, OffsetDateTime>,
 }
 
 impl Turn {
     pub(super) fn span(&self, to: OffsetDateTime) -> Span {
         Span {
-            from: self.from,
             to,
             dirs: self.dirs.clone(),
         }
@@ -42,12 +41,11 @@ impl Turn {
     }
 }
 
-/// The part of a turn from its first command to its end, and the folders commands ran in.
+/// A turn's end, and the folders commands ran in, each with when its first one started.
 #[derive(Debug)]
 pub(super) struct Span {
-    pub(super) from: OffsetDateTime,
     pub(super) to: OffsetDateTime,
-    pub(super) dirs: BTreeSet<PathBuf>,
+    pub(super) dirs: BTreeMap<PathBuf, OffsetDateTime>,
 }
 
 /// Takes in one log record, and returns the span of the turn it ends.
@@ -69,15 +67,15 @@ pub(super) fn take(open: &mut Option<Turn>, rec: &Record) -> Option<Span> {
                         }
                     };
                     let turn = open.get_or_insert_with(|| Turn {
-                        from: rec.ts,
                         last: rec.ts,
-                        dirs: BTreeSet::new(),
+                        dirs: BTreeMap::new(),
                     });
                     turn.last = rec.ts;
                     let cwd = h.raw.get("cwd").and_then(Value::as_str).unwrap_or("");
                     let command = input.get("command").and_then(Value::as_str);
-                    turn.dirs
-                        .extend(command_dirs(command.unwrap_or(""), cwd, shell));
+                    for dir in command_dirs(command.unwrap_or(""), cwd, shell) {
+                        turn.dirs.entry(dir).or_insert(rec.ts);
+                    }
                     return None;
                 }
                 HookKind::Stop | HookKind::SessionEnd { .. } if main => {
@@ -118,14 +116,14 @@ fn command_dirs(command: &str, cwd: &str, shell: Shell) -> BTreeSet<PathBuf> {
     dirs
 }
 
-/// Whether `root` changed within one of the `spans`: a new HEAD reflog entry, or a changed or
+/// Whether `root` changed within one of the `spans`, each from the first command in `root`: a new HEAD reflog entry, or a changed or
 /// untracked file with a time in it that no other log's edit tools wrote. `log` is the
 /// Session's own, the others are beside it.
-pub(super) fn changed(root: &Path, log: &Path, spans: &[&Span]) -> bool {
+pub(super) fn changed(root: &Path, log: &Path, spans: &[RangeInclusive<OffsetDateTime>]) -> bool {
     head_moved(root, spans) || files_changed(root, log, spans)
 }
 
-fn head_moved(root: &Path, spans: &[&Span]) -> bool {
+fn head_moved(root: &Path, spans: &[RangeInclusive<OffsetDateTime>]) -> bool {
     let args = ["log", "-g", "-n", "100", "--date=unix", "--format=%gd"];
     // Fails in a repository without a commit.
     let Ok(out) = git(root, args.iter().chain(&["HEAD", "--"]), &[], SHORT) else {
@@ -137,15 +135,15 @@ fn head_moved(root: &Path, spans: &[&Span]) -> bool {
         .any(|at| {
             spans
                 .iter()
-                .any(|s| (s.from.unix_timestamp()..=s.to.unix_timestamp()).contains(&at))
+                .any(|s| (s.start().unix_timestamp()..=s.end().unix_timestamp()).contains(&at))
         })
 }
 
-fn within(at: SystemTime, span: &Span) -> bool {
-    at >= SystemTime::from(span.from) - SLACK && at <= SystemTime::from(span.to) + SLACK
+fn within(at: SystemTime, span: &RangeInclusive<OffsetDateTime>) -> bool {
+    at >= SystemTime::from(*span.start()) - SLACK && at <= SystemTime::from(*span.end()) + SLACK
 }
 
-fn files_changed(root: &Path, log: &Path, spans: &[&Span]) -> bool {
+fn files_changed(root: &Path, log: &Path, spans: &[RangeInclusive<OffsetDateTime>]) -> bool {
     let args = [
         "--no-optional-locks",
         "status",
@@ -159,7 +157,7 @@ fn files_changed(root: &Path, log: &Path, spans: &[&Span]) -> bool {
     };
     // Each entry is `XY path`. A path ending in `/` is a nested repository, not a file of this
     // one.
-    let touched: Vec<(PathBuf, &Span)> = String::from_utf8_lossy(&out)
+    let touched: Vec<PathBuf> = String::from_utf8_lossy(&out)
         .split('\0')
         .filter_map(|e| e.get(3..))
         .filter(|p| !p.is_empty() && !p.ends_with('/'))
@@ -172,8 +170,7 @@ fn files_changed(root: &Path, log: &Path, spans: &[&Span]) -> bool {
                 .find_map(|a| a.symlink_metadata().ok())?
                 .modified()
                 .ok()?;
-            let span = spans.iter().find(|s| within(at, s))?;
-            Some((file, *span))
+            spans.iter().any(|s| within(at, s)).then_some(file)
         })
         .collect();
     if touched.is_empty() {
@@ -182,16 +179,19 @@ fn files_changed(root: &Path, log: &Path, spans: &[&Span]) -> bool {
     let theirs = edited_by_others(log, spans);
     touched
         .iter()
-        .any(|(file, _)| !theirs.contains(&clean_path(&file.to_string_lossy())))
+        .any(|file| !theirs.contains(&clean_path(&file.to_string_lossy())))
 }
 
 /// The files the edit tools of other logs wrote within the `spans`.
-fn edited_by_others(own: &Path, spans: &[&Span]) -> HashSet<PathBuf> {
+fn edited_by_others(own: &Path, spans: &[RangeInclusive<OffsetDateTime>]) -> HashSet<PathBuf> {
     let mut found = HashSet::new();
     let Some(Ok(dir)) = own.parent().map(std::fs::read_dir) else {
         return found;
     };
-    let first = spans.iter().map(|s| SystemTime::from(s.from) - SLACK).min();
+    let first = spans
+        .iter()
+        .map(|s| SystemTime::from(*s.start()) - SLACK)
+        .min();
     for entry in dir.flatten() {
         let path = entry.path();
         let other =

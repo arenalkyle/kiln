@@ -24,4 +24,9 @@ The diff sidebar shows the repositories of all open terminals. ADR-0005 defines 
 - A command run in one worktree that writes into another is missed.
 - A file moved in with an old date is missed, and so is a change that leaves the tree clean without moving HEAD.
 - What the user changes in that window counts too, as does another Session's commit or command there.
+- A change to the index only, such as staging a file written before the window, is missed.
+- What a background command writes after its turn ended is missed.
+- A clock set back during a turn shrinks or empties the window, and changes are missed.
+- Only the newest 100 HEAD reflog entries are read.
+- `git -C <dir>`, `cd ~/x` and `cd $VAR` are not followed to their folder.
 - Commits disappear from the diff once the base branch has them.

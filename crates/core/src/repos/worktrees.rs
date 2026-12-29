@@ -4,6 +4,7 @@
 //! Runs git; call it off the UI thread.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -134,16 +135,18 @@ impl Worktrees {
     /// Lists the worktrees commands ran in that changed within a span. Each worktree not listed
     /// yet is looked at once, however many spans ran a command in it.
     fn compare(&mut self, session: &str, log: &Path, write: bool, spans: &[Span]) {
-        let mut roots: BTreeMap<PathBuf, Vec<&Span>> = BTreeMap::new();
+        let mut roots: BTreeMap<PathBuf, Vec<RangeInclusive<OffsetDateTime>>> = BTreeMap::new();
         for span in spans {
-            let found: BTreeSet<PathBuf> = span
-                .dirs
-                .iter()
-                .filter(|d| d.is_dir())
-                .filter_map(|d| self.root_of(d))
-                .collect();
-            for root in found {
-                roots.entry(root).or_default().push(span);
+            // Each worktree's window starts at the first command in any folder of it.
+            let mut found: BTreeMap<PathBuf, OffsetDateTime> = BTreeMap::new();
+            for (dir, &from) in span.dirs.iter().filter(|(d, _)| d.is_dir()) {
+                if let Some(root) = self.root_of(dir) {
+                    let first = found.entry(root).or_insert(from);
+                    *first = from.min(*first);
+                }
+            }
+            for (root, from) in found {
+                roots.entry(root).or_default().push(from..=span.to);
             }
         }
         for (root, spans) in roots {
@@ -536,6 +539,25 @@ mod tests {
         assert_eq!(roots(&lists, "s1"), [a, c]);
         let text = std::fs::read_to_string(log.path("s1")).unwrap();
         assert_eq!(text.matches("worktree_listed").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn a_change_before_the_first_command_in_a_worktree_does_not_list_it() {
+        let log = Log::new();
+        let (a, b) = (log.repo("a"), log.repo("b"));
+        let turn = TurnAt::new();
+        let later = TurnAt(turn.0 + Duration::from_secs(100));
+        turn.command(&log, "s1", &b, "make");
+        // Both written between the two commands: `a` by the user, `b` by its command.
+        turn.write(&a.join("user"), 50);
+        turn.write(&b.join("new"), 50);
+        later.command(&log, "s1", &a, "ls");
+        // A later command in `b` does not move the start of its window.
+        later.command(&log, "s1", &b, "ls");
+        turn.event(&log, "s1", 200, "Stop");
+        let mut lists = Worktrees::default();
+        log.read(&mut lists, "s1", 1);
+        assert_eq!(roots(&lists, "s1"), [b]);
     }
 
     #[test]
