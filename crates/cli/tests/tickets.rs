@@ -356,3 +356,22 @@ fn bench_ready_json_on_2000_tickets() {
     println!("kiln ready --json, 2000 tickets: cold {cold:?}, warm best of 5 {best} ms");
     assert!(best < 300, "warm run took {best} ms");
 }
+
+#[test]
+fn ac_ticks_and_unticks_one_criterion() {
+    let e = Env::new();
+    let body = "## Acceptance criteria\n\n- [ ] a\n- [ ] b\n- [ ] c\n";
+    e.ok(&["create", "First", "--body", body]);
+    let path = e.ws().join("tickets").join("kiln-1.md");
+    let before = fs::read_to_string(&path).unwrap();
+    let ticked = before.replace("[ ] b", "[x] b");
+
+    assert_eq!(e.ok(&["ac", "kiln-1", "2"]).trim(), "kiln-1");
+    assert_eq!(fs::read_to_string(&path).unwrap(), ticked);
+    e.ok(&["ac", "kiln-1", "2"]);
+    assert_eq!(e.code(&["ac", "kiln-1", "4"]), 1);
+    assert_eq!(e.code(&["ac", "kiln-9", "1"]), 2);
+    assert_eq!(fs::read_to_string(&path).unwrap(), ticked);
+    e.ok(&["ac", "kiln-1", "2", "--undo"]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+}
