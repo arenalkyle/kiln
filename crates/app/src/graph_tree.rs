@@ -217,7 +217,7 @@ pub fn icon(node: &Node) -> &'static str {
     match node.status {
         Status::NotStarted if !node.blockers.is_empty() => "icons/lock.svg",
         Status::NotStarted => "icons/circle.svg",
-        Status::Working => "icons/asterisk.svg",
+        Status::Working => crate::assets::WORKING_ICON,
         Status::NeedsYou => "icons/hand.svg",
         Status::Review => "icons/git-pull-request.svg",
         Status::Failed => "icons/close.svg",

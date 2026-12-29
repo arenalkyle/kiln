@@ -29,8 +29,20 @@ const ICONS: &[(&str, &str)] = &[
         ),
     ),
     (
-        "icons/asterisk.svg",
-        icon!(r#"<path d="M12 6v12"/><path d="M17.2 9 6.8 15"/><path d="m6.8 9 10.4 6"/>"#),
+        "icons/ghost.svg",
+        icon!(
+            r#"<path d="M15 10v1"/><path d="M7.528 20.472a1.6 1.6 0 0 1 2.277 0l1.057 1.056a1.6 1.6 0 0 0 2.276 0l1.057-1.056a1.6 1.6 0 0 1 2.277 0l1.114 1.114a1.4 1.4 0 0 0 2.414-1V10a8 8 0 0 0-16 0v10.586a1.4 1.4 0 0 0 2.414 1z"/><path d="M9 10v1"/>"#
+        ),
+    ),
+    (
+        "icons/sparkle.svg",
+        icon!(
+            r#"<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/>"#
+        ),
+    ),
+    (
+        "icons/loader-circle.svg",
+        icon!(r#"<path d="M21 12a9 9 0 1 1-6.219-8.56"/>"#),
     ),
     (
         "icons/file.svg",
@@ -223,6 +235,13 @@ const ICONS: &[(&str, &str)] = &[
 /// The app icon, shown on the empty and first-run screens.
 pub const LOGO: &str = "logo/kiln.png";
 
+/// Ghosts: the title bar button.
+pub const GHOST_ICON: &str = "icons/ghost.svg";
+/// Claude: the Session bar and the Claude start button.
+pub const CLAUDE_ICON: &str = "icons/sparkle.svg";
+/// A working Ticket or Claude in the Ghosts Tree.
+pub const WORKING_ICON: &str = "icons/loader-circle.svg";
+
 pub struct Assets;
 
 impl AssetSource for Assets {
@@ -282,5 +301,16 @@ mod tests {
             let path = format!("icons/{path}.svg");
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");
         }
+    }
+
+    #[test]
+    fn ghosts_claude_and_working_have_their_own_icons() {
+        let icons = [GHOST_ICON, CLAUDE_ICON, WORKING_ICON];
+        for (i, path) in icons.iter().enumerate() {
+            assert_ne!(*path, "icons/asterisk.svg");
+            assert!(Assets.load(path).unwrap().is_some(), "{path}");
+            assert!(!icons[..i].contains(path), "{path} is shared");
+        }
+        assert!(Assets.load("icons/asterisk.svg").unwrap().is_none());
     }
 }
