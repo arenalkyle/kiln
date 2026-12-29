@@ -563,14 +563,15 @@ pub struct AcArgs {
     /// Untick it instead.
     #[arg(long)]
     undo: bool,
+    #[arg(long)]
+    json: bool,
 }
 
 /// Changes one character of the Ticket file, so the indexed fields stay as they are.
 pub fn ac(s: &Session, a: AcArgs) -> Result<()> {
     let target = s.resolve(&a.id)?;
     set_criterion(&s.ws, &target.path, a.n, !a.undo)?;
-    println!("{}", target.id);
-    Ok(())
+    print_after_write(s, &target, a.json)
 }
 
 #[derive(Args)]

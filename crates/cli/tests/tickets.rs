@@ -374,4 +374,10 @@ fn ac_ticks_and_unticks_one_criterion() {
     assert_eq!(fs::read_to_string(&path).unwrap(), ticked);
     e.ok(&["ac", "kiln-1", "2", "--undo"]);
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+    // `--json` prints the Ticket, in the shape of `show`.
+    let v = e.json(&["ac", "kiln-1", "2"]);
+    assert_eq!(v, e.json(&["show", "kiln-1"]));
+    assert!(v["body"].as_str().unwrap().contains("[x] b"), "{v}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), ticked);
 }
