@@ -53,6 +53,8 @@ pub(super) struct State {
     pub(super) fresh: Fresh,
     /// A start that waits for an account to be added.
     pub(super) held: Option<super::account::Held>,
+    /// `claude auth logout` of the first account runs.
+    pub(super) signing_out_first: bool,
 }
 
 impl TerminalArea {
@@ -241,7 +243,7 @@ impl TerminalArea {
             let old = p.old.clone();
             let open = self.restore.agents.values().any(|(s, _)| *s == new);
             if !open {
-                if self.starting == 0 {
+                if self.starting == 0 && !self.holds_start(&new) {
                     self.launching.fresh.pending.remove(at);
                 } else {
                     at += 1;

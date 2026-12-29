@@ -18,38 +18,38 @@ use crate::session_bar::{Launch, SessionBar};
 use crate::settings_view::SettingsView;
 use crate::terminal_area::TerminalArea;
 
-fn sign_in_first(h: &Harness) {
+pub(super) fn sign_in_first(h: &Harness) {
     fs::write(h.root.join("first").join("signed-in"), "in").expect("signed in");
 }
 
 /// How often the fake `claude` was told to sign out.
-fn sign_outs(h: &Harness) -> usize {
+pub(super) fn sign_outs(h: &Harness) -> usize {
     let calls = fs::read_to_string(h.root.join("bin").join("calls"));
     calls.map_or(0, |c| c.lines().count())
 }
 
-fn area(h: &Harness) -> Entity<TerminalArea> {
+pub(super) fn area(h: &Harness) -> Entity<TerminalArea> {
     h.view
         .read_with(&h.cx, |v, _| v.terminals().cloned())
         .expect("terminals")
 }
 
-fn terminals(h: &Harness) -> usize {
+pub(super) fn terminals(h: &Harness) -> usize {
     area(h).read_with(&h.cx, |a, _| a.windows().terminal_ids().len())
 }
 
-fn page(h: &Harness) -> Entity<SettingsView> {
+pub(super) fn page(h: &Harness) -> Entity<SettingsView> {
     h.view
         .read_with(&h.cx, |v, _| v.settings_view().cloned())
         .expect("settings view")
 }
 
-fn forget(h: &mut Harness, page: &Entity<SettingsView>) {
+pub(super) fn forget(h: &mut Harness, page: &Entity<SettingsView>) {
     h.cx.update(|cx| page.update(cx, |p, cx| p.forget_first_account(cx)));
     h.settle();
 }
 
-fn remove(h: &mut Harness, page: &Entity<SettingsView>, id: Option<&str>) {
+pub(super) fn remove(h: &mut Harness, page: &Entity<SettingsView>, id: Option<&str>) {
     h.update(|window, cx| {
         page.update(cx, |p, cx| {
             p.ask_remove_account(id, cx);
@@ -58,11 +58,11 @@ fn remove(h: &mut Harness, page: &Entity<SettingsView>, id: Option<&str>) {
     });
 }
 
-fn bring_back(h: &mut Harness, page: &Entity<SettingsView>) {
+pub(super) fn bring_back(h: &mut Harness, page: &Entity<SettingsView>) {
     h.update(|window, cx| page.update(cx, |p, cx| p.add_first_account(window, cx)));
 }
 
-fn start(h: &mut Harness) {
+pub(super) fn start(h: &mut Harness) {
     let area = area(h);
     h.update(|_, cx| {
         area.update(cx, |a, cx| {
@@ -88,7 +88,9 @@ fn a_signed_in_first_account_is_coloured_and_removed_by_signing_out() {
     assert_eq!(rows(&mut h, &page)[0].colour, "pink");
 
     remove(&mut h, &page, None);
-    h.wait_for("the row to go", |h| rows(h, &page).is_empty());
+    h.wait_for("the row to go", |h| {
+        rows(h, &page).is_empty() && !area(h).read_with(&h.cx, |a, _| a.signing_out_first())
+    });
     assert!(saved(&h).first_account_removed);
     assert_eq!(sign_outs(&h), 1);
     let memory = fs::read_to_string(h.root.join("first").join("CLAUDE.md"));
@@ -162,7 +164,9 @@ fn the_first_account_comes_back_as_it_was_and_signs_in_only_when_signed_out() {
     assert_eq!(rows(&mut h, &page)[0].colour, "pink");
 
     remove(&mut h, &page, None);
-    h.wait_for("the row to go", |h| rows(h, &page).is_empty());
+    h.wait_for("the row to go", |h| {
+        rows(h, &page).is_empty() && !area(h).read_with(&h.cx, |a, _| a.signing_out_first())
+    });
     bring_back(&mut h, &page);
     h.wait_for("the failure", |h| {
         h.cx.update(|cx| page.read(cx).account_message().is_some())

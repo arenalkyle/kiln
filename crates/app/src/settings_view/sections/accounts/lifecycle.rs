@@ -37,33 +37,35 @@ impl SettingsView {
         }
         match id {
             Some(id) => self.remove_further(id, window, cx),
-            None => self.remove_first(window, cx),
+            None => self.remove_first(cx),
         }
     }
 
-    fn remove_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Saved as removed first, so that nothing starts on the account while `claude auth logout`
+    /// runs. The terminals own that job: the page may close before it ends.
+    fn remove_first(&mut self, cx: &mut Context<Self>) {
         let Some(first) = self.first_account() else {
             self.accounts.message = Some("There is no home folder.".to_owned());
             return;
         };
+        let Some(area) = self.accounts.area.as_ref().and_then(|a| a.upgrade()) else {
+            return;
+        };
         self.accounts.message = None;
-        let (turn, program) = (self.hold_page(first.clone()), self.claude());
-        let job = cx.background_spawn(async move { accounts::sign_out_first(&program, &first) });
-        cx.spawn_in(window, async move |this, cx| {
-            let signed_out = job.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.accounts.pending.as_ref().map(|p| p.turn) != Some(turn) {
-                    return;
-                }
-                this.accounts.pending = None;
-                match signed_out {
-                    Ok(()) => this.drop_first(cx),
-                    Err(e) => this.accounts.message = Some(format!("Could not sign out: {e}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        let program = self.claude();
+        if self.drop_first(cx) {
+            area.update(cx, |a, cx| a.sign_out_first(program, first, cx));
+        }
+    }
+
+    /// The sign-out of the first account failed, and it is on the list again.
+    pub(crate) fn first_sign_out_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        for kept in [&mut self.settings, &mut self.baseline] {
+            kept.first_account_removed = false;
+        }
+        self.accounts.message = Some(message);
+        self.check_login(None, cx);
+        cx.notify();
     }
 
     /// Takes the first account off Kiln's list and leaves its login as it is.
@@ -76,10 +78,12 @@ impl SettingsView {
         }
     }
 
-    fn drop_first(&mut self, cx: &mut Context<Self>) {
-        if self.change_accounts(|s| s.first_account_removed = true, cx) {
+    fn drop_first(&mut self, cx: &mut Context<Self>) -> bool {
+        let dropped = self.change_accounts(|s| s.first_account_removed = true, cx);
+        if dropped {
             self.accounts.logins.remove(&None);
         }
+        dropped
     }
 
     /// Keeps the page from starting anything else until the returned turn is answered.
@@ -166,6 +170,12 @@ impl SettingsView {
     /// Brings the first account back, signing in only when it is signed out.
     pub fn add_first_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.accounts.pending.is_some() {
+            return;
+        }
+        let area = self.accounts.area.as_ref().and_then(|a| a.upgrade());
+        if area.is_some_and(|a| a.read(cx).signing_out_first()) {
+            self.accounts.message = Some("The main account is still being signed out.".to_owned());
+            cx.notify();
             return;
         }
         self.accounts.adding = false;

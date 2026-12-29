@@ -14,6 +14,8 @@ This amends ADR-0019. The rest stands.
 - Kiln never deletes that folder or anything in it. It stays the source of the shared files.
 - `settings.toml` records that the account is removed, and its colour. Adding it again brings it back.
 - While it is removed, work that would use it uses the first added account. With no account, Kiln asks for a sign-in.
+- A conversation is only used with the account it was made on. A Session or Ghost with one of the removed account waits until that account is added again.
+- Kiln records the account as removed before it signs out, so that nothing starts on it meanwhile, and takes that back when signing out fails.
 
 ## Considered options
 

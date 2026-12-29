@@ -1,6 +1,8 @@
 //! The accounts of the terminals, and holding a Claude start until there is one (ADR-0031).
 
 use gpui::Hsla;
+use kiln_core::Settings;
+use kiln_core::accounts::{self, First};
 use kiln_core::session::{SessionId, is_claude, split_command};
 use kiln_core::settings::Account;
 use kiln_core::usage::{Limits, UsageReport};
@@ -74,6 +76,59 @@ impl TerminalArea {
         };
         (held.run)(self, cx);
         true
+    }
+
+    /// Signs the first account out; it is already saved as removed. A failure takes that back,
+    /// also when the Settings page is closed by then.
+    pub(crate) fn sign_out_first(&mut self, program: String, first: First, cx: &mut Context<Self>) {
+        self.launching.signing_out_first = true;
+        let dirs = self.dirs.clone();
+        let job = cx.background_spawn(async move {
+            let why = accounts::sign_out_first(&program, &first).err()?;
+            let back = Settings::load_from(&dirs).and_then(|mut s| {
+                s.first_account_removed = false;
+                s.save_to(&dirs)
+            });
+            Some((why.to_string(), back.map_err(|e| e.to_string())))
+        });
+        cx.spawn(async move |this, cx| {
+            let failed = job.await;
+            let _ = this.update(cx, |a, cx| a.first_signed_out(failed, cx));
+        })
+        .detach();
+    }
+
+    fn first_signed_out(
+        &mut self,
+        failed: Option<(String, Result<(), String>)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.launching.signing_out_first = false;
+        cx.notify();
+        let Some((why, back)) = failed else {
+            return;
+        };
+        let mut message = format!("Could not sign out: {why}");
+        match back {
+            Ok(()) => {
+                if let Some((_, settings)) = &mut self.context {
+                    settings.first_account_removed = false;
+                }
+                cx.emit(AreaEvent::FirstAccountBack(message.clone()));
+            }
+            Err(e) => message = format!("{message}. It stays off the list: {e}"),
+        }
+        self.set_notice(message, cx);
+    }
+
+    pub(crate) fn signing_out_first(&self) -> bool {
+        self.launching.signing_out_first
+    }
+
+    /// Whether what waits for an account was promised the Session `id`.
+    pub(super) fn holds_start(&self, id: &str) -> bool {
+        let held = self.launching.held.as_ref().and_then(|h| h.id.as_ref());
+        held.is_some_and(|held| held.as_str() == id)
     }
 
     /// Forgets what waited for an account, and what was noted about it.

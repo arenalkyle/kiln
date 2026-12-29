@@ -30,6 +30,7 @@ use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::app::{AppView, ScreenKind};
 
+mod account_jobs;
 mod account_removal;
 mod account_shells;
 mod accounts;

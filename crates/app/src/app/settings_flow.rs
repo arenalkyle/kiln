@@ -133,6 +133,13 @@ impl AppView {
         cx.notify();
     }
 
+    pub(super) fn first_account_back(&mut self, why: &str, cx: &mut Context<Self>) {
+        self.settings.first_account_removed = false;
+        if let Some(page) = &self.settings_view {
+            page.update(cx, |p, cx| p.first_sign_out_failed(why.to_owned(), cx));
+        }
+    }
+
     /// Offers to add an account in Settings: a Claude start waits for one.
     pub(super) fn ask_for_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_main(cx);

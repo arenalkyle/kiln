@@ -26,6 +26,8 @@ pub enum AreaEvent {
     OpenStartBox(WindowId),
     /// A Claude start waits for an account: Settings is to offer Add account.
     AddAccount,
+    /// The first account's sign-out failed: it is on the list again, and why.
+    FirstAccountBack(String),
     /// The usage lines have new numbers.
     UsageRead,
     /// Open the card panel on this card.
