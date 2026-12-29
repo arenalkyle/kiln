@@ -30,5 +30,6 @@ The diff sidebar shows the repositories of all open terminals. ADR-0005 defines 
 - Only the newest 100 HEAD reflog entries are read.
 - `git -C <dir>`, `cd ~/x` and `cd $VAR` are not followed to their folder.
 - An old deletion counts when anything else gives its folder a new time in the window, such as build output. It does not count when another Session's edit tool wrote in that folder then, also if this Session's command deleted the file.
+- It also still counts when another Session's write creates a new subfolder in that folder during the turn, which can list an unchanged worktree.
 - An edit or a command on a Windows network path (`\\server\share\...`) is not listed.
 - Commits disappear from the diff once the base branch has them.
