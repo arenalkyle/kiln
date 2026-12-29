@@ -546,7 +546,9 @@ impl<'a> Retro<'a> {
                 .iter()
                 .find(|s| s.id == id)
                 .and_then(|s| s.account.as_deref());
-            if let Err(e) = score::further_account(self.settings, account) {
+            let usable = crate::accounts::serving(self.settings, account)
+                .and_then(|id| score::further_account(self.settings, id.as_deref()).map(drop));
+            if let Err(e) = usable {
                 run.stopped = Some(e.to_string());
                 continue;
             }

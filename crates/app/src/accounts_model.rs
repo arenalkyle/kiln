@@ -2,10 +2,10 @@
 //! a row says, new ids, and when an account may be removed.
 
 use gpui::{Hsla, hsla};
-use kiln_core::Settings;
-use kiln_core::accounts::Status;
+use kiln_core::accounts::{First, Status};
 use kiln_core::session::{SessionRecord, SessionState, split_command};
 use kiln_core::settings::Account;
+use kiln_core::{Dirs, Settings};
 
 /// The command that signs in when the agent command is not Claude Code.
 #[cfg(not(test))]
@@ -65,10 +65,31 @@ pub fn program(agent_command: &str) -> String {
         .unwrap_or_else(|| CLAUDE.to_owned())
 }
 
-/// Whether a Session of the account `id` runs in this Kiln.
-pub fn runs_in(sessions: &[SessionRecord], id: &str, own_pid: u32) -> bool {
+/// Takes what the Accounts section writes without Save from `saved`.
+pub fn keep_accounts(kept: &mut Settings, saved: &Settings) {
+    kept.accounts.clone_from(&saved.accounts);
+    kept.folder_accounts.clone_from(&saved.folder_accounts);
+    kept.first_account_name
+        .clone_from(&saved.first_account_name);
+    kept.first_account_colour
+        .clone_from(&saved.first_account_colour);
+    kept.first_account_removed = saved.first_account_removed;
+}
+
+/// The user's own account, never the folder of a further one. Tests name their own folder
+/// instead: none may reach the user's, least of all to sign it out.
+pub fn users_first(dirs: &Dirs, settings: Option<&Settings>) -> Option<First> {
+    if cfg!(test) {
+        return None;
+    }
+    let further = settings.map(|s| s.accounts.as_slice()).unwrap_or_default();
+    First::of_user(dirs, further, |k| std::env::var_os(k))
+}
+
+/// Whether a Session of the account `id` (`None` is the first) runs in this Kiln.
+pub fn runs_in(sessions: &[SessionRecord], id: Option<&str>, own_pid: u32) -> bool {
     sessions.iter().any(|s| {
-        s.account.as_deref() == Some(id)
+        s.account.as_deref() == id
             && s.state != SessionState::Ended
             && s.pid.is_none_or(|p| p == own_pid)
     })
@@ -397,9 +418,17 @@ mod tests {
             session("b", SessionState::Running, Some(1)),
             session("c", SessionState::Starting, Some(2)),
         ];
-        assert!(!runs_in(&sessions, "a", 1));
-        assert!(runs_in(&sessions, "b", 1));
-        assert!(!runs_in(&sessions, "c", 1), "another run's");
+        assert!(!runs_in(&sessions, Some("a"), 1));
+        assert!(runs_in(&sessions, Some("b"), 1));
+        assert!(!runs_in(&sessions, Some("c"), 1), "another run's");
+        assert!(!runs_in(&sessions, None, 1));
+        let first = SessionRecord {
+            account: None,
+            state: SessionState::Running,
+            pid: Some(1),
+            ..record()
+        };
+        assert!(runs_in(&[first], None, 1), "the first account");
     }
 
     fn record() -> SessionRecord {

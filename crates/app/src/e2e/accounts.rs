@@ -15,7 +15,8 @@ use crate::settings_view::SettingsView;
 
 const SIGNED_IN: &str = "a@example.com · Max plan · Signed in";
 
-/// What `claude auth login` of the fake does.
+/// What `claude auth login` of the fake does. Its `auth logout` adds a line to `calls` beside it,
+/// and fails while a file `fail-logout` is there or no config folder is named.
 enum SignIn {
     Succeeds,
     Fails,
@@ -44,6 +45,9 @@ fn fake_claude(h: &Harness, login: SignIn) -> PathBuf {
              :out\r\n\
              echo {{\"loggedIn\":false}}\r\nexit /b 1\r\n\
              :logout\r\n\
+             if not defined CLAUDE_CONFIG_DIR exit /b 1\r\n\
+             if exist \"%~dp0fail-logout\" exit /b 1\r\n\
+             echo logout>> \"%~dp0calls\"\r\n\
              del \"%CLAUDE_CONFIG_DIR%\\signed-in\"\r\n"
         );
         ("claude.cmd", script)
@@ -58,7 +62,10 @@ fn fake_claude(h: &Harness, login: SignIn) -> PathBuf {
              status) if [ -f \"$CLAUDE_CONFIG_DIR/signed-in\" ]; then\n\
              echo '{{\"loggedIn\":true,\"email\":\"a@example.com\",\"subscriptionType\":\"max\"}}'\n\
              else echo '{{\"loggedIn\":false}}'; exit 1; fi ;;\n\
-             logout) rm \"$CLAUDE_CONFIG_DIR/signed-in\" ;;\n\
+             logout) [ -n \"$CLAUDE_CONFIG_DIR\" ] || exit 1\n\
+             [ -f \"$(dirname \"$0\")/fail-logout\" ] && exit 1\n\
+             echo logout >> \"$(dirname \"$0\")/calls\"\n\
+             rm \"$CLAUDE_CONFIG_DIR/signed-in\" ;;\n\
              login) {login} ;;\nesac\n"
         );
         ("claude", script)

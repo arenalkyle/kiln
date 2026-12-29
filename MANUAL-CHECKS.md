@@ -755,6 +755,7 @@ Needs a second real Claude login.
 1. **Cancel.** Add account, then Cancel while the browser is open. Pass: no new row, and nothing under `accounts` in Kiln's local data folder.
 2. **Sign in again** on the second account. Pass: the row shows the email again, and `/status` in a new Session of it agrees.
 3. **Remove.** With a Session of the account running, Remove is off. After it ends, remove. Pass: the row and its folder are gone, and your own `claude` is still signed in with its skills in place (on macOS also: no keychain entry for that folder is left).
+4. **Sign out your own login (Windows, macOS and Linux; unverified).** Copy the file list of `~/.claude`, then remove the main account with the sign-out. Pass: `claude` in a terminal outside Kiln asks to sign in; no file of `~/.claude` is gone apart from the credentials file; on macOS, note which keychain entry is left. Add it again: the sign-in works and your settings and conversations are there.
 
 ## 45.2 Narrow Session bar
 

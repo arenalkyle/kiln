@@ -445,7 +445,16 @@ pub fn prepare_session_opts(
         )));
     }
     let id = opts.id.clone().unwrap_or_else(SessionId::generate);
-    let account = opts.account.as_deref().filter(|a| !a.is_empty());
+    let picked = opts.account.as_deref().filter(|a| !a.is_empty());
+    let served = match claude {
+        true => accounts::serving(settings, picked)?,
+        false => picked.map(str::to_owned),
+    };
+    // A resumed conversation is in the folder of the account it was started on.
+    let account = match opts.resume {
+        Some(_) => picked,
+        None => served.as_deref(),
+    };
     let (folder, notices) = match account {
         Some(account) => {
             let (folder, notices) =

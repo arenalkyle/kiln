@@ -1225,6 +1225,8 @@ impl Director {
                     }
                 }
                 None => {
+                    // The account of a run taken before the first one was removed.
+                    run.account = crate::accounts::serving(settings, run.account.as_deref())?;
                     let conversation = new_conversation_id()?;
                     run.launching = Some(conversation.clone());
                     Prompt::Named {

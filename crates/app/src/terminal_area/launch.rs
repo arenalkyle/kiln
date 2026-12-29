@@ -4,7 +4,7 @@ use gpui::{Hsla, Task};
 use kiln_core::fresh::{self, Reason};
 use kiln_core::session::{account_of, split_command};
 
-use crate::accounts_model::colour;
+use crate::accounts_model::{colour, users_first};
 use crate::start_box::account_label;
 
 use super::*;
@@ -740,7 +740,7 @@ impl TerminalArea {
     pub(crate) fn first_account(&self) -> Option<accounts::First> {
         self.first_account
             .clone()
-            .or_else(|| accounts::First::from_env(|k| std::env::var_os(k)))
+            .or_else(|| users_first(&self.dirs, self.context.as_ref().map(|c| &c.1)))
     }
 
     /// Stands in for the user's own Claude folder in tests.

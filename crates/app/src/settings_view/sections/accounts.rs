@@ -16,8 +16,8 @@ use kiln_core::accounts::{self, AccountName, First, SignIn, share};
 use kiln_core::settings::Account;
 
 use crate::accounts_model::{
-    COLOURS, Login, Row, RowState, colour, free_colour, new_id, program, put_back, removal_text,
-    row, runs_in, take_out,
+    COLOURS, Login, Row, RowState, colour, free_colour, keep_accounts, new_id, program, put_back,
+    removal_text, row, runs_in, take_out, users_first,
 };
 use crate::settings_view::registry::{Control, Part, Section, Setting};
 use crate::settings_view::{SettingsEvent, SettingsView};
@@ -59,6 +59,20 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             "First account name",
             "The name shown for your own login.",
             "None",
+            Part::Text,
+        ),
+        Setting::hidden(
+            "first_account_colour",
+            "First account colour",
+            "The colour of your own login.",
+            "None",
+            Part::Text,
+        ),
+        Setting::hidden(
+            "first_account_removed",
+            "First account removed",
+            "Your own login is off Kiln's list.",
+            "Off",
             Part::Text,
         ),
     ],
@@ -203,7 +217,7 @@ impl SettingsView {
 
     pub(in crate::settings_view) fn first_account(&mut self) -> Option<First> {
         if self.accounts.first.is_none() {
-            self.accounts.first = First::from_env(|k| std::env::var_os(k));
+            self.accounts.first = users_first(&self.dirs, Some(&self.settings));
         }
         self.accounts.first.clone()
     }
@@ -270,7 +284,7 @@ impl SettingsView {
             .area
             .as_ref()
             .and_then(WeakEntity::upgrade)
-            .is_some_and(|area| runs_in(area.read(cx).sessions(), id, std::process::id()))
+            .is_some_and(|area| runs_in(area.read(cx).sessions(), Some(id), std::process::id()))
     }
 
     /// Writes a change of the accounts into the settings file as it is by then, apart from what
@@ -288,14 +302,14 @@ impl SettingsView {
         match saved {
             Ok(s) => {
                 for kept in [&mut self.settings, &mut self.baseline] {
-                    kept.accounts.clone_from(&s.accounts);
-                    kept.folder_accounts.clone_from(&s.folder_accounts);
-                    kept.first_account_name.clone_from(&s.first_account_name);
+                    keep_accounts(kept, &s);
                 }
                 cx.emit(SettingsEvent::AccountsChanged {
                     accounts: s.accounts,
                     folder_accounts: s.folder_accounts,
                     first_account_name: s.first_account_name,
+                    first_account_colour: s.first_account_colour,
+                    first_account_removed: s.first_account_removed,
                 });
                 cx.notify();
                 true

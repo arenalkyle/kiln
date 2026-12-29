@@ -111,10 +111,16 @@ impl AppView {
                     accounts,
                     folder_accounts,
                     first_account_name,
+                    first_account_colour,
+                    first_account_removed,
                 } => {
                     this.settings
                         .first_account_name
                         .clone_from(first_account_name);
+                    this.settings
+                        .first_account_colour
+                        .clone_from(first_account_colour);
+                    this.settings.first_account_removed = *first_account_removed;
                     this.accounts_changed(accounts.clone(), folder_accounts.clone(), cx);
                 }
             },

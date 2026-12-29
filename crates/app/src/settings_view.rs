@@ -36,6 +36,8 @@ pub enum SettingsEvent {
         accounts: Vec<kiln_core::settings::Account>,
         folder_accounts: std::collections::BTreeMap<String, String>,
         first_account_name: String,
+        first_account_colour: String,
+        first_account_removed: bool,
     },
 }
 
