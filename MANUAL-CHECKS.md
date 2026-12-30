@@ -956,3 +956,15 @@ Needs a real Claude Code Session in a pane that is not yet full. Watch that the 
 - [ ] **Live streaming.** Ask for a long answer. The text grows from the top with the spinner line last, and the box stays on the bottom edge until the pane is full.
 - [ ] **Live questions.** Make Claude ask a question and ask for a permission. Each sits on the bottom edge, and answering it by key and by mouse reaches the option under the pointer.
 - [ ] **Pointing.** Select across the empty rows and copy, Ctrl+click (Cmd+click) a path below them and a character of the prompt. Each hits the row under the pointer, and the copy has no extra blank lines.
+
+## Full output with folding (R-B1, R-B6, R-B7)
+
+Ships switched off until tried (ADR-0034). Turn on **Settings > Claude > Full output with folding**, then start a new Claude Session.
+
+- [ ] **Fold and open.** Have Claude run a command with long output. It shows a few rows and "… +N lines"; a click opens only that part, a second folds it. Answers, edits and permission prompts are whole.
+- [ ] **Box.** Open a part taller than the pane. The wheel moves the box, then the conversation; dragging its lower edge resizes it.
+- [ ] **While streaming.** Watch a long answer and a running command for flicker, with a real model, on each OS.
+
+## Ghosts panel header (R-J1)
+
+- [ ] **By eye.** Open the Ghosts panel at its usual width and at its narrowest. The two rows start at one left edge and nothing overlaps.
