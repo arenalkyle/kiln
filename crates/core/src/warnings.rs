@@ -243,7 +243,7 @@ pub(crate) fn destructive(parts: &[Part], at: usize, dir: &str, shell: Shell) ->
         || part.piped
         || (kind != Destructive::Git
             && (part.substituted_pipe || parts[..at].iter().any(|p| p.next == Some(Op::Pipe))))
-        || (kind == Destructive::Files && part.unclear);
+        || (kind == Destructive::Files && !plain_deletion(words, part.unclear, false));
     Some(Found {
         kind,
         command,
@@ -251,6 +251,24 @@ pub(crate) fn destructive(parts: &[Part], at: usize, dir: &str, shell: Shell) ->
         whole,
         affected,
     })
+}
+
+/// Whether the words of a file deletion tell what it deletes, wherever it is run: they are not
+/// `unclear`, none is a `.` or `..` path, and a `find` names where to look, unless a typed
+/// wildcard (`starred`) stands for it. What is offered and what a saved pattern may hide by its
+/// words are both decided here.
+pub(crate) fn plain_deletion(words: &[String], unclear: bool, starred: bool) -> bool {
+    let Some((name, args)) = words.split_first() else {
+        return false;
+    };
+    let dotted = |word: &String| {
+        let value = word.strip_prefix('-').and_then(|flag| flag.split_once(':'));
+        let path = value.map_or(word.as_str(), |v| v.1).replace('\\', "/");
+        let drive = path.get(1..3) == Some(":/");
+        !drive && !path.starts_with(['/', '~']) && path.split('/').any(|s| s == "." || s == "..")
+    };
+    let nowhere = !starred && program(name) == "find" && starting_points(args).is_empty();
+    !unclear && !nowhere && !args.iter().any(dotted)
 }
 
 /// The command `xargs` runs.
@@ -418,17 +436,21 @@ fn find_targets(args: &[String]) -> Option<Vec<String>> {
     if !runs_rm && !args.iter().any(|a| a == "-delete") {
         return None;
     }
-    let targets: Vec<String> = args
-        .iter()
-        .skip_while(|a| matches!(a.as_str(), "-H" | "-L" | "-P"))
-        .take_while(|a| !a.starts_with(['-', '!', '(']))
-        .cloned()
-        .collect();
+    let targets = starting_points(args);
     Some(if targets.is_empty() {
         vec![".".to_owned()]
     } else {
         targets
     })
+}
+
+/// The folders a `find` names to look in.
+fn starting_points(args: &[String]) -> Vec<String> {
+    args.iter()
+        .skip_while(|a| matches!(a.as_str(), "-H" | "-L" | "-P"))
+        .take_while(|a| !a.starts_with(['-', '!', '(']))
+        .cloned()
+        .collect()
 }
 
 /// The targets of a recursive removal; `None` when it is not one.

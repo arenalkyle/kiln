@@ -3,8 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::shellcmd::program;
-use crate::warnings::{FILE_DELETERS, GIT_VALUED};
+use crate::shellcmd::{Shell, parts, program};
+use crate::warnings::{FILE_DELETERS, GIT_VALUED, plain_deletion};
 
 /// Why [`check`] refuses a pattern.
 pub const NO_PROGRAM: &str = "Start with the name of a program";
@@ -240,23 +240,35 @@ fn deletes_files(words: &[String]) -> bool {
         .is_some_and(|w| FILE_DELETERS.contains(&program(w).as_str()))
 }
 
-/// Whether double quotes in `pattern` hold a `~`, `*`, `?` or `[`, which unquoted words keep.
-fn quotes_special(pattern: &str) -> bool {
-    let mut quoted = false;
+/// Whether a shell reads `pattern` as one plain deletion, so that its words mean what a
+/// command's words do. A `*` on its own is the typed wildcard. `'` and `\"` are text to a
+/// pattern, so they are no quotes here.
+fn is_plain_deletion(pattern: &str) -> bool {
+    let kept: Vec<&str> = pattern.split(' ').filter(|w| *w != "*").collect();
+    let starred = kept.len() < pattern.split(' ').count();
+    let mut text = String::new();
     let mut slashes = 0;
-    for c in pattern.chars() {
-        if c == '"' && slashes % 2 == 0 {
-            quoted = !quoted;
-        } else if quoted && "~*?[".contains(c) {
-            return true;
+    for c in kept.join(" ").chars() {
+        // After an odd number of backslashes a quote is one of the word's characters.
+        if c == '"' && slashes % 2 == 1 {
+            text.pop();
+            text.push('x');
+        } else if c == '\'' {
+            text.push('x');
+        } else {
+            text.push(DROPPED.iter().find(|d| d.1 == c).map_or(c, |d| d.0));
         }
         slashes = if c == '\\' { slashes + 1 } else { 0 };
     }
-    false
+    [Shell::Posix, Shell::PowerShell].into_iter().any(|shell| {
+        matches!(parts(&text, shell).as_slice(),
+            [part] if plain_deletion(&part.words, part.unclear, starred))
+    })
 }
 
 /// Whether `pattern` matches the words of one part of a command, as run or without the options
-/// before the subcommand. Words kept whole are matched only by the whole command.
+/// before the subcommand. Words kept whole are matched only by the whole command, and a file
+/// deletion's words only by a pattern that is itself a plain deletion.
 pub fn matches(pattern: &str, words: &[String]) -> bool {
     let Ok(trimmed) = check(pattern) else {
         return false;
@@ -264,8 +276,9 @@ pub fn matches(pattern: &str, words: &[String]) -> bool {
     if let Some(command) = whole_command(words) {
         return trimmed == written_command(command);
     }
-    // The pattern of a quoted deletion stays apart from the unquoted one.
-    if deletes_files(words) && quotes_special(trimmed) {
+    // Read as words, empty quotes vanish and a wildcard widens: any other pattern of a deletion
+    // hides its own whole command only.
+    if deletes_files(words) && !is_plain_deletion(trimmed) {
         return false;
     }
     let mut pattern = tokens(pattern);
@@ -296,7 +309,6 @@ pub fn propose(words: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shellcmd::{Shell, parts};
     use crate::warnings::destructive;
 
     fn words(command: &str) -> Vec<String> {
@@ -408,7 +420,7 @@ mod tests {
         }
     }
 
-    const LOOKALIKES: [(&str, &str, Shell); 20] = {
+    const LOOKALIKES: [(&str, &str, Shell); 59] = {
         use Shell::{Posix, PowerShell};
         [
             (r#"rm -rf "my dir"/*"#, r#"rm -rf "my dir/*""#, Posix),
@@ -456,8 +468,114 @@ mod tests {
                 "$d='/'; Remove-Item -Recurse $d",
                 PowerShell,
             ),
+            // Quotes that vanish from a pattern, and paths relative to where it is run.
+            (r#"rm -rf ""*"#, "rm -rf /", Posix),
+            (r#"rm -rf ""*"#, "rm -rf ~", Posix),
+            (r#"rm -rf ""*"#, "rm -rf src", Posix),
+            (r#"rm -rf *"""#, "rm -rf /", Posix),
+            (r#"rm -rf *"""#, "rm -rf ~", Posix),
+            (r#"rm -rf *"""#, "rm -rf src", Posix),
+            (r#"rm -rf ""~"#, "rm -rf ~", Posix),
+            (r#"rm -rf ~"""#, "rm -rf ~", Posix),
+            (r#"rm -rf ""~/src"#, "rm -rf ~/src", Posix),
+            (r#"rm -rf ~""/src"#, "rm -rf ~/src", Posix),
+            (r#"rm -rf s""*"#, "rm -rf src", Posix),
+            (
+                r#"Remove-Item -Recurse ""~"#,
+                "Remove-Item -Recurse ~",
+                PowerShell,
+            ),
+            ("rm -rf ''*", "rm -rf /", Posix),
+            ("rm -rf ''*", "rm -rf ~", Posix),
+            ("rm -rf ''*", "rm -rf src", Posix),
+            ("rm -rf *''", "rm -rf /", Posix),
+            ("rm -rf *''", "rm -rf ~", Posix),
+            ("rm -rf *''", "rm -rf src", Posix),
+            ("rm -rf ''~/src", "rm -rf ~/src", Posix),
+            ("rm -rf ~''/src", "rm -rf ~/src", Posix),
+            ("rm -rf s''*", "rm -rf src", Posix),
+            (
+                "Remove-Item -Recurse ''~",
+                "Remove-Item -Recurse ~",
+                PowerShell,
+            ),
+            ("find . -delete", "cd /; find . -delete", Posix),
+            ("cd build; find . -delete", "cd /; find . -delete", Posix),
+            ("find -delete", "cd /; find -delete", Posix),
+            ("cd build; find -delete", "cd /; find -delete", Posix),
+            ("find ./ -delete", "cd /; find ./ -delete", Posix),
+            ("cd build; find ./ -delete", "cd /; find ./ -delete", Posix),
+            ("rm -rf .", "cd /; rm -rf .", Posix),
+            ("cd build; rm -rf .", "cd /; rm -rf .", Posix),
+            ("rm -rf ./", "cd /; rm -rf ./", Posix),
+            ("cd build; rm -rf ./", "cd /; rm -rf ./", Posix),
+            ("rm -rf ..", "cd /; rm -rf ..", Posix),
+            ("cd build; rm -rf ..", "cd /; rm -rf ..", Posix),
+            ("rm -rf ../x", "cd /; rm -rf ../x", Posix),
+            ("cd build; rm -rf ../x", "cd /; rm -rf ../x", Posix),
+            ("rm -rf ./src", "cd /; rm -rf ./src", Posix),
+            ("cd build; rm -rf ./src", "cd /; rm -rf ./src", Posix),
+            (
+                "Remove-Item -Recurse .",
+                "cd /; Remove-Item -Recurse .",
+                PowerShell,
+            ),
         ]
     };
+
+    #[test]
+    fn a_pattern_that_is_not_a_simple_deletion_hides_only_itself() {
+        use Shell::{Posix, PowerShell};
+        let awkward = [
+            r#"rm -rf ""*"#,
+            r#"rm -rf *"""#,
+            "rm -rf ''*",
+            r#"rm -rf ""/*"#,
+            r#"rm -rf /""*"#,
+            r#"rm -rf "*""#,
+            r#"rm -rf ?"""#,
+            r#"rm -rf [a-z]"""#,
+            r#"rm -rf $HOME"""#,
+            r#"rm -rf """$d""#,
+            "rm -rf ${d}",
+            r#"rm -rf ~"""#,
+            r#"rm -rf """~/src"#,
+            "rm -rf src/*",
+            "rm -rf .",
+            "rm -rf ../src",
+            "find . -delete",
+            "find -delete",
+        ];
+        let dangerous = [
+            "rm -rf /",
+            "rm -rf ~",
+            "rm -rf src",
+            "rm -rf /srv",
+            "rm -rf ~/src",
+            "rm -rf $HOME",
+            "cd /; rm -rf *",
+            "cd /; rm -rf .",
+            "cd /; find . -delete",
+            "find / -delete",
+        ];
+        for shell in [Posix, PowerShell] {
+            for pattern in awkward {
+                for command in dangerous.iter().chain(&awkward) {
+                    let parts = parts(command, shell);
+                    let found =
+                        (0..parts.len()).find_map(|at| destructive(&parts, at, "/repo", shell));
+                    // PowerShell reads some of these as deleting nothing.
+                    let Some(found) = found else { continue };
+                    let words = found.words_for(command);
+                    assert_eq!(
+                        matches(pattern, &words),
+                        pattern == *command && is_piped(&words),
+                        "{pattern} -> {command}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_deletion_that_looks_like_another_is_hidden_by_its_own_text_only() {
@@ -700,10 +818,10 @@ mod tests {
 
     #[test]
     fn a_star_in_a_command_is_proposed_as_itself() {
-        let pattern = propose(&words("rm -rf '*'"));
-        assert_eq!(pattern, r"rm -rf \*");
-        assert!(matches(&pattern, &words("rm -rf '*'")));
-        for other in ["rm -rf /", "rm -rf '~'"] {
+        let pattern = propose(&words("echo '*'"));
+        assert_eq!(pattern, r"echo \*");
+        assert!(matches(&pattern, &words("echo '*'")));
+        for other in ["echo /", "echo '~'"] {
             assert!(!matches(&pattern, &words(other)), "{other}");
         }
     }
