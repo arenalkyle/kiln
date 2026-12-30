@@ -1,10 +1,12 @@
 //! The plan marker above a terminal and the Plan panel it opens (ADR-0033).
 
 use gpui::{Entity, point, px};
+use kiln_core::layout::Axis;
 use kiln_core::session::Binding;
 use kiln_core::settings::Settings;
 use kiln_core::ticket::create_ticket_with;
 use kiln_core::windows::MAIN_WINDOW;
+use kiln_core::workspace::Workspace;
 
 use super::Harness;
 use super::sessions::{click, fake_claude, hook_beside_this_test};
@@ -46,6 +48,30 @@ fn open(h: &Harness) -> bool {
         .read_with(&h.cx, |v, _| v.columns_for_test().contains(Panel::Plan))
 }
 
+/// The terminal area, set up to start Sessions of the fake agent in `ws`.
+fn sessions_area(h: &mut Harness, ws: &Workspace) -> Entity<TerminalArea> {
+    let area = h
+        .view
+        .read_with(&h.cx, |v, _| v.terminals().cloned())
+        .expect("terminal area");
+    hook_beside_this_test();
+    let fake = fake_claude(h);
+    let settings = Settings {
+        agent_command: format!("\"{}\"", fake.display()),
+        playwright_mcp_command: String::new(),
+        tickets_enabled: true,
+        ..Settings::load_from(&h.dirs).expect("settings")
+    };
+    let cwd = ws.root().to_path_buf();
+    h.cx.update(|cx| {
+        area.update(cx, |a, _| {
+            a.set_context(ws.clone(), settings);
+            a.set_cwd(cwd);
+        });
+    });
+    area
+}
+
 #[test]
 fn the_marker_opens_the_plan_and_closes_it() {
     let mut h = Harness::new("plan-marker");
@@ -61,25 +87,7 @@ fn the_marker_opens_the_plan_and_closes_it() {
         t.set_body(&body("- [ ] c"));
     })
     .expect("second");
-    let area = h
-        .view
-        .read_with(&h.cx, |v, _| v.terminals().cloned())
-        .expect("terminal area");
-    hook_beside_this_test();
-    let fake = fake_claude(&h);
-    let settings = Settings {
-        agent_command: format!("\"{}\"", fake.display()),
-        playwright_mcp_command: String::new(),
-        tickets_enabled: true,
-        ..Settings::load_from(&h.dirs).expect("settings")
-    };
-    let cwd = ws.root().to_path_buf();
-    h.cx.update(|cx| {
-        area.update(cx, |a, _| {
-            a.set_context(ws.clone(), settings);
-            a.set_cwd(cwd);
-        });
-    });
+    let area = sessions_area(&mut h, &ws);
 
     let child = start(&mut h, &area, Binding::Ticket(first.id.to_string()));
     h.wait_for("the marker", |_| marker_of(child).is_some());
@@ -121,4 +129,29 @@ fn the_marker_opens_the_plan_and_closes_it() {
     h.update(|window, cx| view.update(cx, |v, cx| v.set_plan_open(true, window, cx)));
     h.settle();
     assert_eq!(listed(&h), None);
+}
+
+#[test]
+fn pressing_the_marker_focuses_its_pane() {
+    let mut h = Harness::new("plan-marker-focus");
+    let ws = h.open_workspace();
+    h.enable_tickets();
+    let ticket = create_ticket_with(&ws, "Big", None, |t| {
+        t.set_body("## Acceptance criteria\n\n- [ ] a\n");
+    })
+    .expect("ticket");
+    let area = sessions_area(&mut h, &ws);
+    let terminal = start(&mut h, &area, Binding::Ticket(ticket.id.to_string()));
+    let focus = |h: &Harness| area.read_with(&h.cx, |a, _| a.layout().focus());
+    let first = focus(&h);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.split(MAIN_WINDOW, Axis::Column, cx)));
+    h.wait_for("the second pane", |h| focus(h) != first);
+    marker::BOUNDS.with(|b| b.borrow_mut().clear());
+    h.update(|window, _| window.refresh());
+    h.settle();
+    h.wait_for("the marker", |_| marker_of(terminal).is_some());
+
+    click(&mut h, marker_of(terminal).expect("marker").1);
+    h.wait_for("the panel", |h| open(h));
+    assert_eq!(focus(&h), first);
 }

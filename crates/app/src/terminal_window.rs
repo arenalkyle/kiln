@@ -815,7 +815,7 @@ impl TerminalWindow {
                 let home = std::env::home_dir();
                 let area = self.area.read(cx);
                 let line = place_line(area.header(t), home.as_deref()).with_plan(area.plan(t));
-                let toggle = (wid == MAIN_WINDOW).then(|| self.area.clone());
+                let toggle = (wid == MAIN_WINDOW).then(|| (self.area.clone(), pane_id));
                 render_place_line(t, line, theme.muted_foreground, toggle)
             });
         let waiting = place.is_some().then_some(active).flatten().and_then(|t| {
@@ -949,7 +949,7 @@ pub(crate) mod marker {
 fn plan_marker(
     terminal: TerminalId,
     text: String,
-    toggle: Option<Entity<TerminalArea>>,
+    toggle: Option<(Entity<TerminalArea>, PaneId)>,
 ) -> impl IntoElement {
     let height = px(PLACE_LINE);
     #[cfg(test)]
@@ -974,20 +974,26 @@ fn plan_marker(
         .whitespace_nowrap();
     #[cfg(test)]
     let part = part.child(probe);
-    let Some(area) = toggle else {
+    let Some((area, pane)) = toggle else {
         return part.child(text);
     };
-    part.occlude().child(
-        Button::new(SharedString::from(format!("plan-marker-{}", terminal.0)))
-            .ghost()
-            .xsmall()
-            .h(HIT_TARGET)
-            .pb(HIT_TARGET - height)
-            .label(text)
-            .on_click(move |_, _, cx| {
-                area.update(cx, |_, cx| cx.emit(AreaEvent::TogglePlan));
-            }),
-    )
+    // `occlude` also hides the press from the pane, so it takes the focus here.
+    let pressed = area.clone();
+    part.occlude()
+        .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
+            pressed.update(cx, |a, acx| a.focus_pane(MAIN_WINDOW, pane, acx));
+        })
+        .child(
+            Button::new(SharedString::from(format!("plan-marker-{}", terminal.0)))
+                .ghost()
+                .xsmall()
+                .h(HIT_TARGET)
+                .pb(HIT_TARGET - height)
+                .label(text)
+                .on_click(move |_, _, cx| {
+                    area.update(cx, |_, cx| cx.emit(AreaEvent::TogglePlan));
+                }),
+        )
 }
 
 /// The folder, the branch, then the plan marker. It wraps into its own clipped second line, so
@@ -1000,7 +1006,7 @@ fn render_place_line(
     terminal: TerminalId,
     line: PlaceLine,
     color: Hsla,
-    toggle: Option<Entity<TerminalArea>>,
+    toggle: Option<(Entity<TerminalArea>, PaneId)>,
 ) -> impl IntoElement {
     let height = px(PLACE_LINE);
     let part = move |text: String| div().h(height).line_height(height).child(text);
