@@ -12,12 +12,13 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
-    AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, DispatchPhase, ElementId,
-    ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontStyle,
-    FontWeight, Global, Hsla, Image, ImageFormat, KeyDownEvent, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString,
-    StrikethroughStyle, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakEntity,
-    Window, actions, anchored, canvas, deferred, div, fill, font, point, prelude::*, px, size,
+    AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, DispatchPhase,
+    ElementId, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    FontStyle, FontWeight, Global, Hsla, Image, ImageFormat, KeyDownEvent, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent,
+    SharedString, StrikethroughStyle, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
+    WeakEntity, Window, actions, anchored, canvas, deferred, div, fill, font, point, prelude::*,
+    px, size,
 };
 use gpui_base::{Transition, transition};
 use gpui_component::tooltip::Tooltip;
@@ -30,6 +31,7 @@ use kiln_core::settings::{
 use kiln_core::terminal::colors::Palette;
 use kiln_core::terminal::find::Mark;
 use kiln_core::terminal::fold::{self, FoldRow};
+use kiln_core::terminal::fold_box;
 use kiln_core::terminal::keys::{
     ClipKey, KeyContext, KeyMods, clipboard_key, ctrl_key_shows_bottom, delete_line_key,
     encode_terminal_key, is_zsh, line_key, types_text,
@@ -118,6 +120,8 @@ enum Drag {
     History(f32),
     Relative(RelativeDrag),
     Select,
+    /// A box's lower edge, and the pane row it was pressed on.
+    Edge(fold_box::EdgeDrag, i32),
 }
 
 /// Claude's prompt drawn over the bottom of a view that is scrolled up.
@@ -160,7 +164,11 @@ struct Pointed {
     /// is then the last text row above.
     blank: bool,
     /// On an empty row above Claude's prompt area: the line that area starts on.
-    gap: Option<usize>,
+    gap: Option<i32>,
+    /// The viewport row of the line shown there, which in a folded pane is not `cell.row`.
+    line_row: i32,
+    /// On a row of a folded pane that is no line: it stands at the end of the line above.
+    between: bool,
 }
 
 impl Pointed {
@@ -189,6 +197,20 @@ fn row_map(m: &TermModel, claude: bool) -> RowMap {
     } else {
         RowMap::default()
     }
+}
+
+/// The runs of terminal lines that the rows of a folded pane show.
+fn shown_runs(rows: &[Option<FoldRow>]) -> Vec<Range<i32>> {
+    let mut runs: Vec<Range<i32>> = Vec::new();
+    for row in rows.iter().flatten() {
+        if let FoldRow::Line(l) = *row {
+            match runs.last_mut() {
+                Some(run) if run.end == l => run.end = l + 1,
+                _ => runs.push(l..l + 1),
+            }
+        }
+    }
+    runs
 }
 
 /// A link's cells as (over the scrolled text, in the pinned prompt), the latter in pane rows.
@@ -234,6 +256,10 @@ pub struct TerminalView {
     menu: Option<Point<Pixels>>,
     /// The pointer is over the scrollbar gutter.
     over_bar: bool,
+    /// The pointer is on the lower edge of a box.
+    over_edge: bool,
+    /// Wheel motion over a box that is less than a line.
+    box_scroll: f32,
     metrics: Rc<Cell<Metrics>>,
     want_focus: bool,
     pressed: Option<MouseButtonKind>,
@@ -345,6 +371,8 @@ impl TerminalView {
             drag: None,
             menu: None,
             over_bar: false,
+            over_edge: false,
+            box_scroll: 0.0,
             metrics: Rc::new(Cell::new(Metrics::default())),
             want_focus: true,
             pressed: None,
@@ -469,25 +497,48 @@ impl TerminalView {
         let mut row = ((y / m.cell_h.max(1.0)) as usize).min(m.rows.saturating_sub(1));
         let mut pinned = None;
         let mut blank = false;
+        let mut between = false;
         let mut gap = None;
-        if let Some(p) = self.pinned() {
-            if row >= p.top {
-                row = p.live.start + (row - p.top) + p.offset;
-                pinned = Some(p.offset);
-            } else {
+        let mut line_row = None;
+        let prompt = self.pinned();
+        if let Some(p) = prompt.as_ref().filter(|p| row >= p.top) {
+            row = p.live.start + (row - p.top) + p.offset;
+            pinned = Some(p.offset);
+        } else {
+            if let Some(p) = &prompt {
                 blank = row >= p.text_rows();
                 row = row.min(p.text_rows().saturating_sub(1));
             }
-        } else {
-            let map = self.row_map();
-            // A row of the pane, far below `i32::MAX`.
-            let line = i32::try_from(row).ok().and_then(|r| map.line(r));
-            match line.and_then(|l| usize::try_from(l).ok()) {
-                Some(line) => row = line,
-                None => {
-                    gap = map.area_start();
-                    blank = true;
-                    row = gap.unwrap_or(0).saturating_sub(1);
+            if self.folded() {
+                let offset = self.handle.with_model(|m| m.display_offset());
+                let offset = i32::try_from(offset).unwrap_or(i32::MAX);
+                let folding = self.folding.borrow();
+                let line = |r: &Option<FoldRow>| match r {
+                    Some(FoldRow::Line(l)) => Some(l.saturating_add(offset)),
+                    _ => None,
+                };
+                if let Some(at) = folding.rows.get(row) {
+                    line_row = line(at);
+                    if line_row.is_none() {
+                        blank = true;
+                        between = true;
+                        line_row = folding.rows[..row].iter().rev().find_map(line);
+                        if at.is_none() {
+                            gap = folding.rows[row..].iter().find_map(line);
+                        }
+                    }
+                }
+            } else if prompt.is_none() {
+                let map = self.row_map();
+                // A row of the pane, far below `i32::MAX`.
+                let line = i32::try_from(row).ok().and_then(|r| map.line(r));
+                match line.and_then(|l| usize::try_from(l).ok()) {
+                    Some(line) => row = line,
+                    None => {
+                        gap = map.area_start().and_then(|a| i32::try_from(a).ok());
+                        blank = true;
+                        row = map.area_start().unwrap_or(0).saturating_sub(1);
+                    }
                 }
             }
         }
@@ -496,10 +547,91 @@ impl TerminalView {
                 col: ((x / m.cell_w.max(1.0)) as usize).min(m.cols.saturating_sub(1)),
                 row,
             },
+            line_row: line_row.unwrap_or_else(|| i32::try_from(row).unwrap_or(i32::MAX)),
             pinned,
             blank,
+            between,
             gap,
         }
+    }
+
+    #[cfg(test)]
+    /// The pane row that shows the viewport row `row`; `None` when a fold or box hides it.
+    fn pane_row(&self, map: RowMap, row: i32) -> Option<i32> {
+        if !self.folded() {
+            return Some(map.row(row));
+        }
+        let offset = self.handle.with_model(|m| m.display_offset());
+        let line = row - i32::try_from(offset).unwrap_or(0);
+        let rows = &self.folding.borrow().rows;
+        let at = rows.iter().position(|r| *r == Some(FoldRow::Line(line)))?;
+        i32::try_from(at).ok()
+    }
+
+    /// The pane row under `pos`, which can be above or below the pane.
+    fn pane_row_at(&self, pos: Point<Pixels>) -> i32 {
+        let m = self.metrics.get();
+        // A display-sized count of rows.
+        #[allow(clippy::cast_possible_truncation)]
+        let row = ((pos.y - m.origin.y).as_f32() / m.cell_h.max(1.0)).floor() as i32;
+        row
+    }
+
+    /// The drag a press at `pos` starts, on the lower edge of a box.
+    fn edge_under(&self, pos: Point<Pixels>) -> Option<fold_box::EdgeDrag> {
+        let (row, _) = self.part_under(pos)?;
+        let folding = self.folding.borrow();
+        self.handle
+            .with_model(|t| fold_box::edge_at(t, &folding.rows, row))
+    }
+
+    /// Moves the dragged lower edge to the pointer.
+    fn drag_edge(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(Drag::Edge(drag, from)) = self.drag else {
+            return;
+        };
+        let by = self.pane_row_at(pos) - from;
+        let mut folding = self.folding.borrow_mut();
+        // Once it moved, the release is no click.
+        if by != 0 {
+            folding.press = None;
+        }
+        if folding.press.is_none() {
+            let rows = self.handle.with_model(|t| {
+                fold_box::drag_edge(t, &folding.rows, drag, by);
+                fold::layout(t)
+            });
+            folding.rows = rows;
+            cx.notify();
+        }
+    }
+
+    /// The wheel over a box: true when the box takes it.
+    fn box_wheel(&mut self, pos: Point<Pixels>, lines: f32, cx: &mut Context<Self>) -> bool {
+        let row = self.part_under(pos).map(|(row, _)| row);
+        let mut folding = self.folding.borrow_mut();
+        let takes = row.filter(|&row| {
+            self.handle
+                .with_model(|t| fold_box::can_wheel(t, &folding.rows, row, lines > 0.0))
+        });
+        let Some(row) = takes else {
+            self.box_scroll = 0.0;
+            return false;
+        };
+        self.box_scroll += lines;
+        // A wheel step is a few lines.
+        #[allow(clippy::cast_possible_truncation)]
+        let whole = self.box_scroll.trunc() as i32;
+        self.box_scroll = self.box_scroll.fract();
+        if whole != 0 {
+            let rows = self.handle.with_model(|t| {
+                fold_box::wheel(t, &folding.rows, row, whole);
+                fold::layout(t)
+            });
+            folding.rows = rows;
+            cx.notify();
+        }
+        true
     }
 
     /// The pane rows the hovered link is drawn on.
@@ -510,7 +642,7 @@ impl TerminalView {
         };
         let (over, prompt) = split_link(h.cells.clone(), h.pinned, self.pinned().as_ref());
         let map = self.row_map();
-        let over = over.iter().map(|c| map.row(c.row));
+        let over = over.iter().filter_map(|c| self.pane_row(map, c.row));
         let mut rows: Vec<i32> = over.chain(prompt.iter().map(|c| c.row)).collect();
         rows.dedup();
         rows
@@ -556,7 +688,7 @@ impl TerminalView {
             return None;
         }
         self.handle
-            .with_model(|m| line_at(m, at.cell.row, at.cell.col))
+            .with_model(|m| line_at(m, at.line_row, at.cell.col))
     }
 
     /// Drops the hover when the text under the pointer is no longer the one looked up, else
@@ -599,7 +731,7 @@ impl TerminalView {
         // The live cell, taken now: the view can scroll while the disk is asked.
         let to = (open && !at.blank).then(|| {
             let offset = self.handle.with_model(|m| m.display_offset());
-            (at.cell.row as i32 - offset as i32, at.cell.col)
+            (at.line_row - offset as i32, at.cell.col)
         });
         let Some(line) = self.line_at(at) else {
             self.move_cursor(to, cx);
@@ -1129,12 +1261,14 @@ impl TerminalView {
         let m = self.metrics.get();
         let x = (pos.x - m.origin.x).as_f32().max(0.0) / m.cell_w.max(1.0);
         let at = self.cell_at(pos);
+        let last = m.cols.saturating_sub(1);
         let (row, col, right_half) = match at.gap {
             Some(area) if self.select_below => (area, 0, false),
-            Some(_) => (at.cell.row, m.cols.saturating_sub(1), true),
+            Some(_) => (at.line_row, last, true),
+            None if at.between => (at.line_row, last, true),
             None => {
                 let right_half = x.fract() >= 0.5 || x >= m.cols as f32;
-                (at.cell.row, at.cell.col, right_half)
+                (at.line_row, at.cell.col, right_half)
             }
         };
         let select = SelectAt {
@@ -1157,6 +1291,7 @@ impl TerminalView {
         let same_side = mem::replace(&mut self.select_pinned, pinned) == pinned;
         let extend = same_side && ev.modifiers.shift && ev.click_count < 2;
         let area = self.row_map().area_start();
+        let area = area.and_then(|a| i32::try_from(a).ok());
         let extended = self.handle.with_model(|t| {
             let extended = extend && t.extend_selection(at);
             if !extended {
@@ -1198,6 +1333,9 @@ impl TerminalView {
         if lines != 0 {
             self.router.pixel.reset();
             self.handle.with_model(|t| t.scroll_rows(lines));
+            if self.folded() {
+                self.folding.borrow_mut().rows = self.handle.with_model(|t| fold::layout(t));
+            }
         }
         let mut to = pos;
         match self.pinned() {
@@ -1360,8 +1498,10 @@ impl TerminalView {
         if ev.pressed_button != Some(MouseButton::Left) {
             return self.release_scrollbar(cx);
         }
-        if let Drag::Select = drag {
-            return self.drag_selection(ev.position, cx);
+        match drag {
+            Drag::Select => return self.drag_selection(ev.position, cx),
+            Drag::Edge(..) => return self.drag_edge(ev.position, cx),
+            _ => {}
         }
         let y = (ev.position.y - self.metrics.get().origin.y).as_f32();
         match drag {
@@ -1378,7 +1518,7 @@ impl TerminalView {
                 self.turn_wheel(steps);
                 cx.notify();
             }
-            Drag::Select => {}
+            Drag::Select | Drag::Edge(..) => {}
         }
     }
 
@@ -1411,6 +1551,13 @@ impl TerminalView {
             ctrl: ev.modifiers.control,
         };
         self.menu = None;
+        let mouse_mode = self.mode().intersects(TermMode::MOUSE_MODE) && !mods.shift;
+        if !mouse_mode && !mods.ctrl && self.box_wheel(ev.position, dy / lh, cx) {
+            if let Some(Drag::Select) = self.drag {
+                self.drag_selection(ev.position, cx);
+            }
+            return;
+        }
         let cell = self.cell_at(ev.position).on_screen();
         let router = &mut self.router;
         let frac = router.pixel.frac;
@@ -1475,6 +1622,15 @@ impl TerminalView {
             if let Some(toggled) = last.filter(|_| ev.click_count == 2) {
                 self.handle.with_model(|t| fold::undo(t, toggled));
                 cx.notify();
+            }
+            drop(folding);
+            // A press on a box's lower edge drags it; released in place, it is a click.
+            if press.is_some()
+                && let Some(drag) = self.edge_under(ev.position)
+            {
+                self.drag = Some(Drag::Edge(drag, self.pane_row_at(ev.position)));
+                self.handle.with_model(|t| t.clear_selection());
+                return cx.notify();
             }
         }
         // The empty rows ignore clicks. The right-click menu is the pane's, not a cell's.
@@ -1547,6 +1703,11 @@ impl TerminalView {
         if self.drag.is_some() {
             return;
         }
+        let over_edge = self.edge_under(ev.position).is_some();
+        if self.over_edge != over_edge {
+            self.over_edge = over_edge;
+            cx.notify();
+        }
         let at = self.cell_at(ev.position);
         self.pointer = Some(ev.position);
         if ev.modifiers.secondary(cx) && self.pressed.is_none() {
@@ -1577,6 +1738,8 @@ struct Prepared {
     snap: Snapshot,
     /// Where the last frame drew the screen's rows.
     map: RowMap,
+    /// The rows of a folded pane and how far it is scrolled.
+    folded: Option<(Vec<Option<FoldRow>>, i32)>,
     cell_w: f32,
     cell_h: f32,
     fg: Rgb,
@@ -1660,6 +1823,10 @@ impl Render for TerminalView {
                 }
             }))
             .when(self.hover.is_some(), |d| d.cursor_pointer())
+            .when(
+                self.over_edge || matches!(self.drag, Some(Drag::Edge(..))),
+                |d| d.cursor(CursorStyle::ResizeRow),
+            )
             .child(
                 canvas(
                     move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
@@ -1724,6 +1891,14 @@ impl Render for TerminalView {
                                 // The fold keeps the prompt area on the bottom edge itself.
                                 let mut folding = folding.borrow_mut();
                                 folding.rows = fold::layout(m);
+                                // A folded pane shows other lines than the viewport.
+                                marks = find.as_ref().map_or_else(Vec::new, |(needle, mark)| {
+                                    let mut needle = needle.borrow_mut();
+                                    shown_runs(&folding.rows)
+                                        .into_iter()
+                                        .flat_map(|run| needle.lines(m, run, *mark))
+                                        .collect()
+                                });
                                 snap = fold::snapshot(m, &folding.rows, &mut marks, &pal);
                                 map = RowMap::default();
                             } else {
@@ -1754,6 +1929,13 @@ impl Render for TerminalView {
                             marks,
                             snap,
                             map,
+                            folded: {
+                                let rows = folding.borrow().rows.clone();
+                                (!rows.is_empty()).then(|| {
+                                    let offset = handle.with_model(|m| m.display_offset());
+                                    (rows, i32::try_from(offset).unwrap_or(0))
+                                })
+                            },
                             cell_w,
                             cell_h,
                             fg: pal.fg,
@@ -1804,8 +1986,19 @@ impl Render for TerminalView {
                         );
                         let pinned = prep.pinned.as_ref().map(|(p, ..)| p);
                         let (mut scrolled, live) = split_link(link, link_pinned, pinned);
-                        for c in &mut scrolled {
-                            c.row = prep.map.row(c.row);
+                        match &prep.folded {
+                            Some((rows, offset)) => scrolled.retain_mut(|c| {
+                                let line = FoldRow::Line(c.row - offset);
+                                let at = rows.iter().position(|r| *r == Some(line));
+                                at.and_then(|at| i32::try_from(at).ok())
+                                    .map(|at| c.row = at)
+                                    .is_some()
+                            }),
+                            None => {
+                                for c in &mut scrolled {
+                                    c.row = prep.map.row(c.row);
+                                }
+                            }
                         }
                         if let Some((_, rows, marks)) = &prep.pinned {
                             let area = Bounds::new(
@@ -2215,7 +2408,9 @@ mod tests {
             Pointed {
                 cell,
                 pinned,
+                line_row: 18,
                 blank: false,
+                between: false,
                 gap: None,
             }
             .on_screen()

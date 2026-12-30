@@ -11,6 +11,7 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 
 use super::TermModel;
+use super::fold;
 
 /// What a click selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +35,8 @@ impl SelectBy {
 /// A place in the viewport: cell, and which half of it the pointer is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectAt {
-    pub row: usize,
+    /// Negative above the viewport, where a folded pane can show lines.
+    pub row: i32,
     pub col: usize,
     pub right_half: bool,
 }
@@ -42,8 +44,9 @@ pub struct SelectAt {
 impl TermModel {
     fn grid_point(&self, at: SelectAt) -> (Point, Side) {
         let size = self.size();
-        let lowest = size.lines.saturating_sub(1) + self.display_offset();
-        let line = at.row.min(lowest) as i32 - self.display_offset() as i32;
+        let top = -(self.history_size() as i32);
+        let line = at.row.saturating_sub(self.display_offset() as i32);
+        let line = line.clamp(top, size.lines.saturating_sub(1) as i32);
         let column = at.col.min(size.cols.saturating_sub(1));
         let side = if at.right_half {
             Side::Right
@@ -62,7 +65,7 @@ impl TermModel {
         };
         let (point, side) = self.grid_point(at);
         self.term_mut().selection = Some(Selection::new(kind, point, side));
-        self.picked = self.under_selection();
+        self.pick();
     }
 
     /// Moves the far end of the selection. False when there is none to move.
@@ -72,18 +75,26 @@ impl TermModel {
             return false;
         };
         selection.update(point, side);
-        self.picked = self.under_selection();
+        self.pick();
         true
     }
 
     pub fn clear_selection(&mut self) {
         self.term_mut().selection = None;
         self.picked = None;
+        self.shown = None;
+    }
+
+    /// Holds what is selected now, and what of it a folded view shows.
+    fn pick(&mut self) {
+        self.picked = self.under_selection();
+        self.shown = self.picked.as_ref().and_then(|_| self.folded_text());
     }
 
     /// The text that was selected; `None` when nothing is. It can be held without a highlight.
     pub fn selection_text(&self) -> Option<String> {
-        self.picked.clone().filter(|s| !s.is_empty())
+        let picked = self.shown.as_ref().or(self.picked.as_ref());
+        picked.filter(|s| !s.is_empty()).cloned()
     }
 
     /// Whether selected text is held although its highlight is gone.
@@ -98,6 +109,47 @@ impl TermModel {
         if shown && self.picked.is_some() && self.under_selection() != self.picked {
             self.term_mut().selection = None;
         }
+    }
+
+    /// The selected text as a folded view shows it: a folded part's hidden lines are its
+    /// "… +N lines" row. `None` when the selection covers none.
+    fn folded_text(&self) -> Option<String> {
+        if !self.folds() {
+            return None;
+        }
+        let term = self.term();
+        let selection = term.selection.as_ref()?;
+        let range = selection.to_range(term)?;
+        let mut from = range.start;
+        let mut text = String::new();
+        let mut cut = false;
+        for hidden in fold::hidden(self) {
+            if hidden.end <= from.line.0 || hidden.start > range.end.line.0 {
+                continue;
+            }
+            cut = true;
+            if hidden.start > from.line.0 {
+                let end = Point::new(Line(hidden.start - 1), term.last_column());
+                text.push_str(&term.bounds_to_string(from, end));
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+            }
+            text.push_str(&format!("     … +{} lines", hidden.len()));
+            if hidden.end > range.end.line.0 {
+                return Some(text);
+            }
+            text.push('\n');
+            from = Point::new(Line(hidden.end), Column(0));
+        }
+        if !cut {
+            return None;
+        }
+        text.push_str(&term.bounds_to_string(from, range.end));
+        if selection.ty == SelectionType::Lines {
+            text.push('\n');
+        }
+        Some(text)
     }
 
     /// The text in the cells the selection covers now.
@@ -141,7 +193,7 @@ mod tests {
         m
     }
 
-    fn at(row: usize, col: usize, right_half: bool) -> SelectAt {
+    fn at(row: i32, col: usize, right_half: bool) -> SelectAt {
         SelectAt {
             row,
             col,

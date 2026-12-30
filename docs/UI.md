@@ -13,8 +13,8 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 - **Pulse to confirm**: when an action succeeds, the element acted on pulses once. Prefer this to a separate toast.
 - **Expand the same element**: details grow out of the element that was clicked (card, chip, row) and collapse back into it. Do not open a second, unrelated surface for the same thing.
 - **Crossfade icons with blur**: when an icon changes state, the old one fades and blurs out while the new one fades and sharpens in. No hard swap.
-- **Rubber band past the edge**: scrolling or dragging past a limit stretches with resistance and springs back. No dead stop.
-- **Reveal with masks**: content appears by a moving clip edge, so it is uncovered in place and does not shift the layout.
+- **Rubber band past the edge**: scrolling or dragging past a limit stretches with resistance and springs back. No dead stop. Exception: the box of a long folded part in a terminal (ADR-0034) stops dead, and the wheel moves on to the conversation.
+- **Reveal with masks**: content appears by a moving clip edge, so it is uncovered in place and does not shift the layout. Exception: opening or folding a part of Claude's output (ADR-0034) moves the rows round it; the clicked row stays put.
 - **Stage the focus**: one thing leads at a time. Bring in the primary element first, then supporting ones, and quieten the rest.
 
 ## Interaction laws

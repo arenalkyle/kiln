@@ -101,6 +101,11 @@ impl Needle {
         self.tinted(model, -1..lines, offset, mark)
     }
 
+    /// What to tint on the terminal lines `lines`, each mark numbered by its line.
+    pub fn lines(&mut self, model: &TermModel, lines: Range<i32>, mark: u64) -> Vec<Mark> {
+        self.tinted(model, lines, 0, mark)
+    }
+
     /// What to tint in the rows `live` of the live screen, wherever the view is scrolled to,
     /// numbered from 0 as the first of them.
     pub fn live(&mut self, model: &TermModel, live: Range<usize>, mark: u64) -> Vec<Mark> {
@@ -295,6 +300,12 @@ impl Finder {
         let cell = &mut model.term_mut().grid_mut()[start];
         let id = format!("{MARK}{}", self.mark);
         cell.set_hyperlink(Some(Hyperlink::new(Some(id), String::new())));
+    }
+
+    /// The line the current match starts on, and whether it ends right of the middle.
+    pub fn current_at(&self, model: &TermModel) -> Option<(i32, bool)> {
+        let (start, end) = self.matches.get(self.current)?;
+        Some((start.line.0, end.column.0 >= model.size().cols / 2))
     }
 
     /// Scrolls to the current match if it is out of sight, or under the bar: the first
