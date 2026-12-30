@@ -2,6 +2,8 @@ use super::COMMENTS_SHOWN;
 use super::TicketsSidebar;
 use super::detail::Detail;
 use super::edits::allowed_by_line;
+use super::open::body_text;
+use crate::markdown::Checks;
 use crate::markdown::DocRender;
 use crate::markdown::render_doc;
 use crate::motion::expand;
@@ -20,6 +22,7 @@ use crate::ui::hit_box;
 use crate::usage_line::Subject;
 use crate::usage_line::usage_line;
 use gpui::AnyElement;
+use gpui::App;
 use gpui::ClickEvent;
 use gpui::Context;
 use gpui::FontWeight;
@@ -38,9 +41,11 @@ use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::switch::Switch;
 use kiln_core::session::SessionState;
+use kiln_core::ticket::Criterion;
 use kiln_core::ticket::Priority;
 use kiln_core::ticket::State;
 use kiln_core::ticket::Ticket;
+use kiln_core::ticket::criteria;
 use kiln_core::ticket::is_agent_ready_label;
 use kiln_core::workdoc::DocKind;
 use kiln_core::workdoc::WorkingDoc;
@@ -107,7 +112,7 @@ impl TicketsSidebar {
         col = col.children(self.render_usage(d, window, cx));
         col = col.child(d.timeline.clone());
         col = col.children(self.render_sessions(d, &theme));
-        col = col.children(Self::render_body(d, &theme));
+        col = col.children(Self::render_body(d, &theme, cx));
         col = col.children(self.render_comments(t, &theme));
         Self::render_frame(d, col, &theme, cx)
     }
@@ -529,12 +534,29 @@ impl TicketsSidebar {
         })
     }
 
-    fn render_body(d: &Detail, theme: &gpui_component::Theme) -> Option<gpui::Div> {
+    fn render_body(
+        d: &Detail,
+        theme: &gpui_component::Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
         (!d.body.blocks.is_empty()).then(|| {
+            // Read from the same text as `d.body`, so the offsets match.
+            let found = criteria(&body_text(d.ticket.body()));
+            let marks = found.iter().map(Criterion::mark).collect();
+            let this = cx.entity();
+            let on_check = move |i: usize, _: &mut Window, cx: &mut App| {
+                let Some(c) = found.get(i) else { return };
+                let (text, ticked) = (c.text.clone(), !c.ticked);
+                this.update(cx, |s, cx| s.tick_criterion(i + 1, text, ticked, cx));
+            };
             let mut r = DocRender {
                 theme,
                 id: "detail-body",
                 link_clicked: Rc::default(),
+                checks: Some(Checks {
+                    marks,
+                    on_check: Rc::new(on_check),
+                }),
                 on_action: None,
                 on_link: None,
                 on_diagram: None,

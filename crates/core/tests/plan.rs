@@ -10,7 +10,7 @@ use kiln_core::index::{Index, SyncOptions};
 use kiln_core::plan::{Plan, plan_for};
 use kiln_core::primer::primer_for;
 use kiln_core::session::{Binding, workspace_key_of};
-use kiln_core::ticket::{Ticket, set_criterion};
+use kiln_core::ticket::{Ticket, set_criterion, tick_criterion};
 use time::OffsetDateTime;
 
 /// A Ticket file with a legacy `status`, an unknown key and body text of its own.
@@ -158,6 +158,27 @@ fn ticking_changes_one_character_and_nothing_else() {
 }
 
 #[test]
+fn a_click_on_a_line_that_changed_writes_nothing() {
+    let env = Env::new();
+    env.write(
+        "kiln-1.md",
+        &text("kiln-1", "todo", "null", &criteria("  ")),
+    );
+    let path = env.path("kiln-1.md");
+    let before = env.read("kiln-1.md");
+
+    let err = tick_criterion(&env.ws, &path, 2, "item 0", true).unwrap_err();
+    assert!(err.to_string().contains("changed on disk"), "{err}");
+    assert_eq!(env.read("kiln-1.md"), before);
+
+    assert!(tick_criterion(&env.ws, &path, 2, "item 1", true).unwrap());
+    assert_eq!(
+        env.read("kiln-1.md"),
+        before.replacen("[ ] item 1", "[x] item 1", 1)
+    );
+}
+
+#[test]
 fn a_crlf_file_with_a_bom_keeps_its_bytes() {
     let env = Env::new();
     let raw =
@@ -262,4 +283,71 @@ fn the_primer_names_the_command_when_the_plan_has_criteria() {
     assert!(!primer().contains("kiln ac"));
     add(&env, "kiln-1.1", "todo", "kiln-1", &criteria(" "));
     assert!(primer().contains("kiln ac <id> <n>"));
+}
+
+/// Phase 1 Done, phase 2 to be broken, phase 3 after it.
+fn three_phases(env: &Env) {
+    add(env, "kiln-1", "doing", "null", "");
+    add(env, "kiln-1.1", "done", "kiln-1", &criteria("x"));
+    add(env, "kiln-1.2", "todo", "kiln-1", &criteria("x "));
+    add(env, "kiln-1.3", "todo", "kiln-1", &criteria(" "));
+}
+
+fn assert_second_unreadable(plan: &Plan) {
+    let got: Vec<_> = plan
+        .phases
+        .iter()
+        .map(|p| (p.id.to_string(), p.unreadable, p.criteria.len()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("kiln-1.1".into(), false, 1),
+            ("kiln-1.2".into(), true, 0),
+            ("kiln-1.3".into(), false, 1),
+        ]
+    );
+    assert_eq!(plan.current, Some(1));
+    assert_eq!(plan.marker(), "Phase 2 of 3");
+}
+
+#[test]
+fn a_sub_ticket_that_cannot_be_read_stays_listed() {
+    let env = Env::new();
+    three_phases(&env);
+    let index = index(&env);
+    // Gone bad after the sync, so the index still has its rows.
+    env.write("kiln-1.2.md", "not a Ticket");
+    for id in ["kiln-1", "kiln-1.2"] {
+        let plan = plan_for(&index, &ticket(id)).unwrap().unwrap();
+        assert_second_unreadable(&plan);
+        assert_eq!(plan.phases[1].title, "Ticket kiln-1.2");
+    }
+}
+
+#[test]
+fn a_sub_ticket_that_no_longer_parses_stays_listed() {
+    let env = Env::new();
+    three_phases(&env);
+    index(&env);
+    env.write("kiln-1.2.md", "not a Ticket");
+    // The sync drops its rows; the file name still says whose it is.
+    for id in ["kiln-1", "kiln-1.2"] {
+        assert_second_unreadable(&plan(&env, id).unwrap());
+    }
+}
+
+#[test]
+fn an_unparseable_file_belongs_to_the_plan_its_parent_line_names() {
+    let env = Env::new();
+    add(&env, "kiln-1", "doing", "null", "");
+    add(&env, "kiln-2", "todo", "null", "");
+    env.write("kiln-7.md", "---\nparent: \"kiln-1\" # moved\n: [\n---\n");
+    env.write("kiln-1.1.md", "---\nparent: kiln-2\n: [\n---\n");
+    let ids = |id: &str| -> Vec<String> {
+        let plan = plan(&env, id).unwrap();
+        plan.phases.iter().map(|p| p.id.to_string()).collect()
+    };
+    assert_eq!(ids("kiln-1"), ["kiln-7"]);
+    assert_eq!(ids("kiln-2"), ["kiln-1.1"]);
 }

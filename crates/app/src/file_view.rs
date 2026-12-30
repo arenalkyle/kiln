@@ -1027,6 +1027,7 @@ impl Render for FileView {
                     theme: &theme,
                     id: &id,
                     link_clicked: Rc::new(Cell::new(false)),
+                    checks: None,
                     on_action: None,
                     on_link: Some(self.link_handler(cx)),
                     on_diagram: Some(self.diagram_handler(cx)),

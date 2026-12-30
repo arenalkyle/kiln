@@ -196,12 +196,15 @@ mod tests {
         let phase = |ticked: usize| kiln_core::plan::Phase {
             id: "kiln-1.1".parse().expect("an id"),
             title: "One".into(),
+            path: "kiln-1.1.md".into(),
             state: kiln_core::ticket::State::Done,
+            unreadable: false,
             criteria: list(&["- [x] c\n".repeat(ticked), "- [ ] c\n".repeat(5 - ticked)].concat()),
         };
         let mut plan = Plan {
             id: "kiln-1".parse().expect("an id"),
             title: "Big".into(),
+            path: "kiln-1.md".into(),
             criteria: Vec::new(),
             phases: vec![phase(2); 8],
             current: Some(2),

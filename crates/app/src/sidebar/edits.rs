@@ -18,6 +18,7 @@ use kiln_core::ticket::TicketId;
 use kiln_core::ticket::is_agent_ready_label;
 use kiln_core::ticket::now_utc;
 use kiln_core::ticket::switch_agent_ready;
+use kiln_core::ticket::tick_criterion;
 use kiln_core::windows::MAIN_WINDOW;
 use std::path::Path;
 
@@ -40,6 +41,32 @@ impl TicketsSidebar {
             )
             .into_any_element()
         })
+    }
+
+    /// Ticks or unticks criterion `n` (from 1) of the open Ticket, if it still reads `text`.
+    pub fn tick_criterion(&mut self, n: usize, text: String, ticked: bool, cx: &mut Context<Self>) {
+        let Some(d) = &self.detail else { return };
+        let (ws, path, id) = (self.ws.clone(), d.path.clone(), d.id.to_string());
+        let written = path.clone();
+        self.write(
+            &id.clone(),
+            &format!("tick {n} {ticked}"),
+            cx,
+            move || tick_criterion(&ws, &path, n, &text, ticked),
+            move |this, result, cx| {
+                this.reload_detail(cx);
+                match result {
+                    Ok(_) => this
+                        .area
+                        .update(cx, |a, cx| a.set_plan_tick(&written, n, ticked, cx)),
+                    Err(err) => match this.detail.as_mut().filter(|d| d.path == written) {
+                        Some(d) => d.error = Some(err.to_string()),
+                        None => this.notice = Some(format!("Could not save {id}: {err}")),
+                    },
+                }
+                this.refresh(cx);
+            },
+        );
     }
 
     pub fn save_title(&mut self, text: &str, cx: &mut Context<Self>) {

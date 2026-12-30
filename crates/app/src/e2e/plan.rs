@@ -1,5 +1,7 @@
 //! The plan marker above a terminal and the Plan panel it opens (ADR-0033).
 
+use std::path::Path;
+
 use gpui::{Entity, Focusable, point, px};
 use kiln_core::layout::Axis;
 use kiln_core::session::Binding;
@@ -16,6 +18,7 @@ use crate::plan_model::Section;
 use crate::terminal_area::TerminalArea;
 use crate::terminal_window::marker;
 use crate::tokens::HIT_TARGET;
+use crate::ui::painted_bounds;
 
 fn start(h: &mut Harness, area: &Entity<TerminalArea>, binding: Binding) -> u64 {
     let session =
@@ -173,4 +176,105 @@ fn pressing_the_marker_focuses_its_pane() {
     assert_eq!(focus(&h), first);
     h.wait_for("the keyboard in the pane", |h| has_keyboard(h, &area, left));
     assert!(!has_keyboard(&mut h, &area, right));
+}
+
+/// Waits until the file at `path` reads `expected` and the box has been drawn again.
+fn wait_file(h: &mut Harness, path: &Path, expected: &str) {
+    h.wait_for("the file", |_| {
+        std::fs::read_to_string(path).is_ok_and(|text| text == expected)
+    });
+    h.update(|window, _| window.refresh());
+    h.settle();
+}
+
+#[test]
+fn a_click_in_the_panel_ticks_and_unticks_the_file() {
+    let mut h = Harness::new("plan-tick");
+    let ws = h.open_workspace();
+    h.enable_tickets();
+    let ticket = create_ticket_with(&ws, "Big", None, |t| {
+        t.set_body("## Acceptance criteria\n\n- [ ] a\n");
+    })
+    .expect("ticket");
+    let path = ws.tickets_dir().join(format!("{}.md", ticket.id));
+    let before = std::fs::read_to_string(&path).expect("the file");
+    let after = before.replace("[ ] a", "[x] a");
+    let area = sessions_area(&mut h, &ws);
+    let terminal = start(&mut h, &area, Binding::Ticket(ticket.id.to_string()));
+    h.wait_for("the marker", |_| marker_of(terminal).is_some());
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.set_plan_open(true, window, cx)));
+    let ticked = |h: &Harness| listed(h).is_some_and(|s| s[0].criteria[0].ticked);
+
+    for (expected, on) in [(&after, true), (&before, false)] {
+        h.wait_for("the box", |_| painted_bounds("plan-criterion").is_some());
+        // The panel is revealed by a mask on the real clock, and a masked box takes no click.
+        std::thread::sleep(crate::tokens::motion::NORMAL * 2);
+        h.update(|window, _| window.refresh());
+        h.settle();
+        let row = painted_bounds("plan-criterion").expect("a box");
+        assert!(row.size.height >= HIT_TARGET);
+        // Its very edge: the whole height is the checkbox's, not only the box.
+        click(&mut h, point(row.left() + px(6.), row.bottom() - px(1.)));
+        wait_file(&mut h, &path, expected);
+        h.wait_for("the panel to show it", |h| ticked(h) == on);
+    }
+}
+
+#[test]
+fn a_click_in_the_ticket_view_ticks_and_the_file_is_read_again() {
+    let mut h = Harness::new("plan-tick-detail");
+    let ws = h.open_workspace();
+    h.enable_tickets();
+    let ticket = create_ticket_with(&ws, "Big", None, |t| {
+        t.set_body(
+            "## Acceptance criteria\n\n- [x] a\n- [ ] b\n- [ ] c\n\n\
+             ## Notes\n\n- [ ] d\n- [ ] e\n",
+        );
+    })
+    .expect("ticket");
+    let id = ticket.id.to_string();
+    let path = ws.tickets_dir().join(format!("{id}.md"));
+    let before = std::fs::read_to_string(&path).expect("the file");
+    let area = sessions_area(&mut h, &ws);
+    let terminal = start(&mut h, &area, Binding::Ticket(id.clone()));
+    h.wait_for("1 of 3", |_| {
+        marker_of(terminal).is_some_and(|m| m.0 == "1 of 3")
+    });
+    let sidebar = h
+        .view
+        .read_with(&h.cx, |v, _| v.sidebar().cloned())
+        .expect("sidebar");
+    h.wait_for("the Ticket", |h| {
+        sidebar.read_with(&h.cx, |s, _| s.loaded() && !s.groups().todo.is_empty())
+    });
+    h.cx.update(|cx| sidebar.update(cx, |s, cx| s.open_detail(&id, cx)));
+    let boxes = |h: &Harness| sidebar.read_with(&h.cx, |s, _| s.detail_boxes());
+
+    // Ticked on disk: the marker and the open Ticket read it again.
+    let second = before.replace("[ ] b", "[x] b");
+    std::fs::write(&path, &second).expect("write");
+    h.wait_for("2 of 3", |_| {
+        marker_of(terminal).is_some_and(|m| m.0 == "2 of 3")
+    });
+    h.wait_for("the Ticket view", |h| {
+        boxes(h) == [true, true, false, false, false]
+    });
+
+    // The last criterion is the last box that takes a click; those under Notes do not.
+    let third = second.replace("[ ] c", "[x] c");
+    for (expected, text) in [(&third, "3 of 3"), (&second, "2 of 3")] {
+        h.update(|window, _| window.refresh());
+        h.settle();
+        h.wait_for("the box", |_| painted_bounds("criterion-box").is_some());
+        let at = painted_bounds("criterion-box").expect("a box").center();
+        click(&mut h, at);
+        wait_file(&mut h, &path, expected);
+        h.wait_for("the marker", |_| {
+            marker_of(terminal).is_some_and(|m| m.0 == text)
+        });
+        h.wait_for("the write", |h| {
+            sidebar.read_with(&h.cx, |s, _| !s.saving())
+        });
+    }
 }

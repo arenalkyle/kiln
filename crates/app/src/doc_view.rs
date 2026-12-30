@@ -466,6 +466,7 @@ impl Render for DocView {
                     theme: &theme,
                     id: &id,
                     link_clicked: self.link_clicked.clone(),
+                    checks: None,
                     on_action: Some(on_action),
                     on_link: Some(self.link_handler(cx)),
                     on_diagram: Some(self.diagram_handler(cx)),

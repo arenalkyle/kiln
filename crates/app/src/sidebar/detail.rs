@@ -8,6 +8,8 @@ use gpui::Entity;
 use gpui::prelude::*;
 use kiln_core::Dirs;
 use kiln_core::Workspace;
+#[cfg(test)]
+use kiln_core::md::BlockKind;
 use kiln_core::md::Doc;
 use kiln_core::settings::Repo;
 use kiln_core::ticket::State;
@@ -71,6 +73,20 @@ impl TicketsSidebar {
     #[cfg(test)]
     pub fn timeline(&self) -> Option<&Entity<TimelineView>> {
         self.detail.as_ref().map(|d| &d.timeline)
+    }
+
+    /// Which task lines of the open Ticket are drawn ticked.
+    #[cfg(test)]
+    pub(crate) fn detail_boxes(&self) -> Vec<bool> {
+        let blocks = self.detail.iter().flat_map(|d| &d.body.blocks);
+        blocks
+            .filter_map(|b| match &b.kind {
+                BlockKind::List { items, .. } => Some(items),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|i| i.checked)
+            .collect()
     }
 
     pub fn detail_error(&self) -> Option<&str> {
@@ -281,6 +297,7 @@ impl TicketsSidebar {
                     (Ok(t), open) => {
                         if let Some(d) = open {
                             d.loaded_title = t.title.clone();
+                            d.body = Doc::parse(&body_text(t.body()));
                             d.ticket = t;
                             d.error = None;
                             this.refresh_ghost(cx);

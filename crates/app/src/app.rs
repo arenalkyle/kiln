@@ -339,6 +339,9 @@ impl AppView {
         if let Some(todo) = &self.todo_panel {
             todo.read(cx).drain_writes();
         }
+        if let Some(plan) = &self.plan_panel {
+            plan.read(cx).drain_writes();
+        }
         area.update(cx, |a, acx| {
             a.enter_background(acx);
             a.announce_background(acx);

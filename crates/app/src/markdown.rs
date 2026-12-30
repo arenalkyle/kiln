@@ -10,9 +10,11 @@ use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 
+use crate::ui::paint_probe;
 use gpui::{
-    AnyElement, App, FontStyle, FontWeight, HighlightStyle, InteractiveText, MouseButton,
-    MouseDownEvent, SharedString, StyledText, UnderlineStyle, Window, div, hsla, prelude::*, px,
+    AnyElement, App, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText, MouseButton,
+    MouseDownEvent, SharedString, Stateful, StyledText, UnderlineStyle, Window, div, hsla,
+    prelude::*, px,
 };
 use gpui_component::button::Button;
 use gpui_component::{Sizable, Theme};
@@ -33,6 +35,17 @@ pub enum DocAction {
 }
 
 pub type OnAction = Rc<dyn Fn(DocAction, &mut Window, &mut App)>;
+pub type OnCheck = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// Boxes that take a click without the rest of the document being editable.
+#[derive(Clone)]
+pub struct Checks {
+    /// Offsets in the source of the character between each box's brackets.
+    pub marks: Vec<usize>,
+    /// Takes the index in `marks` of the clicked box.
+    pub on_check: OnCheck,
+}
+
 /// Takes a clicked link that is not a web or mail link.
 pub type OnLink = Rc<dyn Fn(&str, &mut App)>;
 /// Takes the text of the Mermaid block whose **Show diagram** was clicked.
@@ -60,6 +73,8 @@ pub struct DocRender<'a> {
     pub link_clicked: Rc<Cell<bool>>,
     /// `None` renders read-only.
     pub on_action: Option<OnAction>,
+    /// The task lines that can be ticked in an otherwise read-only document.
+    pub checks: Option<Checks>,
     /// `None` leaves file links inert.
     pub on_link: Option<OnLink>,
     /// `None` shows Mermaid blocks as code only.
@@ -427,19 +442,31 @@ fn render_list(
                     .font_family(theme.mono_font_family.clone())
                     .text_color(theme.primary)
                     .child(label);
-                match r.on_action.clone() {
-                    Some(act) => m
-                        .flex()
+                let check = r.checks.as_ref().and_then(|c| {
+                    let mark = item.check.as_ref()?.end.checked_sub(2)?;
+                    let n = c.marks.iter().position(|m| *m == mark)?;
+                    Some((n, c.on_check.clone()))
+                });
+                let box_target = |m: Stateful<Div>| {
+                    m.flex()
                         .items_center()
                         .min_w(HIT_TARGET)
                         .h(HIT_TARGET)
                         .my(px(-4.0))
                         .cursor_pointer()
+                };
+                match (r.on_action.clone(), check) {
+                    (Some(act), _) => box_target(m)
                         .on_click(move |_, window, cx| {
                             act(DocAction::Toggle(block, ix), window, cx);
                         })
                         .into_any_element(),
-                    None => m.into_any_element(),
+                    (None, Some((n, on_check))) => box_target(m)
+                        .relative()
+                        .child(paint_probe("criterion-box"))
+                        .on_click(move |_, window, cx| on_check(n, window, cx))
+                        .into_any_element(),
+                    (None, None) => m.into_any_element(),
                 }
             }
             None => div()
