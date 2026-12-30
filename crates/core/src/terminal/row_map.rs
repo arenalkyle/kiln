@@ -30,6 +30,11 @@ impl RowMap {
             .unwrap_or_default()
     }
 
+    /// The first line under the empty rows; `None` where there are none.
+    pub fn area_start(self) -> Option<usize> {
+        (self.gap > 0).then(|| usize::try_from(self.start).ok())?
+    }
+
     /// The row that shows `line`.
     pub fn row(self, line: i32) -> i32 {
         if line < self.start {

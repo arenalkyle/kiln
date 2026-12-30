@@ -761,6 +761,140 @@ fn claudes_prompt_area_is_drawn_on_the_bottom_edge() {
     h.finish();
 }
 
+/// With the empty rows above Claude's prompt area, selection, links, the cursor click and mouse
+/// reports reach the row that is drawn under the pointer, and the empty rows ignore clicks.
+#[test]
+fn pointing_hits_the_drawn_row_around_the_empty_rows() {
+    let mut h = Harness::new("scroll-prompt-area-pointing");
+    h.open_workspace();
+    let folder = std::path::absolute(&h.root).expect("a folder");
+    std::fs::write(folder.join("note.txt"), "").expect("a file");
+    let spec = TabSpec {
+        cwd: Some(folder),
+        ..waiting_tab()
+    };
+    let (view, t) = open(&mut h, Some(spec));
+    hold_claude(&mut h);
+    wait_until_waiting(&mut h, &t);
+    let (cols, rows) = t.with_model(|m| (m.size().cols, m.size().lines));
+    let rule = "─".repeat(cols);
+    // Six lines: two of conversation, then the box and the mode line.
+    let screen = format!(
+        "\x1b[2J\x1b[3J\x1b[H\x1b[?25halpha one\r\nbravo two\r\n{rule}\r\n❯ draft here\r\n{rule}\r\n  footer note.txt\x1b[2A\r\x1b[12C"
+    );
+    t.set_claude_seen(true);
+    feed(&mut h, &view, &t, &screen);
+    let (mode_row, draft_row, empty_row) = (rows - 1, rows - 3, rows / 2);
+
+    let (x, y, ch) = view.read_with(&h.cx, |v, _| {
+        let (y, ch) = v.rows_at();
+        (v.origin_x(), y, ch)
+    });
+    let cell = view.read_with(&h.cx, |v, _| v.gutter().left() - x) / cols as f32;
+    // `half` 0.25 is the left half of the cell, 0.75 the right one.
+    let at = |col: usize, half: f32, row: usize| {
+        point(
+            x + cell * (col as f32 + half),
+            y + px(ch * (row as f32 + 0.5)),
+        )
+    };
+    let press = |h: &mut Harness, position: Point<Pixels>, click_count: usize| {
+        send(
+            h,
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                click_count,
+                ..MouseDownEvent::default()
+            }),
+        );
+        h.settle();
+    };
+    let double = |h: &mut Harness, position: Point<Pixels>| {
+        press(h, position, 2);
+        up(h, position);
+    };
+    let drag = |h: &mut Harness, from: Point<Pixels>, to: Point<Pixels>| {
+        press(h, from, 1);
+        drag_to(h, to);
+        up(h, to);
+        h.settle();
+    };
+    let selected = |h: &Harness| view.read_with(&h.cx, |v, _| v.selection_text());
+
+    double(&mut h, at(0, 0.25, 0));
+    assert_eq!(selected(&h).as_deref(), Some("alpha"), "above the gap");
+    double(&mut h, at(2, 0.25, mode_row));
+    assert_eq!(selected(&h).as_deref(), Some("footer"), "below the gap");
+    double(&mut h, at(2, 0.25, empty_row));
+    press(&mut h, at(5, 0.25, empty_row), 1);
+    up(&mut h, at(5, 0.25, empty_row));
+    assert_eq!(selected(&h).as_deref(), Some("footer"), "an empty row");
+
+    let top = "alpha one\nbravo two";
+    let area = format!("{rule}\n❯ draft here\n{rule}\n  footer note.txt");
+    drag(&mut h, at(0, 0.25, 0), at(cols - 1, 0.75, mode_row));
+    assert_eq!(selected(&h), Some(format!("{top}\n{area}")), "across");
+    drag(&mut h, at(0, 0.25, 0), at(3, 0.25, empty_row));
+    assert_eq!(selected(&h).as_deref(), Some(top), "down into the gap");
+    drag(&mut h, at(cols - 1, 0.75, mode_row), at(3, 0.25, empty_row));
+    assert_eq!(selected(&h), Some(area), "up into the gap");
+
+    let secondary = |h: &mut Harness, position: Point<Pixels>| {
+        h.update(|window, cx| {
+            let modifiers = Modifiers::secondary_key(cx);
+            let event = MouseMoveEvent {
+                position,
+                modifiers,
+                ..MouseMoveEvent::default()
+            };
+            window.dispatch_event(PlatformInput::MouseMove(event), cx);
+            let event = MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers,
+                click_count: 1,
+                ..MouseDownEvent::default()
+            };
+            window.dispatch_event(PlatformInput::MouseDown(event), cx)
+        });
+        up(h, position);
+        h.settle();
+    };
+    let link = |h: &Harness| view.read_with(&h.cx, |v, _| v.link_rows());
+    let name = at(11, 0.25, mode_row);
+    h.update(|window, cx| {
+        let event = MouseMoveEvent {
+            position: name,
+            modifiers: Modifiers::secondary_key(cx),
+            ..MouseMoveEvent::default()
+        };
+        window.dispatch_event(PlatformInput::MouseMove(event), cx)
+    });
+    h.wait_for("the link", |h| !link(h).is_empty());
+    assert_eq!(link(&h), vec![i32::try_from(mode_row).unwrap()]);
+
+    secondary(&mut h, at(2, 0.25, draft_row));
+    assert_eq!(
+        view.read_with(&h.cx, |v, _| v.moved.clone()),
+        b"\x1b[D".repeat(10),
+        "the cursor goes to the start of the draft"
+    );
+
+    feed(&mut h, &view, &t, "\x1b[?1000h\x1b[?1006h");
+    let reported = |h: &Harness| view.read_with(&h.cx, |v, _| v.reported_cell());
+    press(&mut h, at(4, 0.25, empty_row), 1);
+    up(&mut h, at(4, 0.25, empty_row));
+    assert_eq!(reported(&h), None, "an empty row is not reported");
+    press(&mut h, at(4, 0.25, mode_row), 1);
+    up(&mut h, at(4, 0.25, mode_row));
+    assert_eq!(reported(&h), Some((4, 5)), "the mode line");
+    press(&mut h, at(1, 0.25, 1), 1);
+    up(&mut h, at(1, 0.25, 1));
+    assert_eq!(reported(&h), Some((1, 1)), "above the gap");
+    h.finish();
+}
+
 /// Ctrl+click (Cmd+click) on a character of Claude's prompt sends the arrows that lead there,
 /// scrolled up or not; anywhere else it sends nothing.
 #[test]

@@ -476,6 +476,8 @@ fn the_row_map_puts_a_new_sessions_prompt_area_on_the_bottom_edge() {
     assert_eq!(row, 29);
     assert_eq!(map.row(1), 1, "the conversation stays at the top");
     assert_eq!(map.row(13), 13);
+    assert_eq!(map.area_start(), Some(14));
+    assert_eq!(RowMap::default().area_start(), None);
     for row in 14..25 {
         assert_eq!(map.line(row), None, "an empty row");
     }

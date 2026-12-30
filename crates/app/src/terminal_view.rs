@@ -155,8 +155,11 @@ struct Pointed {
     cell: MCell,
     /// In the pinned prompt: how far the view is scrolled.
     pinned: Option<usize>,
-    /// On the blank rows above the rule, where no text is; `cell` is then the last text row.
+    /// Where no text is: above the pinned rule or on an empty row above the prompt area; `cell`
+    /// is then the last text row above.
     blank: bool,
+    /// On an empty row above Claude's prompt area: the line that area starts on.
+    gap: Option<usize>,
 }
 
 impl Pointed {
@@ -166,6 +169,15 @@ impl Pointed {
             row: self.cell.row - self.pinned.unwrap_or(0),
             ..self.cell
         }
+    }
+}
+
+/// Which row shows which line. `claude`: the pane runs Claude and no line is shown in part.
+fn row_map(m: &TermModel, claude: bool) -> RowMap {
+    if claude {
+        RowMap::claude(m)
+    } else {
+        RowMap::default()
     }
 }
 
@@ -231,6 +243,9 @@ pub struct TerminalView {
     composing: String,
     /// The selection was started in the pinned prompt, which it then does not leave.
     select_pinned: bool,
+    /// The selection was started below the empty rows, so that a drag into them ends at the
+    /// start of the prompt area, not at the end of the conversation.
+    select_below: bool,
     seen_output: Option<u64>,
     #[cfg(test)]
     jump_at: Rc<Cell<Bounds<Pixels>>>,
@@ -329,6 +344,7 @@ impl TerminalView {
             epoch: handle_epoch,
             composing: String::new(),
             select_pinned: false,
+            select_below: false,
             seen_output: None,
             #[cfg(test)]
             jump_at: Rc::default(),
@@ -426,6 +442,7 @@ impl TerminalView {
         let mut row = ((y / m.cell_h.max(1.0)) as usize).min(m.rows.saturating_sub(1));
         let mut pinned = None;
         let mut blank = false;
+        let mut gap = None;
         if let Some(p) = self.pinned() {
             if row >= p.top {
                 row = p.live.start + (row - p.top) + p.offset;
@@ -433,6 +450,18 @@ impl TerminalView {
             } else {
                 blank = row >= p.text_rows();
                 row = row.min(p.text_rows().saturating_sub(1));
+            }
+        } else {
+            let map = self.row_map();
+            // A row of the pane, far below `i32::MAX`.
+            let line = i32::try_from(row).ok().and_then(|r| map.line(r));
+            match line.and_then(|l| usize::try_from(l).ok()) {
+                Some(line) => row = line,
+                None => {
+                    gap = map.area_start();
+                    blank = true;
+                    row = gap.unwrap_or(0).saturating_sub(1);
+                }
             }
         }
         Pointed {
@@ -442,6 +471,7 @@ impl TerminalView {
             },
             pinned,
             blank,
+            gap,
         }
     }
 
@@ -452,9 +482,17 @@ impl TerminalView {
             return Vec::new();
         };
         let (over, prompt) = split_link(h.cells.clone(), h.pinned, self.pinned().as_ref());
-        let mut rows: Vec<i32> = over.iter().chain(&prompt).map(|c| c.row).collect();
+        let map = self.row_map();
+        let over = over.iter().map(|c| map.row(c.row));
+        let mut rows: Vec<i32> = over.chain(prompt.iter().map(|c| c.row)).collect();
         rows.dedup();
         rows
+    }
+
+    /// The map of the screen as it is now.
+    fn row_map(&self) -> RowMap {
+        let claude = self.handle.runs_claude() && self.router.pixel.frac == 0.0;
+        self.handle.with_model(|m| row_map(m, claude))
     }
 
     fn mode(&self) -> TermMode {
@@ -794,6 +832,12 @@ impl TerminalView {
         self.metrics.get().origin.x
     }
 
+    /// The cell, as (column, row), of the last press or drag the program was told of.
+    #[cfg(test)]
+    pub fn reported_cell(&self) -> Option<(usize, usize)> {
+        self.last_cell.map(|c| (c.col, c.row))
+    }
+
     #[cfg(test)]
     pub fn placed(&self) -> RowMap {
         self.placed.get()
@@ -1037,10 +1081,18 @@ impl TerminalView {
         let m = self.metrics.get();
         let x = (pos.x - m.origin.x).as_f32().max(0.0) / m.cell_w.max(1.0);
         let at = self.cell_at(pos);
+        let (row, col, right_half) = match at.gap {
+            Some(area) if self.select_below => (area, 0, false),
+            Some(_) => (at.cell.row, m.cols.saturating_sub(1), true),
+            None => {
+                let right_half = x.fract() >= 0.5 || x >= m.cols as f32;
+                (at.cell.row, at.cell.col, right_half)
+            }
+        };
         let select = SelectAt {
-            row: at.cell.row,
-            col: at.cell.col,
-            right_half: x.fract() >= 0.5 || x >= m.cols as f32,
+            row,
+            col,
+            right_half,
         };
         (select, at.pinned.is_some())
     }
@@ -1056,11 +1108,17 @@ impl TerminalView {
         let (at, pinned) = self.select_at(ev.position);
         let same_side = mem::replace(&mut self.select_pinned, pinned) == pinned;
         let extend = same_side && ev.modifiers.shift && ev.click_count < 2;
-        self.handle.with_model(|t| {
-            if !(extend && t.extend_selection(at)) {
+        let area = self.row_map().area_start();
+        let extended = self.handle.with_model(|t| {
+            let extended = extend && t.extend_selection(at);
+            if !extended {
                 t.start_selection(at, by);
             }
+            extended
         });
+        if !extended {
+            self.select_below = area.is_some_and(|a| at.row >= a);
+        }
         self.drag = Some(Drag::Select);
         cx.notify();
     }
@@ -1353,6 +1411,12 @@ impl TerminalView {
             return;
         }
         let mouse_mode = self.mode().intersects(TermMode::MOUSE_MODE) && !ev.modifiers.shift;
+        // The empty rows ignore clicks. The right-click menu is the pane's, not a cell's.
+        if self.cell_at(ev.position).gap.is_some()
+            && (mouse_mode || button != MouseButtonKind::Right)
+        {
+            return;
+        }
         if button == MouseButtonKind::Left
             && ev.modifiers.secondary(cx)
             && self.open_at(ev.position, mouse_mode, cx)
@@ -1435,6 +1499,8 @@ impl Focusable for TerminalView {
 
 struct Prepared {
     snap: Snapshot,
+    /// Where the last frame drew the screen's rows.
+    map: RowMap,
     cell_w: f32,
     cell_h: f32,
     fg: Rgb,
@@ -1570,21 +1636,17 @@ impl Render for TerminalView {
                             height: bounds.size.height.as_f32(),
                         });
                         let claude = handle.runs_claude() && frac == 0.0;
-                        let (snap, marks) = handle.with_model(|m| {
+                        let (snap, marks, map) = handle.with_model(|m| {
                             let mut snap = snapshot(m, frac > 0.0, &pal);
                             let mut marks =
                                 find.as_ref().map_or_else(Vec::new, |(needle, mark)| {
                                     needle.borrow_mut().visible(m, *mark)
                                 });
-                            let map = if claude {
-                                RowMap::claude(m)
-                            } else {
-                                RowMap::default()
-                            };
+                            let map = row_map(m, claude);
                             map.place(&mut snap, &mut marks);
                             #[cfg(test)]
                             placed.set(map);
-                            (snap, marks)
+                            (snap, marks, map)
                         });
                         let height = bounds.size.height.as_f32();
                         let thumb = handle.with_model(|t| {
@@ -1605,6 +1667,7 @@ impl Render for TerminalView {
                             pinned,
                             marks,
                             snap,
+                            map,
                             cell_w,
                             cell_h,
                             fg: pal.fg,
@@ -1654,7 +1717,10 @@ impl Render for TerminalView {
                             cx,
                         );
                         let pinned = prep.pinned.as_ref().map(|(p, ..)| p);
-                        let (scrolled, live) = split_link(link, link_pinned, pinned);
+                        let (mut scrolled, live) = split_link(link, link_pinned, pinned);
+                        for c in &mut scrolled {
+                            c.row = prep.map.row(c.row);
+                        }
                         if let Some((_, rows, marks)) = &prep.pinned {
                             let area = Bounds::new(
                                 point(bounds.origin.x, box_top),
@@ -2064,6 +2130,7 @@ mod tests {
                 cell,
                 pinned,
                 blank: false,
+                gap: None,
             }
             .on_screen()
         };
