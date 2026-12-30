@@ -144,7 +144,8 @@ pub fn edge_at(model: &TermModel, shown: &[Option<FoldRow>], at: usize) -> Optio
 }
 
 /// Moves the dragged edge `by` rows down from where it was pressed. `shown` is the last
-/// layout; the upper edge stays on its row.
+/// layout; scrolled up, the upper edge stays on its row, at the live bottom the view stays there
+/// and follows the output.
 pub fn drag_edge(model: &mut TermModel, shown: &[Option<FoldRow>], drag: EdgeDrag, by: i32) {
     let room = room(model);
     if room < MIN_AREA {
@@ -159,7 +160,9 @@ pub fn drag_edge(model: &mut TermModel, shown: &[Option<FoldRow>], drag: EdgeDra
         |r| matches!(r, Some(FoldRow::Edge { head, up: true, .. }) if *head == drag.head),
     );
     model.boxes.entry(drag.id).or_default().height = Some(rows);
-    if let Some(at) = upper {
+    if model.display_offset() > 0
+        && let Some(at) = upper
+    {
         fold::keep_row(
             model,
             at,
@@ -273,6 +276,11 @@ mod tests {
         down - up - 1
     }
 
+    /// Text rows of the first part's box, also with an edge outside the pane.
+    fn height(m: &TermModel) -> usize {
+        view(m, &fold::parts(m)[0]).expect("a box").rows
+    }
+
     fn opened_long() -> TermModel {
         let mut m = filled(1000, "\r\n● done", 30);
         click(&mut m, |t| t.starts_with('+'));
@@ -303,7 +311,7 @@ mod tests {
         for (by, rows) in [(100, 28), (-100, 3), (0, 20)] {
             let shown = fold::layout(&m);
             drag_edge(&mut m, &shown, drag, by);
-            assert_eq!(text_rows(&m), rows, "dragged by {by}");
+            assert_eq!(height(&m), rows, "dragged by {by}");
         }
     }
 
@@ -324,6 +332,34 @@ mod tests {
         click(&mut m, |t| t.starts_with('^') || t.starts_with('v'));
         click(&mut m, |t| t.starts_with('+'));
         assert_eq!(text_rows(&m), 24);
+    }
+
+    #[test]
+    fn growing_a_box_keeps_the_live_bottom_and_scrolled_up_keeps_its_upper_edge() {
+        let mut m = opened_long();
+        assert_eq!(m.display_offset(), 0);
+        let rows = fold::layout(&m);
+        let drag = edge_at(&m, &rows, edges(&m).1).expect("the lower edge");
+        drag_edge(&mut m, &rows, drag, 100);
+        assert_eq!(height(&m), 28);
+        assert_eq!(m.display_offset(), 0);
+        m.feed(b"\r\nafter");
+        assert_eq!(m.display_offset(), 0);
+        assert!(shown(&m).contains(&"after".to_owned()), "{:?}", shown(&m));
+
+        let mut m = opened_long();
+        for _ in 0..40 {
+            m.feed(b"\r\nafter");
+        }
+        m.scroll_rows(1000);
+        let upper = edges(&m).0;
+        let rows = fold::layout(&m);
+        let lower = edges(&m).1;
+        let drag = edge_at(&m, &rows, lower).expect("the lower edge");
+        drag_edge(&mut m, &rows, drag, 5);
+        assert!(m.display_offset() > 0);
+        assert_eq!(edges(&m).0, upper);
+        assert_eq!(text_rows(&m), 25);
     }
 
     #[test]
