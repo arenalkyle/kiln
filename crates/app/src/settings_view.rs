@@ -207,9 +207,12 @@ impl SettingsView {
         view
     }
 
-    pub(crate) fn set_room(&mut self, width: f32, full: bool) {
+    /// `drawn` is false while the column has given way: a page that is not drawn has not had
+    /// the keyboard, so it does not take it back later.
+    pub(crate) fn set_room(&mut self, width: f32, full: bool, drawn: bool) {
         self.width = width;
         self.full = full;
+        self.had_focus &= drawn;
     }
 
     /// Redraws the page, and with it the count of changes, when `input` changes.

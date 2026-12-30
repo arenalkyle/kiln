@@ -7,6 +7,7 @@ use kiln_core::settings::ThemeChoice;
 use super::sessions::area;
 use super::settings::release;
 use super::{Harness, ScreenKind};
+use crate::panel_sides::Panel;
 
 const SAVE_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-s"
@@ -177,5 +178,44 @@ fn a_chosen_shell_is_the_shell_of_new_terminals() {
     let spec = h.cx.update(|cx| area.read(cx).default_spec());
     assert_eq!(spec.program.as_deref(), Some(name));
     assert_eq!(spec.title, name);
+    h.finish();
+}
+
+#[test]
+fn a_column_that_gave_way_does_not_take_the_keyboard_back() {
+    let mut h = Harness::sized("settings-focus-given-way", 1000.0);
+    h.open_workspace();
+    h.enable_tickets();
+    let view = h.view.clone();
+    h.cx.update(|cx| view.update(cx, |v, cx| v.set_sidebar_collapsed(true, cx)));
+    h.settle();
+    h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
+    h.settle();
+    let page = view
+        .read_with(&h.cx, |v, _| v.settings_view().cloned())
+        .expect("settings view");
+    // A second draw, after which the page knows that it has the keyboard.
+    h.update(|window, _| window.refresh());
+    h.settle();
+    assert!(h.update(|window, cx| page.read(cx).search_is_focused(window, cx)));
+    h.cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.set_diff_panel_collapsed(false, cx);
+            v.set_sidebar_collapsed(false, cx);
+        });
+    });
+    h.settle();
+    let drawn = |h: &Harness| {
+        let columns = h.view.read_with(&h.cx, |v, _| v.columns_for_test());
+        columns.all().any(|c| c.panel == Panel::Settings)
+    };
+    assert!(!drawn(&h), "the column gave way");
+    // The keyboard is lost, as when what had it goes away.
+    let stray = h.cx.update(|cx| cx.focus_handle());
+    h.update(|window, cx| window.focus(&stray, cx));
+    h.settle();
+    h.update(|window, _| window.refresh());
+    h.settle();
+    assert!(!h.update(|window, cx| page.read(cx).search_is_focused(window, cx)));
     h.finish();
 }

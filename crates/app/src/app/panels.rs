@@ -545,11 +545,10 @@ impl AppView {
         let columns = self.columns();
         let full = self.settings_full_page(cx);
         if let Some(page) = &self.settings_view {
-            let width = match columns.all().find(|c| c.panel == Panel::Settings) {
-                Some(column) => column.width,
-                None => self.panels.window_width,
-            };
-            page.update(cx, |p, _| p.set_room(width, full));
+            let column = columns.all().find(|c| c.panel == Panel::Settings);
+            let drawn = full || column.is_some();
+            let width = column.map_or(self.panels.window_width, |c| c.width);
+            page.update(cx, |p, _| p.set_room(width, full, drawn));
         }
         let drawn: Vec<Panel> = columns.all().map(|c| c.panel).collect();
         let gave_way = self.panels.drawn_panels.iter().any(|&p| {
