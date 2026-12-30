@@ -21,7 +21,7 @@ use crate::ghosts_panel::GhostsPanel;
 use crate::notifications::watch_input;
 use crate::restore_bar::RestoreBar;
 use crate::session_bar::SessionBar;
-use crate::settings_view::SettingsView;
+use crate::settings_view::{Look, SettingsView};
 use crate::sidebar::{FocusFilter, FocusQuickCreate, FocusTarget, TicketsSidebar, ToggleSidebar};
 use crate::terminal_area::TerminalArea;
 use crate::terminal_window::TerminalWindow;
@@ -61,6 +61,8 @@ pub struct AppView {
     screen: ScreenKind,
     first_run: Entity<FirstRunView>,
     settings_view: Option<Entity<SettingsView>>,
+    /// The unsaved look of the open Settings page, shown in place of the saved one.
+    preview: Option<Look>,
     pub(crate) terminals: Option<Entity<TerminalArea>>,
     pub(crate) main_terminals: Option<Entity<TerminalWindow>>,
     pub(crate) top_drag: Option<top_bar::Drag>,
@@ -130,6 +132,7 @@ impl AppView {
             screen,
             first_run,
             settings_view: None,
+            preview: None,
             terminals: None,
             main_terminals: None,
             session_bar: None,
@@ -353,7 +356,7 @@ fn window_subs(
         // gpui also calls this once as the window opens, where nothing has changed.
         cx.observe_window_appearance(window, move |this: &mut AppView, window, cx| {
             let changed = std::mem::replace(&mut seen, window.appearance()) != seen;
-            if changed && this.settings.theme == ThemeChoice::System {
+            if changed && this.theme_shown() == ThemeChoice::System {
                 Theme::sync_system_appearance(Some(window), cx);
             }
         }),

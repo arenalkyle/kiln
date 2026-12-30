@@ -7,18 +7,34 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Selectable};
-use kiln_core::Settings;
 
 use super::registry::{Control, SECTIONS, Section, Setting};
 use super::save::quit_row;
 use super::{ChosenSection, LIST_WIDTH, ROW_WIDTH, SettingsView};
-use crate::motion::wipe_in;
 use crate::tokens::{HIT_TARGET, space, text};
 use crate::ui::error_text;
 
 impl SettingsView {
     pub(super) fn focus_search(&self, window: &mut Window, cx: &mut App) {
         self.search.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// Leaves the keyboard on the row when the control that has it is about to go.
+    pub(super) fn keep_row_focus(&self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.rows.get(key)
+            && handle.contains_focused(window, cx)
+        {
+            window.focus(handle, cx);
+        }
+    }
+
+    /// Takes the keyboard: to the question if one is asked, else to the search box.
+    pub(crate) fn take_keyboard(&self, window: &mut Window, cx: &mut App) {
+        if self.saving.asking {
+            window.focus(&self.saving.keep_editing, cx);
+        } else {
+            self.focus_search(window, cx);
+        }
     }
 
     pub(super) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -85,19 +101,12 @@ impl SettingsView {
         &self,
         row: &'static Setting,
         control: &'static Control,
-        inline: Option<&Settings>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let muted = cx.theme().muted_foreground;
         let mut col = div()
             .id(SharedString::from(format!("row-{}", row.key)))
-            .track_focus(&self.preview.rows[row.key])
-            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                if *over {
-                    this.preview.hovered = Some(row.key);
-                    cx.notify();
-                }
-            }))
+            .track_focus(&self.rows[row.key])
             .w_full()
             .max_w(px(ROW_WIDTH))
             .flex()
@@ -131,22 +140,12 @@ impl SettingsView {
                 ),
             );
         }
-        if let Some(draft) = inline.filter(|_| self.preview.focused == Some(row.key)) {
-            col = col.child(wipe_in(
-                "settings-preview-under",
-                self.preview_of(row, draft, cx),
-            ));
-        }
         col
     }
 
     /// The rows on screen under a heading for each section, as direct children of the scrolled
     /// area so that it can scroll to one of them.
-    pub(super) fn content(
-        &self,
-        inline: Option<&Settings>,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    pub(super) fn content(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let searching = !self.search.read(cx).value().trim().is_empty();
         for (section, rows) in self.listed(cx) {
@@ -161,10 +160,7 @@ impl SettingsView {
                     .into_any_element(),
             );
             for (row, control) in rows {
-                out.push(
-                    self.setting_row(row, control, inline, cx)
-                        .into_any_element(),
-                );
+                out.push(self.setting_row(row, control, cx).into_any_element());
             }
             if !searching && std::ptr::eq(section, SECTIONS[0]) && !cfg!(target_os = "macos") {
                 out.push(quit_row().into_any_element());
@@ -259,14 +255,8 @@ impl SettingsView {
             .children(self.refused_notice().map(|text| error_text(&text, cx)))
     }
 
-    pub(super) fn body(
-        &self,
-        narrow: bool,
-        beside: bool,
-        draft: &Settings,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let content = self.content((!beside).then_some(draft), cx);
+    pub(super) fn body(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let content = self.content(cx);
         let area = div()
             .id("settings-scroll")
             .size_full()
@@ -297,12 +287,6 @@ impl SettingsView {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .on_hover(cx.listener(|this, over: &bool, _, cx| {
-                        if !*over {
-                            this.preview.hovered = None;
-                            cx.notify();
-                        }
-                    }))
                     .child(
                         div()
                             .relative()
@@ -314,8 +298,7 @@ impl SettingsView {
                                     .enabled(true),
                             )
                             .vertical_scrollbar(&self.scroll),
-                    )
-                    .children(beside.then(|| self.preview_panel(draft, cx))),
+                    ),
             )
     }
 }

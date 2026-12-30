@@ -7,7 +7,7 @@ use gpui_component::input::{Input, InputState};
 use kiln_core::validate::{check_external_prefixes, parse_retention_days};
 use kiln_core::{ExternalPrefix, Settings};
 
-use crate::settings_view::registry::{Control, Errors, Part, Section, Setting};
+use crate::settings_view::registry::{Control, Errors, Section, Setting};
 use crate::settings_view::{PrefixRow, SettingsView, switch};
 use crate::tokens::space;
 use crate::ui::error_text;
@@ -100,7 +100,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "Adds the Ticket sidebar, Ticket chips and cards and Working Docs. Ticket \
                           files are kept either way.",
             default: "Off",
-            changes: Part::Sidebar,
             control: Some(Control {
                 labelled: true,
                 draw: |view, row, cx| {
@@ -121,7 +120,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Keep done Tickets (days)",
             description: "Done Tickets leave the list after this many days.",
             default: "30",
-            changes: Part::Sidebar,
             control: Some(Control {
                 labelled: false,
                 draw: |view, _, _| {
@@ -150,7 +148,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Cards for finished Sessions",
             description: "Cards are raised when work is done.",
             default: "On",
-            changes: Part::Card,
             control: Some(Control {
                 labelled: true,
                 draw: |view, row, cx| {
@@ -173,7 +170,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "External ticket prefixes",
             description: "Prefix like UX and a URL template containing {id}.",
             default: "None",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: draw_prefixes,

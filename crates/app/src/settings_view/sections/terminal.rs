@@ -8,7 +8,7 @@ use kiln_core::Settings;
 use kiln_core::settings::{TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN};
 
 use crate::settings_view::SettingsView;
-use crate::settings_view::registry::{Control, Part, Section, Setting};
+use crate::settings_view::registry::{Control, Section, Setting};
 use crate::tokens::space;
 use crate::ui::value_box;
 
@@ -48,6 +48,12 @@ impl SettingsView {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn set_font_size(&mut self, size: u32, cx: &mut Context<Self>) {
+        self.terminal.font_size = size;
+        cx.notify();
+    }
+
     pub fn set_shell(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         let value = value.to_string();
         self.terminal
@@ -64,10 +70,9 @@ pub(in crate::settings_view) const SECTION: Section = Section {
         Setting {
             key: "terminal_font_size",
             name: "Terminal text size",
-            description: "Every open terminal changes when you save. Text outside terminals does \
+            description: "Every open terminal changes at once. Text outside terminals does \
                           not change.",
             default: "14 pt",
-            changes: Part::Terminal,
             control: Some(Control {
                 labelled: false,
                 draw: draw_font_size,
@@ -85,7 +90,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "The shell of new terminals: the system's, one found on this PC, or a \
                           command. Open terminals keep theirs.",
             default: "The system's shell",
-            changes: Part::Terminal,
             control: Some(Control {
                 labelled: false,
                 draw: draw_shell,

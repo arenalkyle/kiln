@@ -21,7 +21,7 @@ use crate::accounts_model::{
     COLOURS, Login, Row, RowState, colour, free_colour, keep_accounts, new_id, program, row, used,
     users_first,
 };
-use crate::settings_view::registry::{Control, Part, Section, Setting};
+use crate::settings_view::registry::{Control, Section, Setting};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::terminal_area::TerminalArea;
 use crate::tokens::{HIT_TARGET, space, text};
@@ -41,7 +41,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "Your own login and further ones. Changes here apply at once, not on \
                           Save.",
             default: "None",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw,
@@ -54,28 +53,24 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             "Accounts by folder",
             "The account last used in each folder.",
             "None",
-            Part::Text,
         ),
         Setting::hidden(
             "first_account_name",
             "First account name",
             "The name shown for your own login.",
             "None",
-            Part::Text,
         ),
         Setting::hidden(
             "first_account_colour",
             "First account colour",
             "The colour of your own login.",
             "None",
-            Part::Text,
         ),
         Setting::hidden(
             "first_account_removed",
             "First account removed",
             "Your own login is off Kiln's list.",
             "Off",
-            Part::Text,
         ),
     ],
 };

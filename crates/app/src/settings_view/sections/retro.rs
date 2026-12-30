@@ -13,7 +13,7 @@ use kiln_core::retro::store::{self, RetroRecord};
 use kiln_core::settings::{RETRO_COUNT_RANGE, RETRO_DAYS_RANGE};
 
 use crate::settings_view::SettingsView;
-use crate::settings_view::registry::{Control, Errors, Part, Section, Setting};
+use crate::settings_view::registry::{Control, Errors, Section, Setting};
 use crate::tokens::{HIT_TARGET, space, text};
 
 pub(in crate::settings_view) const SECTION: Section = Section {
@@ -26,7 +26,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
                       outside Kiln. Nothing of a retro leaves this computer, apart from the text \
                       Haiku reads.",
         default: "Off",
-        changes: Part::Card,
         control: Some(Control {
             labelled: true,
             draw,

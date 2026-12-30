@@ -10,7 +10,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use kiln_core::shortcuts::{self, Chord, Os};
 
 use crate::settings_view::SettingsView;
-use crate::settings_view::registry::{Control, Part, Section, Setting};
+use crate::settings_view::registry::{Control, Section, Setting};
 use crate::terminal_area::{KEYMAP, effective_keys};
 use crate::tokens::{HIT_TARGET, space, text};
 
@@ -180,7 +180,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
         description: "Press Change, then the new keys; Esc cancels. They work from the moment you \
                       save.",
         default: "The keys Kiln comes with",
-        changes: Part::Text,
         control: Some(Control {
             labelled: false,
             draw: draw_shortcuts,
@@ -190,8 +189,12 @@ pub(in crate::settings_view) const SECTION: Section = Section {
                 s.shortcuts
                     .extend(ours.map(|(name, keys)| (name.clone(), keys.clone())));
             },
-            reset: Some(|view, _, _, cx| {
+            reset: Some(|view, s, _, cx| {
                 view.keys.saved.retain(|name, _| !is_action(name));
+                let theirs = s.shortcuts.iter().filter(|(name, _)| is_action(name));
+                view.keys
+                    .saved
+                    .extend(theirs.map(|(name, keys)| (name.clone(), keys.clone())));
                 view.keys.mode = Mode::Idle;
                 cx.notify();
             }),

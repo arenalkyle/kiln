@@ -46,7 +46,7 @@ impl Ticker {
         cx: &mut Context<Self>,
     ) -> E {
         let strip = self.with_menu(strip, None, STRIP, cx);
-        if let Some(settings) = self.area.read(cx).settings() {
+        if let Some(settings) = self.area.read(cx).shown_settings() {
             self.menu.bar.update(cx, |menu, _| menu.sync(settings));
         }
         strip
@@ -80,7 +80,7 @@ impl Ticker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(settings) = self.area.read(cx).settings() else {
+        let Some(settings) = self.area.read(cx).shown_settings() else {
             return;
         };
         let at = at.unwrap_or_else(|| {

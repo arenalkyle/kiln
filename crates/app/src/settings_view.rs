@@ -10,20 +10,19 @@ use gpui::{
 use gpui_component::Disableable;
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Escape, InputState};
+use kiln_core::settings::{PanelSides, ThemeChoice};
 use kiln_core::{Dirs, Settings};
 
 use crate::tokens::{HIT_TARGET, space};
 use crate::ui::{paint_probe, screen};
 
 mod nav;
-mod preview;
 mod registry;
 mod save;
 mod sections;
 #[cfg(test)]
 mod test_access;
 
-use preview::{PANEL_FROM, Previews};
 #[cfg(test)]
 use registry::SECTIONS;
 use registry::{Errors, Setting};
@@ -72,6 +71,36 @@ const LIST_WIDTH: f32 = 200.0;
 /// The widest a row gets.
 const ROW_WIDTH: f32 = 640.0;
 
+/// The part of [`Settings`] that shows on the window before Save.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Look {
+    pub theme: ThemeChoice,
+    pub terminal_font_size: u32,
+    pub status_bar_text: u32,
+    pub status_bar_hidden: Vec<String>,
+    pub panel_sides: PanelSides,
+    pub top_hidden: Vec<String>,
+}
+
+impl Look {
+    pub fn of(s: &Settings) -> Self {
+        Self {
+            theme: s.theme,
+            terminal_font_size: s.terminal_font_size,
+            status_bar_text: s.status_bar_text,
+            status_bar_hidden: s.status_bar_hidden.clone(),
+            panel_sides: s.panel_sides.clone(),
+            top_hidden: s.top_bar.hidden.clone(),
+        }
+    }
+
+    /// Puts the bar items this look shows on `s`, for the bars' menus.
+    pub fn show_bars(&self, s: &mut Settings) {
+        s.status_bar_hidden.clone_from(&self.status_bar_hidden);
+        s.top_bar.hidden.clone_from(&self.top_hidden);
+    }
+}
+
 struct PrefixRow {
     prefix: Entity<InputState>,
     template: Entity<InputState>,
@@ -96,7 +125,8 @@ pub struct SettingsView {
     keys: sections::shortcuts::Editor,
     search: Entity<InputState>,
     nav: nav::State,
-    preview: Previews,
+    /// A handle for each row, never a tab stop.
+    rows: HashMap<&'static str, FocusHandle>,
     accounts: sections::accounts::Accounts,
     retro: sections::retro::State,
     ghosts: sections::ghosts::State,
@@ -161,7 +191,9 @@ impl SettingsView {
             errors: HashMap::new(),
             search,
             nav: nav::State::default(),
-            preview: Previews::new(cx),
+            rows: registry::shown()
+                .map(|(row, _)| (row.key, cx.focus_handle()))
+                .collect(),
             retro: sections::retro::State::new(&settings, window, cx),
             ghosts: sections::ghosts::State::new(&settings, window, cx),
             tokens: sections::tokens::State::new(&settings, window, cx),
@@ -192,7 +224,6 @@ impl SettingsView {
         view.add_prefix_rows(window, cx);
         view.add_pattern_rows(window, cx);
         view.measure_baseline(cx);
-        view.watch_rows(window, cx);
         Self::watch_phone(cx);
         view.watch_accounts(window, cx);
         view.watch_retro(cx);
@@ -230,13 +261,10 @@ impl Focusable for SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.open_revealed(window, cx);
-        self.watch_rows(window, cx);
         self.had_focus = self.focus.contains_focused(window, cx);
         let narrow = self.width < NARROW_BELOW;
-        let beside = self.width >= PANEL_FROM;
-        let draft = self.draft(cx);
         let header = self.header(cx);
-        let body = self.body(narrow, beside, &draft, cx);
+        let body = self.body(narrow, cx);
 
         screen(cx)
             .track_focus(&self.focus)

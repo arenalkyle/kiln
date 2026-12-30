@@ -41,15 +41,42 @@ impl TerminalArea {
 
     /// The status bar items switched off.
     pub fn status_bar_hidden(&self) -> &[String] {
+        if let Some(look) = &self.look {
+            return &look.status_bar_hidden;
+        }
         self.context
             .as_ref()
             .map_or(&[], |(_, s)| s.status_bar_hidden.as_slice())
     }
 
     pub fn status_bar_text(&self) -> u32 {
+        if let Some(look) = &self.look {
+            return look.status_bar_text;
+        }
         self.context
             .as_ref()
             .map_or(DEFAULT_STATUS_BAR_TEXT, |(_, s)| s.status_bar_text)
+    }
+
+    /// The side of the window the Session bar is on.
+    pub(crate) fn session_bar_side(&self) -> kiln_core::settings::Side {
+        let saved = self.context.as_ref().map(|(_, s)| &s.panel_sides);
+        let sides = self.look.as_ref().map(|l| &l.panel_sides).or(saved);
+        sides.map_or(kiln_core::settings::Side::Left, |s| s.sessions)
+    }
+
+    /// The unsaved look of Settings, in place of the saved one.
+    pub(crate) fn set_look(
+        &mut self,
+        look: Option<crate::settings_view::Look>,
+        cx: &mut Context<Self>,
+    ) {
+        self.look = look;
+        cx.notify();
+    }
+
+    pub(crate) fn take_look(&mut self) -> Option<crate::settings_view::Look> {
+        self.look.take()
     }
 
     pub fn default_spec(&self) -> TabSpec {
@@ -127,6 +154,15 @@ impl TerminalArea {
     /// The Settings the app runs with, once a Workspace is open.
     pub fn settings(&self) -> Option<Settings> {
         self.context.as_ref().map(|(_, s)| s.clone())
+    }
+
+    /// [`Self::settings`] with the bar items the windows show.
+    pub(crate) fn shown_settings(&self) -> Option<Settings> {
+        let mut s = self.settings()?;
+        if let Some(look) = &self.look {
+            look.show_bars(&mut s);
+        }
+        Some(s)
     }
 
     /// The terminal or document tab shown in the focused pane of `window`.

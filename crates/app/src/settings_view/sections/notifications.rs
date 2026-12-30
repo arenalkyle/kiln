@@ -6,7 +6,7 @@ use gpui_component::input::{Input, InputState};
 use kiln_core::Settings;
 use kiln_core::patterns::{self, HiddenWarnings};
 
-use crate::settings_view::registry::{Control, Errors, Part, Section, Setting};
+use crate::settings_view::registry::{Control, Errors, Section, Setting};
 use crate::settings_view::{SettingsView, switch};
 use crate::sound::{self, Sound};
 use crate::tokens::{HIT_TARGET, space};
@@ -145,7 +145,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "Desktop notifications for a Claude Session you are not looking at. They \
                           name its number and folder only.",
             default: "On",
-            changes: Part::Notification,
             control: Some(Control {
                 labelled: true,
                 draw: |view, row, cx| {
@@ -174,7 +173,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Also notify when Claude finishes a turn",
             description: "Only while notifications are on.",
             default: "On",
-            changes: Part::Notification,
             control: Some(Control {
                 labelled: true,
                 draw: |view, row, cx| {
@@ -206,7 +204,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "A Claude Session with no message for this long is marked in the Session \
                           bar, with a notification and a sound. 0 turns it off.",
             default: "50",
-            changes: Part::SessionBar,
             control: Some(Control {
                 labelled: false,
                 draw: |view, _, _| {
@@ -243,7 +240,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Play sounds",
             description: "Also while you are looking at the Session.",
             default: "On",
-            changes: Part::Sound,
             control: Some(Control {
                 labelled: true,
                 draw: |view, row, cx| {
@@ -260,7 +256,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Sound: Claude needs permission or an answer",
             description: "Played when Claude asks for permission or has a question.",
             default: "On",
-            changes: Part::Sound,
             control: Some(Control {
                 labelled: true,
                 draw: |view, row, cx| {
@@ -282,7 +277,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Sound: idle alert",
             description: "Played with the idle alert.",
             default: "On",
-            changes: Part::Sound,
             control: Some(Control {
                 labelled: true,
                 draw: |view, row, cx| {
@@ -299,7 +293,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Sound: Claude finishes a turn",
             description: "Played when Claude finishes a turn.",
             default: "Off",
-            changes: Part::Sound,
             control: Some(Control {
                 labelled: true,
                 draw: |view, row, cx| {
@@ -316,7 +309,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Hidden warnings",
             description: "Commands matching one of these raise no warning. * stands for any words.",
             default: "None",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: draw_hidden,
@@ -336,7 +328,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             "Mute",
             "No sound and no desktop notification; the title bar's bell sets it.",
             "Off",
-            Part::Sound,
         ),
     ],
 };

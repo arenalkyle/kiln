@@ -144,7 +144,7 @@ impl AppView {
     pub(crate) fn top_shown(&self) -> Vec<TopItem> {
         shown(
             &self.top_order(),
-            &self.settings.top_bar.hidden,
+            self.top_hidden(),
             self.settings.tickets_enabled,
         )
     }
@@ -433,7 +433,7 @@ impl AppView {
             item.and_then(|item| self.top_bounds.borrow().get(&item).map(Bounds::bottom_left))
                 .unwrap_or_default()
         });
-        let settings = self.settings.clone();
+        let settings = self.shown_settings();
         self.bar_menu.update(cx, |menu, cx| {
             menu.open(item.map(BarItem::Top), true, at, settings, window, cx);
         });

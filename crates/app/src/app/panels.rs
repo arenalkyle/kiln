@@ -236,7 +236,7 @@ impl AppView {
     /// The columns of the main window beside the terminals.
     pub(super) fn columns(&self) -> Columns {
         arrange(
-            &self.settings.panel_sides,
+            self.panel_sides(),
             self.bar(),
             &self.open_shares(),
             self.panels.window_width,

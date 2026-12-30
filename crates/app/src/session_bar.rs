@@ -37,9 +37,7 @@ const WIDTH: f32 = 68.0;
 
 /// The side of the window the bar is on, in every window.
 pub(crate) fn side_of(area: &Entity<TerminalArea>, cx: &App) -> Side {
-    area.read(cx)
-        .settings()
-        .map_or(Side::Left, |s| s.panel_sides.sessions)
+    area.read(cx).session_bar_side()
 }
 
 /// Where each entry was last drawn, for the end-to-end tests to click and drag.

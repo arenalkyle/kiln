@@ -16,7 +16,7 @@ use kiln_core::kit::{AgentUse, KitFor, Whose, agents_in_use};
 use kiln_core::primer::comment_repos_left_out;
 use kiln_core::validate::MAX_NO_COMMENT_REPOS;
 
-use crate::settings_view::registry::{Control, Part, Section, Setting};
+use crate::settings_view::registry::{Control, Section, Setting};
 use crate::settings_view::{SettingsView, switch};
 use crate::terminal_area::TerminalArea;
 use crate::tokens::space;
@@ -294,9 +294,9 @@ pub(in crate::settings_view) const SECTION: Section = Section {
         Setting {
             key: "agent_command",
             name: "Agent command",
-            description: "Command Kiln runs in a terminal for each Session.",
+            description: "Command Kiln runs in a terminal for each Session. Applies to Sessions \
+                          started from now on.",
             default: "claude",
-            changes: Part::Terminal,
             control: Some(Control {
                 labelled: false,
                 draw: |view, _, _| div().child(Input::new(&view.claude.agent)),
@@ -314,7 +314,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "Starts Claude Code with its classic renderer, so the scrollbar works. \
                           Applies to terminals opened from now on.",
             default: "On",
-            changes: Part::Terminal,
             control: Some(Control {
                 labelled: true,
                 draw: |view, row, cx| {
@@ -336,7 +335,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "Agents are told not to write code comments there. Nothing is removed \
                           from existing code. Applies to Sessions started from now on.",
             default: "No repositories",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: |view, _, cx| view.repos_list(cx),
@@ -354,7 +352,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "Command that starts the Playwright MCP server, so a Claude Session gets \
                           a browser, e.g. npx @playwright/mcp@latest. Blank is off.",
             default: "Off",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: |view, _, _| div().child(Input::new(&view.claude.browser_command)),
@@ -381,7 +378,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "Whose finder, runner, builder and reviewer a Session and a Ghost use. \
                           Your own of the same name wins.",
             default: "Kiln's",
-            changes: Part::Terminal,
             control: Some(Control {
                 labelled: false,
                 draw: |view, _, cx| view.agents_list(cx),

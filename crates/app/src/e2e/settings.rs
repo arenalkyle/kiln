@@ -1,9 +1,6 @@
 //! The Settings page: search, unsaved changes, the footer, errors and the keyboard.
 
-use gpui::{
-    AppContext as _, Entity, KeyUpEvent, Keystroke, MouseMoveEvent, PlatformInput, px, size,
-};
-use gpui_component::{Theme, ThemeMode};
+use gpui::{AppContext as _, Entity, KeyUpEvent, Keystroke, PlatformInput, px, size};
 use kiln_core::Settings;
 use kiln_core::accounts::First;
 
@@ -133,6 +130,7 @@ fn close_asks_in_the_footer_while_something_is_unsaved() {
     h.press("escape");
     assert!(!page.read_with(&h.cx, |p, _| p.asking()), "keep editing");
     h.press(SAVE_KEY);
+    h.close_settings();
     h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
     assert!(
         Settings::load_from(&h.dirs)
@@ -202,6 +200,7 @@ fn a_setting_is_found_changed_and_saved_with_the_keyboard_alone() {
     h.press("space");
     release(&mut h, "space");
     h.press(SAVE_KEY);
+    h.close_settings();
     h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
     assert!(
         Settings::load_from(&h.dirs)
@@ -281,89 +280,6 @@ fn reset_by_keyboard_stays_on_its_row_and_ctrl_alt_s_does_not_save() {
     release(&mut h, "space");
     assert_eq!(unsaved(&mut h, &page), 0, "Reset to default was pressed");
     assert!(h.update(|window, cx| page.read(cx).row_has_focus("agent_command", window, cx)));
-    h.finish();
-}
-
-#[test]
-fn the_preview_follows_focus_pointer_and_unsaved_value() {
-    let mut h = Harness::new("settings-preview");
-    h.open_workspace();
-    let page = open(&mut h);
-    resize(&mut h, 1200.0, 2000.0);
-    assert_eq!(page.read_with(&h.cx, |p, _| p.previewed()), None);
-
-    h.cx.update(|cx| page.update(cx, |p, cx| p.set_tickets_enabled(true, cx)));
-    h.settle();
-    assert_eq!(
-        page.read_with(&h.cx, |p, _| p.previewed()),
-        Some("tickets_enabled"),
-        "the last one changed"
-    );
-    assert!(h.cx.update(|cx| page.read(cx).preview_has_sidebar(cx)));
-
-    let row = page
-        .read_with(&h.cx, |p, _| p.row_bounds("keep_awake"))
-        .expect("row");
-    h.update(|window, cx| {
-        let event = MouseMoveEvent {
-            position: row.center(),
-            ..Default::default()
-        };
-        window.dispatch_event(PlatformInput::MouseMove(event), cx);
-    });
-    h.settle();
-    assert_eq!(
-        page.read_with(&h.cx, |p, _| p.previewed()),
-        Some("keep_awake"),
-        "under the pointer"
-    );
-    assert_eq!(unsaved(&mut h, &page), 1, "hovering changes nothing");
-    assert!(
-        !Settings::load_from(&h.dirs)
-            .expect("settings")
-            .tickets_enabled,
-        "nothing is written"
-    );
-
-    h.update(|window, cx| page.update(cx, |p, cx| p.focus_row("editor_command", window, cx)));
-    h.settle();
-    h.update(|window, _| window.refresh());
-    h.settle();
-    assert_eq!(
-        page.read_with(&h.cx, |p, _| p.previewed()),
-        Some("editor_command"),
-        "with the focus"
-    );
-    h.finish();
-}
-
-#[test]
-fn preview_screenshots_in_both_themes() {
-    let mut h = Harness::sized("settings-scenes", 1200.0);
-    h.open_workspace();
-    let page = open(&mut h);
-    for (scene, key) in [
-        ("sidebar", "tickets_enabled"),
-        ("terminal", "terminal_font_size"),
-        ("notification", "notifications"),
-        ("card", "result_cards"),
-    ] {
-        h.update(|window, cx| {
-            page.update(cx, |p, cx| {
-                p.set_tickets_enabled(true, cx);
-                p.set_result_cards(true, cx);
-                p.open_section_of(key, window, cx);
-                p.point_at(key, cx);
-            });
-        });
-        h.settle();
-        for (theme, mode) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
-            h.update(|window, cx| Theme::change(mode, Some(window), cx));
-            h.settle();
-            h.screenshot_pending(&format!("settings-preview-{scene}-{theme}"));
-            assert_eq!(page.read_with(&h.cx, |p, _| p.previewed()), Some(key));
-        }
-    }
     h.finish();
 }
 

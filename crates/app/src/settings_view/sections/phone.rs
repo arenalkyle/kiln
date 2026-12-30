@@ -15,7 +15,7 @@ use qrcodegen::{QrCode, QrCodeEcc};
 
 use crate::phone::push::Kind;
 use crate::phone::{self, Status, tailscale::serve_command};
-use crate::settings_view::registry::{Control, Part, Section, Setting};
+use crate::settings_view::registry::{Control, Section, Setting};
 use crate::settings_view::{SettingsView, switch};
 use crate::tokens::{HIT_TARGET, space, text};
 use crate::ui::error_text;
@@ -52,7 +52,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
         name: "Phone access",
         description: "Answer cards from a phone on your own Tailscale network.",
         default: "Off",
-        changes: Part::Text,
         control: Some(Control {
             labelled: true,
             draw,

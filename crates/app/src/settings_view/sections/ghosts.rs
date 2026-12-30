@@ -17,7 +17,7 @@ use kiln_core::settings::{
     GHOSTS_MAX_RUNNING_RANGE, GHOSTS_STOP_AT_PERCENT_RANGE, MergeMethod, MergeRule, Repo,
 };
 
-use crate::settings_view::registry::{Control, Errors, Part, Section, Setting};
+use crate::settings_view::registry::{Control, Errors, Section, Setting};
 use crate::settings_view::{SettingsView, switch};
 use crate::tokens::{HIT_TARGET, space, text};
 
@@ -30,7 +30,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "Sessions that work without a terminal: whether they run, how many at \
                           once, and the share of the 5-hour limit past which none starts.",
             default: "Off",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: true,
                 draw: draw_switch,
@@ -44,7 +43,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "What Kiln may do with the pull requests of each repository, and the \
                           connectors a Ghost may use there.",
             default: "None",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: draw_repos,
@@ -57,7 +55,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Page per finished tree",
             description: "Writes an HTML page into the Workspace when a Ghost tree finishes.",
             default: "Off",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: true,
                 draw: draw_tree_pages,

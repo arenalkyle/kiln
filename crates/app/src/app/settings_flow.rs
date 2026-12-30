@@ -1,13 +1,13 @@
 use gpui::{Context, Div, Entity, Window, div, prelude::*};
 use kiln_core::recent_folders::FolderChange;
-use kiln_core::settings::ThemeChoice;
+use kiln_core::settings::{PanelSides, ThemeChoice};
 use kiln_core::{Dirs, Settings, Workspace};
 
 use super::AppView;
 use crate::background;
 use crate::bar_menu::{self, MenuEntry};
 use crate::panel_sides::Panel;
-use crate::settings_view::{SettingsEvent, SettingsView};
+use crate::settings_view::{Look, SettingsEvent, SettingsView};
 use crate::terminal_area::TerminalArea;
 use crate::terminal_view::TerminalFontSize;
 
@@ -35,9 +35,12 @@ pub(super) fn load_start(
             settings = kept;
         }
     }
+    let left = living
+        .as_ref()
+        .and_then(|area| area.update(cx, |a, _| a.take_look()));
     cx.set_global(TerminalFontSize(settings.terminal_font_size));
     crate::terminal_area::apply_shortcuts(cx, &settings.shortcuts);
-    if settings.theme != ThemeChoice::System {
+    if left.is_some() || settings.theme != ThemeChoice::System {
         crate::tokens::apply_theme(settings.theme, cx);
     }
     if workspace.is_none()
@@ -57,6 +60,58 @@ pub(super) fn load_start(
 }
 
 impl AppView {
+    pub(super) fn theme_shown(&self) -> ThemeChoice {
+        self.preview
+            .as_ref()
+            .map_or(self.settings.theme, |l| l.theme)
+    }
+
+    fn font_shown(&self) -> u32 {
+        self.preview
+            .as_ref()
+            .map_or(self.settings.terminal_font_size, |l| l.terminal_font_size)
+    }
+
+    pub(super) fn panel_sides(&self) -> &PanelSides {
+        self.preview
+            .as_ref()
+            .map_or(&self.settings.panel_sides, |l| &l.panel_sides)
+    }
+
+    pub(crate) fn top_hidden(&self) -> &[String] {
+        self.preview
+            .as_ref()
+            .map_or(&self.settings.top_bar.hidden, |l| &l.top_hidden)
+    }
+
+    /// The saved Settings with the bar items the window shows.
+    pub(crate) fn shown_settings(&self) -> Settings {
+        let mut s = self.settings.clone();
+        if let Some(look) = &self.preview {
+            look.show_bars(&mut s);
+        }
+        s
+    }
+
+    /// Shows the unsaved look of the open page on the window. Nothing is written.
+    fn show_preview(&mut self, preview: Option<Look>, cx: &mut Context<Self>) {
+        if preview == self.preview {
+            return;
+        }
+        let theme = self.theme_shown();
+        self.preview = preview;
+        if theme != self.theme_shown() {
+            crate::tokens::apply_theme(self.theme_shown(), cx);
+        }
+        cx.set_global(TerminalFontSize(self.font_shown()));
+        if let Some(area) = &self.terminals {
+            let look = self.preview.clone();
+            area.update(cx, |a, cx| a.set_look(look, cx));
+        }
+        cx.refresh_windows();
+        cx.notify();
+    }
+
     pub(super) fn area_status_text(
         &mut self,
         size: u32,
@@ -81,7 +136,7 @@ impl AppView {
 
     pub(super) fn sync_bar_menu(&self, cx: &mut Context<Self>) {
         if self.bar_menu.read(cx).is_open() {
-            let settings = self.settings.clone();
+            let settings = self.shown_settings();
             self.bar_menu.update(cx, |menu, _| menu.sync(settings));
         }
     }
@@ -90,7 +145,8 @@ impl AppView {
     /// settings one.
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ws) = &self.workspace else { return };
-        if self.settings_view.is_some() {
+        if let Some(page) = &self.settings_view {
+            page.update(cx, |p, cx| p.take_keyboard(window, cx));
             self.bump(Panel::Settings, cx);
             return;
         }
@@ -107,10 +163,7 @@ impl AppView {
             &view,
             window,
             |this, _, ev: &SettingsEvent, window, cx| match ev {
-                SettingsEvent::Saved(s) => {
-                    this.settings_saved((**s).clone(), window, cx);
-                    this.focus_terminal(window, cx);
-                }
+                SettingsEvent::Saved(s) => this.settings_saved((**s).clone(), window, cx),
                 SettingsEvent::Cancelled => {
                     this.close_settings(cx);
                     this.focus_terminal(window, cx);
@@ -139,8 +192,13 @@ impl AppView {
                 }
             },
         );
+        let look = cx.observe(&view, |this, page, cx| {
+            let look = Look::of(&page.read(cx).previewed(&this.settings, cx));
+            let changed = look != Look::of(&this.settings);
+            this.show_preview(changed.then_some(look), cx);
+        });
         self._subs.truncate(1);
-        self._subs.push(sub);
+        self._subs.extend([sub, look]);
         self.bump(Panel::Settings, cx);
         if !self.no_room_for_settings() {
             self.reshare(Panel::Settings, true);
@@ -193,7 +251,7 @@ impl AppView {
     /// At `let muted = self.settings.muted;`: The page's copy may be from before the bell was
     /// pressed.
     ///
-    /// At `cx.set_global(TerminalFontSize(self.settings.termi …`: Every open terminal measures its
+    /// At `cx.set_global(TerminalFontSize(self.font_shown()));`: Every open terminal measures its
     /// cells again on its next paint; scrollback stays.
     pub(super) fn settings_saved(
         &mut self,
@@ -202,7 +260,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.apply_settings(saved, window, cx);
-        self.close_settings(cx);
+        if let Some(page) = &self.settings_view {
+            page.update(cx, |p, cx| p.take_saved(&self.settings, window, cx));
+        }
     }
 
     fn apply_settings(&mut self, saved: Settings, window: &mut Window, cx: &mut Context<Self>) {
@@ -214,15 +274,16 @@ impl AppView {
         }
         let muted = self.settings.muted;
         let stale = saved.muted != muted;
-        if saved.theme != self.settings.theme {
-            crate::tokens::apply_theme(saved.theme, cx);
-        }
+        let theme = self.theme_shown();
         self.settings = Settings { muted, ..saved };
+        if theme != self.theme_shown() {
+            crate::tokens::apply_theme(self.theme_shown(), cx);
+        }
         crate::phone::sync(&self.dirs, &mut self.settings, cx);
         if stale {
             self.save_muted(cx);
         }
-        cx.set_global(TerminalFontSize(self.settings.terminal_font_size));
+        cx.set_global(TerminalFontSize(self.font_shown()));
         crate::terminal_area::apply_shortcuts(cx, &self.settings.shortcuts);
         cx.refresh_windows();
         self.ensure_sidebar(window, cx);
@@ -272,9 +333,7 @@ impl AppView {
             }
             return;
         }
-        let before = self.settings.clone();
-        self.change_settings(|s| bar_menu::apply(&entry, s), window, cx);
-        if self.settings != before
+        if self.change_settings(|s| bar_menu::apply(&entry, s), window, cx)
             && let Some(page) = &self.settings_view
         {
             page.update(cx, |p, cx| p.take_bar_choice(&entry, &self.settings, cx));
@@ -289,7 +348,7 @@ impl AppView {
         f: impl FnOnce(&mut Settings),
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let saved = Settings::load_from(&self.dirs).and_then(|mut settings| {
             f(&mut settings);
             settings.save_to(&self.dirs)?;
@@ -302,12 +361,14 @@ impl AppView {
                 if let Some(page) = &self.settings_view {
                     page.update(cx, |p, cx| p.take_current(&self.settings, window, cx));
                 }
+                true
             }
             Err(e) => {
                 if let Some(area) = &self.terminals {
                     let message = format!("Could not save settings: {e}");
                     area.update(cx, |a, cx| a.set_error(message, cx));
                 }
+                false
             }
         }
     }
@@ -400,6 +461,7 @@ impl AppView {
             self.save_widths(cx);
         }
         self.settings_view = None;
+        self.show_preview(None, cx);
         self.panels.settings_unsaved = false;
         self._subs.truncate(1);
         cx.notify();

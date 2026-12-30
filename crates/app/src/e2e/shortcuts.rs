@@ -32,6 +32,7 @@ fn keys_are_taken_refused_swapped_and_saved() {
     h.update(|_, cx| page.update(cx, |s, cx| s.swap_shortcuts(cx)));
     h.settle();
     h.update(|_, cx| page.update(cx, |s, cx| s.save(cx)));
+    h.close_settings();
     h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
 
     let saved = Settings::load_from(&h.dirs).expect("settings").shortcuts;

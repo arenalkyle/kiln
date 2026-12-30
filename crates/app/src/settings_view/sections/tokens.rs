@@ -7,7 +7,7 @@ use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use kiln_core::Settings;
 use kiln_core::settings::{FRESH_SUGGEST_TOKENS_RANGE, Models, TRIM_OUTPUT_CHARS_RANGE};
 
-use crate::settings_view::registry::{Control, Part, Section, Setting};
+use crate::settings_view::registry::{Control, Section, Setting};
 use crate::settings_view::{SettingsView, switch};
 use crate::tokens::space;
 
@@ -104,7 +104,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Trim long output",
             description: "Shorten long command output before Claude reads it.",
             default: "On",
-            changes: Part::Terminal,
             control: Some(Control {
                 labelled: true,
                 draw: |view, row, cx| {
@@ -125,7 +124,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Trimmed length",
             description: "The length output is shortened to, in characters.",
             default: "8000",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: |view, _, _| {
@@ -155,7 +153,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Suggest a fresh Session at",
             description: "A context over this many tokens makes Kiln suggest a fresh Session.",
             default: "200000",
-            changes: Part::StatusBar,
             control: Some(Control {
                 labelled: false,
                 draw: |view, _, _| {
@@ -186,7 +183,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "The same limit for single models, one per line: claude-opus-5-6 = \
                           400000.",
             default: "None",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: |view, _, _| div().child(Textarea::new(&view.tokens.by_model)),
@@ -214,7 +210,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Models",
             description: "The model for each kind of job.",
             default: "Default models",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: draw_models,

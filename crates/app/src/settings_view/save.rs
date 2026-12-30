@@ -16,12 +16,22 @@ use crate::tokens::{HIT_TARGET, space, text};
 use crate::top_bar::name_of;
 use crate::ui::error_text;
 
+/// The rows that show on the window before Save.
+const LOOK_ROWS: &[&str] = &[
+    "theme",
+    "terminal_font_size",
+    "status_bar_text",
+    "status_bar_hidden",
+    "panel_sides",
+    "top_bar",
+];
+
 pub(in crate::settings_view) struct State {
     baseline_errors: HashMap<&'static str, Errors>,
     banner: Option<String>,
     /// Whether the footer is asking about unsaved changes.
     pub(in crate::settings_view) asking: bool,
-    keep_editing: FocusHandle,
+    pub(in crate::settings_view) keep_editing: FocusHandle,
     #[cfg(test)]
     pub(in crate::settings_view) footer: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
@@ -110,6 +120,42 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// `saved` with the unsaved look rows of the page on top of it.
+    pub(crate) fn previewed(&self, saved: &Settings, cx: &App) -> Settings {
+        let mut s = saved.clone();
+        for (row, control) in registry::shown() {
+            if LOOK_ROWS.contains(&row.key) && self.is_unsaved(row, control, cx) {
+                (control.store)(self, &mut s, &mut Errors::new(), cx);
+            }
+        }
+        s
+    }
+
+    /// After a save: the controls that differ from `saved` show it, and changes are counted
+    /// from there.
+    pub(crate) fn take_saved(
+        &mut self,
+        saved: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings = saved.clone();
+        for (_, control) in registry::shown() {
+            let Some(reset) = control.reset else {
+                continue;
+            };
+            let mut s = saved.clone();
+            let mut errors = Errors::new();
+            (control.store)(self, &mut s, &mut errors, cx);
+            if s != *saved || !errors.is_empty() {
+                reset(self, saved, window, cx);
+            }
+        }
+        self.layout.top_reset = false;
+        self.measure_baseline(cx);
+        cx.notify();
+    }
+
     /// Takes up what was written beside the open page. An edit made on the page stays.
     pub(crate) fn take_current(
         &mut self,
@@ -179,6 +225,10 @@ impl SettingsView {
                     let before = disk.as_ref().unwrap_or(&s);
                     let _ = kiln_core::savings::observe_change(&self.dirs, before, &s);
                     cx.emit(SettingsEvent::Saved(Box::new(s)));
+                    // The Save of the close question also closes.
+                    if self.saving.asking {
+                        cx.emit(SettingsEvent::Cancelled);
+                    }
                 }
                 Err(e) => self.saving.banner = Some(format!("Could not save settings: {e}")),
             }
@@ -265,6 +315,11 @@ impl SettingsView {
             window.focus(&self.saving.keep_editing, cx);
             cx.notify();
         }
+    }
+
+    /// Closes the page without its edits.
+    pub(crate) fn discard(&mut self, cx: &mut Context<Self>) {
+        cx.emit(SettingsEvent::Cancelled);
     }
 
     pub(super) fn stop_asking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -361,7 +416,7 @@ impl SettingsView {
                         .h(HIT_TARGET)
                         .ml(space::DESTRUCTIVE)
                         .label("Discard")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Cancelled))),
+                        .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
                 );
             div().min_w_0().child(wipe_in("settings-ask", question))
         } else {

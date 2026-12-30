@@ -180,6 +180,11 @@ impl Ticker {
         });
     }
 
+    #[cfg(test)]
+    pub fn bar_menu(&self) -> Entity<crate::bar_menu::BarMenu> {
+        self.menu.bar.clone()
+    }
+
     /// Where a part of the bar was last painted.
     #[cfg(test)]
     pub fn painted(&self, key: &str) -> Option<Bounds<Pixels>> {

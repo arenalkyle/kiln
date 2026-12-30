@@ -144,24 +144,13 @@ pub fn apply(entry: &MenuEntry, settings: &mut Settings) {
     let flip = |on: &mut bool| *on = !*on;
     match entry {
         MenuEntry::Hide(BarItem::Top(TopItem::Settings)) => {}
-        MenuEntry::Hide(item) => {
-            let (hidden, name) = hidden_list(*item, settings);
-            if !hidden.iter().any(|h| h == name) {
-                hidden.push(name.to_owned());
-            }
-        }
+        MenuEntry::Hide(item) => set_hidden(*item, true, settings),
         MenuEntry::Show {
             item,
+            shown,
             locked: false,
             ..
-        } => {
-            let (hidden, name) = hidden_list(*item, settings);
-            if hidden.iter().any(|h| h == name) {
-                hidden.retain(|h| h != name);
-            } else {
-                hidden.push(name.to_owned());
-            }
-        }
+        } => set_hidden(*item, *shown, settings),
         MenuEntry::Toggle { setting, .. } => flip(match setting {
             Toggle::Ghosts => &mut settings.ghosts.on,
             Toggle::Notifications => &mut settings.notifications,
@@ -169,6 +158,15 @@ pub fn apply(entry: &MenuEntry, settings: &mut Settings) {
             Toggle::ResultCards => &mut settings.result_cards,
         }),
         MenuEntry::Show { .. } | MenuEntry::Open { .. } | MenuEntry::Separator => {}
+    }
+}
+
+fn set_hidden(item: BarItem, hide: bool, settings: &mut Settings) {
+    let (hidden, name) = hidden_list(item, settings);
+    if !hide {
+        hidden.retain(|h| h != name);
+    } else if !hidden.iter().any(|h| h == name) {
+        hidden.push(name.to_owned());
     }
 }
 
@@ -241,6 +239,14 @@ impl BarMenu {
     #[cfg(test)]
     pub fn item(&self) -> Option<Option<BarItem>> {
         self.open.as_ref().map(|o| o.item)
+    }
+
+    /// The lines of the open menu.
+    #[cfg(test)]
+    pub fn lines(&self) -> Vec<MenuEntry> {
+        self.open
+            .as_ref()
+            .map_or_else(Vec::new, |o| entries(o.item, o.top, &self.settings))
     }
 
     pub fn is_open(&self) -> bool {
