@@ -12,20 +12,6 @@ use super::sections::*;
 /// What could not be taken from the page, by settings key.
 pub(super) type Errors = HashMap<String, String>;
 
-/// The part of the window a setting changes, for the previews.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Part {
-    /// Nothing to see: the text says it all.
-    Text,
-    Sidebar,
-    Terminal,
-    SessionBar,
-    StatusBar,
-    Notification,
-    Sound,
-    Card,
-}
-
 /// Makes a control show the value of the given settings.
 pub(super) type Reset = fn(&mut SettingsView, &Settings, &mut Window, &mut Context<SettingsView>);
 
@@ -47,8 +33,6 @@ pub(super) struct Setting {
     pub name: &'static str,
     pub description: &'static str,
     pub default: &'static str,
-    /// Read by the previews.
-    pub changes: Part,
     /// `None` while the page does not show the setting.
     pub control: Option<Control>,
 }
@@ -60,14 +44,12 @@ impl Setting {
         name: &'static str,
         description: &'static str,
         default: &'static str,
-        changes: Part,
     ) -> Self {
         Self {
             key,
             name,
             description,
             default,
-            changes,
             control: None,
         }
     }
@@ -206,7 +188,7 @@ mod tests {
 
     #[test]
     fn search_looks_at_name_description_and_key() {
-        let row = Setting::hidden("a_key", "The Name", "What it does", "Off", Part::Text);
+        let row = Setting::hidden("a_key", "The Name", "What it does", "Off");
         for query in ["a_key", "the name", "it does"] {
             assert!(row.matches(query), "{query}");
         }

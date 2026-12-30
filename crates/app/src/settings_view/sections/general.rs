@@ -9,7 +9,7 @@ use gpui_component::input::{Input, InputState};
 use kiln_core::settings::ThemeChoice;
 use kiln_core::{Settings, Workspace};
 
-use crate::settings_view::registry::{Control, Errors, Part, Section, Setting};
+use crate::settings_view::registry::{Control, Errors, Section, Setting};
 use crate::settings_view::{SettingsView, switch};
 use crate::ui::value_box;
 
@@ -129,7 +129,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Workspace",
             description: "The folder of your Tickets, scripts and notes.",
             default: "None",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: draw_workspace,
@@ -143,7 +142,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "Read-only. The prefix lives in the Workspace's .kiln/config.toml; \
                           changing it would not renumber existing Tickets.",
             default: "kiln",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: |view, _, cx| {
@@ -159,7 +157,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "The colours of the window, from when you save. System follows your \
                           system. Terminals stay dark.",
             default: "System",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: draw_theme,
@@ -173,7 +170,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "Used by \"Open in external editor\", e.g. code -w. {path} is the file; \
                           without it the path goes last.",
             default: "The system's application",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: |view, _, _| div().child(Input::new(&view.general.editor_command)),
@@ -199,7 +195,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Keep the computer awake while Claude works",
             description: "The screen may still turn off.",
             default: "On",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: true,
                 draw: |view, row, cx| {

@@ -1,7 +1,7 @@
-use gpui::{App, Context, Window, px};
+use gpui::{App, Window, px};
 
-use super::registry::{self, SECTIONS};
-use super::{SettingsView, preview};
+use super::SettingsView;
+use super::registry::SECTIONS;
 
 impl SettingsView {
     pub fn listed_keys(&self, cx: &App) -> Vec<&'static str> {
@@ -38,45 +38,20 @@ impl SettingsView {
     }
 
     pub fn focus_row(&self, key: &str, window: &mut Window, cx: &mut App) {
-        window.focus(&self.preview.rows[key], cx);
+        window.focus(&self.rows[key], cx);
     }
 
     pub fn row_has_focus(&self, key: &str, window: &Window, cx: &App) -> bool {
-        self.preview.rows[key].contains_focused(window, cx)
-    }
-
-    /// Where the row is on screen.
-    pub fn row_bounds(&self, key: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
-        let i = SECTIONS
-            .iter()
-            .find_map(|s| s.shown().position(|(row, _)| row.key == key))?;
-        self.scroll.bounds_for_item(i + 1)
-    }
-
-    /// As the pointer over the row would, for screenshots, which take the focus away.
-    pub fn point_at(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.preview.hovered = registry::shown()
-            .find(|(row, _)| row.key == key)
-            .map(|(row, _)| row.key);
-        cx.notify();
-    }
-
-    pub fn previewed(&self) -> Option<&'static str> {
-        self.preview.shown()
-    }
-
-    /// Whether the previewed setting draws the Ticket sidebar.
-    pub fn preview_has_sidebar(&self, cx: &App) -> bool {
-        let draft = self.draft(cx);
-        registry::shown()
-            .find(|(row, _)| Some(row.key) == self.preview.shown())
-            .and_then(|(row, _)| preview::picture(row, &draft))
-            .is_some_and(|p| p.sidebar.is_some())
+        self.rows[key].contains_focused(window, cx)
     }
 
     /// The settings as the page shows them.
     pub fn shown_settings(&self, cx: &App) -> kiln_core::Settings {
-        self.draft(cx)
+        let mut s = self.baseline.clone();
+        for (_, control) in super::registry::shown() {
+            (control.store)(self, &mut s, &mut Default::default(), cx);
+        }
+        s
     }
 
     /// Whether the search box has the keyboard, drawn or not.

@@ -9,7 +9,7 @@ use kiln_core::settings::{PanelSides, Side};
 
 use crate::panel_sides::Panel;
 use crate::settings_view::SettingsView;
-use crate::settings_view::registry::{Control, Part, Section, Setting};
+use crate::settings_view::registry::{Control, Section, Setting};
 use crate::tokens::{HIT_TARGET, space, text};
 use crate::top_bar::{TOP_ITEMS, TopItem, label_of, moved, name_of, ordered, saved_order};
 
@@ -100,7 +100,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "The side of the window each panel is on. The Session bar moves in \
                           detached windows too.",
             default: "Session bar and Tickets left; Diff, Todo and Ghosts right",
-            changes: Part::Sidebar,
             control: Some(Control {
                 labelled: false,
                 draw: draw_sides,
@@ -116,14 +115,12 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             "Pinned folders",
             "Folders kept at the top of the start box.",
             "None",
-            Part::Text,
         ),
         Setting {
             key: "top_bar",
             name: "Top bar",
             description: "The order of the top bar's buttons and which are hidden.",
             default: "All shown",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: draw_top_bar,

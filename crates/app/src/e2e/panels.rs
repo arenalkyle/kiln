@@ -466,7 +466,7 @@ fn panels_on_each_side_are_pictured() {
 }
 
 #[test]
-fn a_side_chosen_in_the_layout_section_applies_on_save() {
+fn a_side_chosen_in_the_layout_section_shows_before_save() {
     let mut h = Harness::new("panel-save");
     h.open_workspace();
     let view = h.view.clone();
@@ -482,7 +482,7 @@ fn a_side_chosen_in_the_layout_section_applies_on_save() {
     });
     h.settle();
     let on_right = |h: &Harness| columns(h).right.iter().any(|c| c.panel == Panel::Sessions);
-    assert!(!on_right(&h), "not before Save");
+    assert!(on_right(&h), "before Save");
     h.cx.update(|cx| page.update(cx, |p, cx| p.save(cx)));
     h.settle();
     assert!(on_right(&h));
@@ -564,13 +564,13 @@ fn a_panel_that_gives_way_is_hidden_and_passes_the_keyboard_to_the_terminal() {
     assert_eq!(visible(&h), (false, false), "closed for room");
 }
 
-fn open_tab(h: &mut Harness) {
+pub(super) fn open_tab(h: &mut Harness) {
     let area = area(h);
     h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
     h.settle();
 }
 
-fn cols(h: &mut Harness) -> usize {
+pub(super) fn cols(h: &mut Harness) -> usize {
     let area = area(h);
     let (_, terminal) = active(h, &area);
     terminal.with_model(|m| m.size().cols)

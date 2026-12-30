@@ -182,6 +182,7 @@ pub struct TerminalArea {
     dirs: Dirs,
     /// Open Workspace and Settings, for starting Sessions.
     pub(crate) context: Option<(Workspace, Settings)>,
+    look: Option<crate::settings_view::Look>,
     /// [`workspace_key_of`] the context's Workspace: it reads the disk, which render must not.
     pub(crate) workspace_key: String,
     /// The Session number of every terminal (see [`Numbers`]).
@@ -285,6 +286,7 @@ impl TerminalArea {
             dirs: dirs.clone(),
             workspace_key: workspace_key_of(&ws),
             context: Some((ws, settings)),
+            look: None,
             numbers: Numbers::default(),
             running: Running::default(),
             starting: 0,

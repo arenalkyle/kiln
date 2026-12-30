@@ -47,14 +47,20 @@ impl TerminalArea {
 
     /// Whether a tab of the main window is asking what to do with its unsaved changes.
     pub(crate) fn asking_unsaved_in_main(&self, cx: &App) -> bool {
-        self.unsaved.iter().any(|&id| {
-            self.windows.window_of(id) == Some(MAIN_WINDOW)
-                && (self
-                    .files
+        let Some(layout) = self.windows.layout(MAIN_WINDOW) else {
+            return false;
+        };
+        layout
+            .panes()
+            .into_iter()
+            .filter_map(kiln_core::layout::Pane::active_tab)
+            .any(|tab| {
+                let id = tab.terminal;
+                self.files
                     .get(&id)
-                    .is_some_and(|v| v.read(cx).prompt() == Some(crate::file_view::Prompt::Close))
-                    || self.docs.get(&id).is_some_and(|v| v.read(cx).asking()))
-        })
+                    .is_some_and(|v| v.read(cx).prompt().is_some())
+                    || self.docs.get(&id).is_some_and(|v| v.read(cx).asking())
+            })
     }
 
     /// Asks each unsaved tab what to do; false when there is none.

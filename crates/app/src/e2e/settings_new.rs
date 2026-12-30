@@ -45,7 +45,7 @@ fn theme_shell_and_status_items_apply_on_save() {
     h.settle();
     h.press("escape");
     assert!(h.cx.update(|cx| page.read(cx).asking()));
-    assert_eq!(mode(&mut h), ThemeMode::Dark, "not before Save");
+    assert_eq!(mode(&mut h), ThemeMode::Light, "before Save");
 
     h.press(SAVE_KEY);
     assert_eq!(h.screen(), ScreenKind::Settings);
@@ -67,6 +67,7 @@ fn theme_shell_and_status_items_apply_on_save() {
     assert!(missing.is_some(), "a quoted name is one program");
     h.update(|window, cx| page.update(cx, |p, cx| p.set_shell("", window, cx)));
     h.press(SAVE_KEY);
+    h.close_settings();
     h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
 
     assert_eq!(mode(&mut h), ThemeMode::Light);
@@ -108,6 +109,7 @@ fn the_status_bar_text_size_steps_and_saves() {
     };
     let save = |h: &mut Harness| {
         h.press(SAVE_KEY);
+        h.close_settings();
         h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
         Settings::load_from(&h.dirs)
             .expect("settings")
@@ -173,6 +175,7 @@ fn a_chosen_shell_is_the_shell_of_new_terminals() {
     let name = if cfg!(windows) { "cmd" } else { "sh" };
     h.update(|window, cx| page.update(cx, |p, cx| p.set_shell(name, window, cx)));
     h.press(SAVE_KEY);
+    h.close_settings();
     h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
     let area = area(&mut h);
     let spec = h.cx.update(|cx| area.read(cx).default_spec());

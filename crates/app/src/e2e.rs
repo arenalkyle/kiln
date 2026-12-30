@@ -64,6 +64,7 @@ mod search;
 mod sessions;
 mod settings;
 mod settings_beside;
+mod settings_live;
 mod settings_new;
 mod shortcuts;
 mod shots;
@@ -406,7 +407,19 @@ impl Harness {
                 s.save(cx);
             });
         });
+        self.close_settings();
         self.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
+    }
+
+    /// Closes Settings, which Save keeps open.
+    fn close_settings(&mut self) {
+        self.settle();
+        let page = self
+            .view
+            .read_with(&self.cx, |v, _| v.settings_view().cloned());
+        if let Some(page) = page {
+            self.update(|window, cx| page.update(cx, |p, cx| p.request_close(window, cx)));
+        }
     }
 
     /// Focuses the root view, as a click on the header would: app-wide key bindings apply only
@@ -585,6 +598,7 @@ fn settings_open_by_keystroke_and_save() {
             s.save(cx);
         });
     });
+    h.close_settings();
     h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
     let saved = Settings::load_from(&h.dirs).expect("settings");
     assert_eq!(saved.agent_command, "my-agent --fast");

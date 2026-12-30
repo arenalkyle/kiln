@@ -8,7 +8,7 @@ use kiln_core::Settings;
 use kiln_core::settings::{STATUS_BAR_TEXT_MAX, STATUS_BAR_TEXT_MIN};
 
 use crate::settings_view::SettingsView;
-use crate::settings_view::registry::{Control, Part, Section, Setting};
+use crate::settings_view::registry::{Control, Section, Setting};
 use crate::status_bar_model::{ITEMS, is_shown};
 use crate::tokens::{HIT_TARGET, space};
 use crate::ui::value_box;
@@ -61,6 +61,11 @@ impl SettingsView {
         self.settings.status_bar_text = size;
         self.baseline.status_bar_text = size;
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn take_status_step(&mut self, delta: i32, cx: &mut Context<Self>) {
+        self.step_status_text(delta, cx);
     }
 
     fn step_status_text(&mut self, delta: i32, cx: &mut Context<Self>) {
@@ -118,7 +123,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Status bar items",
             description: "What the status bar shows. What needs you and the Cards button always show.",
             default: "All shown",
-            changes: Part::StatusBar,
             control: Some(Control {
                 labelled: false,
                 draw: draw_items,
@@ -135,7 +139,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "The size of the status bar's text, 11 to 18 px. Dragging the top edge of \
                           the bar sets it too.",
             default: "12 px",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: draw_text_size,

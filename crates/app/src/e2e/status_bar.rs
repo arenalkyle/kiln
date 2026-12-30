@@ -293,6 +293,7 @@ fn a_drag_in_a_detached_window_leaves_settings_open() {
     } else {
         "ctrl-s"
     });
+    h.close_settings();
     h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
     let saved = Settings::load_from(&h.dirs).expect("settings");
     assert_eq!(saved.status_bar_text, 15);

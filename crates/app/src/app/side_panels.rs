@@ -94,11 +94,11 @@ impl AppView {
             self.ghosts_panel = Some(ghosts);
         }
         if let Some(todo) = &self.todo_panel {
-            let side = self.settings.panel_sides.todo;
+            let side = self.panel_sides().todo;
             todo.update(cx, |p, cx| p.set_side(side, cx));
         }
         if let Some(ghosts) = &self.ghosts_panel {
-            let side = self.settings.panel_sides.ghosts;
+            let side = self.panel_sides().ghosts;
             ghosts.update(cx, |p, cx| p.set_side(side, cx));
         }
         if !self.settings.tickets_enabled {

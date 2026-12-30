@@ -7,7 +7,7 @@ use gpui_component::input::{Input, InputState};
 use kiln_core::{ReviewerCli, Settings};
 
 use crate::settings_view::SettingsView;
-use crate::settings_view::registry::{Control, Part, Section, Setting};
+use crate::settings_view::registry::{Control, Section, Setting};
 
 pub(in crate::settings_view) struct State {
     pub(in crate::settings_view) reviewer_command: Entity<InputState>,
@@ -43,7 +43,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Reviewer CLI",
             description: "The second CLI that reviews changes.",
             default: "none",
-            changes: Part::Card,
             control: Some(Control {
                 labelled: false,
                 draw: draw_cli,
@@ -60,7 +59,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             description: "Optional override. Placeholders: {prompt_file} {schema_file} \
                           {output_file} {cwd} {prompt_dir}.",
             default: "The built-in command",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: |view, _, _| div().child(Input::new(&view.reviewer.reviewer_command)),
@@ -87,7 +85,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             name: "Review timeout (seconds)",
             description: "A review that runs longer than this is stopped and recorded as failed.",
             default: "600",
-            changes: Part::Text,
             control: Some(Control {
                 labelled: false,
                 draw: |view, _, _| {

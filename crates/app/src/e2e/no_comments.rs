@@ -47,6 +47,7 @@ fn listed(h: &Harness, settings: &Entity<SettingsView>) -> (Vec<PathBuf>, Option
 
 fn save(h: &mut Harness, settings: &Entity<SettingsView>) -> Vec<PathBuf> {
     h.cx.update(|cx| settings.update(cx, |s, cx| s.save(cx)));
+    h.close_settings();
     h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
     Settings::load_from(&h.dirs)
         .expect("settings")

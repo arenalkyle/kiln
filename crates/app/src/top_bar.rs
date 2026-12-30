@@ -144,7 +144,7 @@ impl AppView {
     pub(crate) fn top_shown(&self) -> Vec<TopItem> {
         shown(
             &self.top_order(),
-            &self.settings.top_bar.hidden,
+            self.top_hidden(),
             self.settings.tickets_enabled,
         )
     }

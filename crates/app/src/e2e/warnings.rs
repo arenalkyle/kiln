@@ -391,6 +391,7 @@ fn settings_lists_hidden_warnings_to_add_and_remove() {
             s.save(cx);
         });
     });
+    h.close_settings();
     h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
     assert_eq!(stored(&h), ["git push *"]);
 
@@ -402,6 +403,7 @@ fn settings_lists_hidden_warnings_to_add_and_remove() {
             s.save(cx);
         });
     });
+    h.close_settings();
     h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
     assert_eq!(stored(&h), ["rm -rf out"]);
 
@@ -421,6 +423,7 @@ fn settings_lists_hidden_warnings_to_add_and_remove() {
             s.save(cx);
         });
     });
+    h.close_settings();
     h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
     assert_eq!(stored(&h), ["git push *", "git clean *"]);
     h.update(|window, cx| {
@@ -446,6 +449,7 @@ fn settings_lists_hidden_warnings_to_add_and_remove() {
             s.save(cx);
         });
     });
+    h.close_settings();
     h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
     let after = Settings::load_from(&h.dirs).expect("settings");
     assert!(!after.hidden_warnings.same_file);
@@ -581,6 +585,7 @@ fn pop_ups_wait_out_settings_and_a_window_switch() {
         .read_with(&h.cx, |v, _| v.settings_view().cloned())
         .expect("settings view");
     h.cx.update(|cx| settings.update(cx, |s, cx| s.save(cx)));
+    h.close_settings();
     h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
     h.settle();
     pass(&mut h, 6000);
