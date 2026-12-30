@@ -69,6 +69,8 @@ enum Command {
     Comment(tickets::CommentArgs),
     /// Mark a Ticket Done with a reason.
     Close(tickets::CloseArgs),
+    /// Tick an acceptance criterion of a Ticket (`--undo` unticks it).
+    Ac(tickets::AcArgs),
     /// Per-Ticket viewing preferences kept on this machine.
     Ticket {
         #[command(subcommand)]
@@ -210,7 +212,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         | Command::Show { .. }
         | Command::Update(_)
         | Command::Comment(_)
-        | Command::Close(_) => {
+        | Command::Close(_)
+        | Command::Ac(_) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             match cli.command {
                 Command::Create(a) => tickets::create(&mut session, a)?,
@@ -220,6 +223,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Command::Update(a) => tickets::update(&mut session, a)?,
                 Command::Comment(a) => tickets::comment(&mut session, a)?,
                 Command::Close(a) => tickets::close(&mut session, a)?,
+                Command::Ac(a) => tickets::ac(&session, a)?,
                 _ => {}
             }
         }

@@ -36,6 +36,7 @@ pub mod page_shots;
 pub mod pasted;
 pub mod pathref;
 pub mod patterns;
+pub mod plan;
 pub mod pr_card;
 pub mod primer;
 pub mod proc;

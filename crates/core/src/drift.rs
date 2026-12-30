@@ -29,6 +29,8 @@ pub struct DriftEnv<'a> {
     pub prefix: &'a str,
     /// Existing Workspace Tickets: lowercase ID to the ID as the Ticket writes it.
     pub known: &'a HashMap<String, String>,
+    /// Lowercase ID of each sub-Ticket to that of its parent, where the parent exists.
+    pub parents: &'a HashMap<String, String>,
     pub detector: &'a Detector,
 }
 
@@ -171,7 +173,8 @@ pub fn branch_drift(bound: &Binding, branch: &str, env: &DriftEnv<'_>) -> Option
     })
 }
 
-/// The Ticket IDs a shell command passes to `kiln update`, `kiln comment` or `kiln close`.
+/// The Ticket IDs a shell command passes to `kiln update`, `kiln comment`, `kiln close` or
+/// `kiln ac`.
 /// Commands are split at `;`, `&`, `|`, parentheses and line breaks; `kiln` must start one.
 ///
 /// At `let mut positional = Vec::new();`: Skip flags (`--workspace <path>` takes a value); the
@@ -201,7 +204,7 @@ pub fn kiln_targets(command: &str) -> Vec<String> {
             j += 1;
         }
         if let [sub, id] = positional.as_slice()
-            && matches!(*sub, "update" | "comment" | "close")
+            && matches!(*sub, "update" | "comment" | "close" | "ac")
         {
             out.push((*id).to_owned());
         }
@@ -209,7 +212,19 @@ pub fn kiln_targets(command: &str) -> Vec<String> {
     out
 }
 
-/// A `kiln update|comment|close` command on another existing Ticket.
+/// Whether `other` belongs to the plan of `bound`: that plan's parent Ticket or one of its
+/// sub-Tickets (`crate::plan`).
+fn in_plan(bound: &Binding, other: &str, env: &DriftEnv<'_>) -> bool {
+    let Binding::Ticket(id) = bound else {
+        return false;
+    };
+    let id = id.to_lowercase();
+    let top = env.parents.get(&id).unwrap_or(&id);
+    let other = other.to_lowercase();
+    other == *top || env.parents.get(&other) == Some(top)
+}
+
+/// A `kiln update|comment|close|ac` command on an existing Ticket outside the bound one's plan.
 pub fn command_drift(bound: &Binding, command: &str, env: &DriftEnv<'_>) -> Option<Drift> {
     if *bound == Binding::Scratch || !command.to_lowercase().contains("kiln") {
         return None;
@@ -217,7 +232,7 @@ pub fn command_drift(bound: &Binding, command: &str, env: &DriftEnv<'_>) -> Opti
     let other = kiln_targets(command).into_iter().find_map(|raw| {
         let canonical = env.known.get(&raw.to_lowercase())?;
         let b = Binding::Ticket(canonical.clone());
-        (!same(&b, bound)).then_some(b)
+        (!same(&b, bound) && !in_plan(bound, canonical, env)).then_some(b)
     })?;
     Some(Drift {
         other,
@@ -554,6 +569,7 @@ mod tests {
         let env = DriftEnv {
             prefix: "kiln",
             known: &known,
+            parents: &HashMap::new(),
             detector: &detector,
         };
         let a = ticket("kiln-1");
@@ -585,6 +601,7 @@ mod tests {
         let env = DriftEnv {
             prefix: "kiln",
             known: &known,
+            parents: &HashMap::new(),
             detector: &detector,
         };
         let a = ticket("kiln-1");
@@ -602,6 +619,7 @@ mod tests {
         let env = DriftEnv {
             prefix: "kiln",
             known: &known,
+            parents: &HashMap::new(),
             detector: &detector,
         };
         let a = ticket("kiln-1");

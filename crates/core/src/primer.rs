@@ -38,6 +38,8 @@ pub struct PrimerTicket {
     pub parent: Option<String>,
     /// Workspace-relative path of the Working Doc, or the URL from `working_doc:`.
     pub working_doc: Option<String>,
+    /// Its plan has acceptance criteria (`crate::plan`).
+    pub criteria: bool,
 }
 
 /// A Script as the Primer lists it.
@@ -160,6 +162,12 @@ fn render(
              - `kiln update <id> --state in-progress` and `kiln comment <id> \"note\"` keep it current.\n\
              - `kiln close <id> --reason \"what was done\"` when finished.\n",
         );
+        if ticket.is_some_and(|t| t.criteria) {
+            out.push_str(
+                "- `kiln ac <id> <n>` ticks acceptance criterion `n` (from 1) once you have \
+                 checked that it is met; `--undo` unticks it.\n",
+            );
+        }
     } else {
         out.push_str("\n## How to use Kiln\n\n");
         out.push_str(
@@ -393,6 +401,11 @@ fn primer_ticket(ws: &Workspace, index: &Index, id: &str) -> Result<PrimerTicket
         blockers,
         parent,
         working_doc: working_doc(ws, &ticket),
+        // Best effort: a broken sub-Ticket must not cost the Session its Primer.
+        criteria: crate::plan::plan_for(index, &Binding::Ticket(found.id.to_string()))
+            .ok()
+            .flatten()
+            .is_some_and(|plan| plan.has_criteria()),
     })
 }
 
@@ -519,6 +532,7 @@ mod tests {
             blockers: vec!["kiln-3: Prerequisite".into()],
             parent: Some("kiln-1: Epic".into()),
             working_doc: None,
+            criteria: false,
         }
     }
 
