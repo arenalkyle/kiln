@@ -29,11 +29,11 @@ const KEY_STEP: f32 = 16.0;
 pub(super) struct State {
     pub(super) panel_widths: PanelWidths,
     pub(super) drag: Option<Drag>,
-    pub(super) handle_focus: [FocusHandle; 5],
-    /// Tickets, diff, Todo, Ghosts and Settings, the one opened longest ago first.
+    pub(super) handle_focus: [FocusHandle; 6],
+    /// Tickets, diff, Todo, Ghosts, Plan and Settings, the one opened longest ago first.
     pub(super) panel_order: Vec<Panel>,
     /// What holds each of them, by [`slot`], to see whether one that gives way has the keyboard.
-    pub(super) panel_focus: [FocusHandle; 5],
+    pub(super) panel_focus: [FocusHandle; 6],
     /// Keeps the Settings column from giving way.
     pub(super) settings_unsaved: bool,
     /// The panels drawn last.
@@ -83,6 +83,7 @@ pub(super) fn slot(panel: Panel) -> usize {
         Panel::Todo => 2,
         Panel::Ghosts => 3,
         Panel::Settings => 4,
+        Panel::Plan => 5,
         _ => 0,
     }
 }
@@ -137,6 +138,7 @@ impl AppView {
             Panel::Diff => self.diff_panel.is_some() && !self.diff_state.collapsed,
             Panel::Todo => self.todo_panel.is_some() && self.todo_open,
             Panel::Ghosts => self.ghosts_panel.is_some() && self.ghosts_open,
+            Panel::Plan => self.plan_panel.is_some() && self.plan_open,
             Panel::Settings => self.settings_view.is_some() && !self.no_room_for_settings(),
             Panel::Sessions => false,
         }
@@ -319,6 +321,7 @@ impl AppView {
             Panel::Todo => self.todo_column(panel, width, side, cx),
             Panel::Sessions => return self.sessions_column(cx),
             Panel::Ghosts => self.ghosts_column(panel, width, side, cx),
+            Panel::Plan => self.plan_column(panel, width, side, cx),
             Panel::Settings => self.settings_column(panel, width, side, cx),
         };
         let Some((slot, handle)) = parts else {
@@ -463,6 +466,21 @@ impl AppView {
         ))
     }
 
+    fn plan_column(
+        &self,
+        panel: Panel,
+        width: f32,
+        side: Side,
+        cx: &Context<Self>,
+    ) -> Option<(Div, Stateful<Div>)> {
+        let plan = self.plan_panel.clone()?;
+        let handle = self.resize_handle("plan-divider", "Resize Plan", panel, cx);
+        Some((
+            self.bordered_box(panel, width, side, cx).child(plan),
+            handle,
+        ))
+    }
+
     fn settings_column(
         &self,
         panel: Panel,
@@ -524,13 +542,14 @@ impl AppView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Columns, [f32; 5]) {
+    ) -> (Columns, [f32; 6]) {
         let stretches = [
             Panel::Tickets,
             Panel::Diff,
             Panel::Todo,
             Panel::Ghosts,
             Panel::Settings,
+            Panel::Plan,
         ]
         .map(|panel| {
             let held = self.panels.drag.as_ref().filter(|d| d.panel == panel);
@@ -569,7 +588,7 @@ impl AppView {
     pub(super) fn main_body(
         &self,
         columns: &Columns,
-        stretches: [f32; 5],
+        stretches: [f32; 6],
         cx: &mut Context<Self>,
     ) -> Div {
         let stretch = |list: &[Column], at: usize| {

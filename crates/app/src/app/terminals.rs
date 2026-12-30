@@ -4,6 +4,7 @@ use kiln_core::windows::MAIN_WINDOW;
 use super::AppView;
 use crate::background;
 use crate::cards_model::PanelTarget;
+use crate::panel_sides::Panel;
 use crate::restore_bar::RestoreBar;
 use crate::session_bar::SessionBar;
 use crate::terminal_area::{AreaEvent, TerminalArea};
@@ -73,6 +74,10 @@ impl AppView {
         }
         if matches!(ev, AreaEvent::ShowDiff) {
             self.set_diff_panel_collapsed(false, cx);
+        }
+        if matches!(ev, AreaEvent::TogglePlan) {
+            let open = !self.shown(Panel::Plan);
+            self.set_plan_open(open, window, cx);
         }
         if let AreaEvent::HideWarnings(choice) = ev {
             let choice = choice.clone();

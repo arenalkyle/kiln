@@ -21,6 +21,8 @@ pub enum AreaEvent {
     OpenTicket(String),
     /// A card's evidence asked for the diff sidebar.
     ShowDiff,
+    /// The plan marker was clicked: the Plan panel opens or closes.
+    TogglePlan,
     /// Quitting is asked about, which shows above the terminals.
     AskingToQuit,
     /// The shortcut asked for the Session bar of this window.

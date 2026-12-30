@@ -37,7 +37,7 @@ Paths are under `crates/` unless they start with `docs/` or `.`.
 - `terminal_view`, `terminal_window`, `session_bar`, `start_box`, `restore_bar`, `find_bar`, `waiting`: around the terminals.
 - `ticker`, `checks_panel`, `processes_panel`, `usage_panel`, `usage_line`: the status bar and what grows out of it.
 - `cards_panel` + `cards_panel/`, `live_card`, `retro_view`, `page_shots_view`: the card panel.
-- `sidebar`, `timeline_view`, `todo_panel`: Tickets and todo.
+- `sidebar`, `timeline_view`, `todo_panel`, `plan_panel`: Tickets, todo and plan.
 - `diff_sidebar`, `diff_view`, `doc_view`, `file_view`, `image_view`, `markdown`, `webview`, `browser_panel`, `quick_open`, `search_panel`, `activity_feed`: documents, diffs, feeds.
 - `settings_view` + `settings_view/`, `accounts_model`: Settings.
 - `phone/`: `server`, `api`, `events`, `pair`, `redact`, `tailscale`.
@@ -49,7 +49,7 @@ Paths are under `crates/` unless they start with `docs/` or `.`.
 
 ## app-model/src
 
-- `tickets_model`, `status_bar_model`, `warnings_model`, `panel_sides`, `chips`, `diff_poll`, `result_view`, `cards_model`, `ghosts_model`, `console`, `wide_view`, `ticker_model`, `terminal_header`, `writes`: pure models, re-exported in `app`'s `main`.
+- `tickets_model`, `status_bar_model`, `warnings_model`, `panel_sides`, `chips`, `diff_poll`, `result_view`, `cards_model`, `ghosts_model`, `plan_model`, `console`, `wide_view`, `ticker_model`, `terminal_header`, `writes`: pure models, re-exported in `app`'s `main`.
 
 ## cli/src and hook/src
 

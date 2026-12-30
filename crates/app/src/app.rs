@@ -19,6 +19,7 @@ use crate::diff_sidebar::{DiffSidebar, ToggleDiffPanel};
 use crate::first_run::{FirstRunView, Opened};
 use crate::ghosts_panel::GhostsPanel;
 use crate::notifications::watch_input;
+use crate::plan_panel::PlanPanel;
 use crate::restore_bar::RestoreBar;
 use crate::session_bar::SessionBar;
 use crate::settings_view::{Look, SettingsView};
@@ -82,6 +83,8 @@ pub struct AppView {
     ghosts_panel: Option<Entity<GhostsPanel>>,
     /// Not remembered: the Ghosts panel starts closed.
     ghosts_open: bool,
+    plan_panel: Option<Entity<PlanPanel>>,
+    plan_open: bool,
     sidebar_state: SidebarState,
     diff_panel: Option<Entity<DiffSidebar>>,
     diff_state: DiffSidebarState,
@@ -152,6 +155,8 @@ impl AppView {
             todo_open: false,
             ghosts_panel: None,
             ghosts_open: false,
+            plan_panel: None,
+            plan_open: false,
             sidebar_state,
             diff_panel: None,
             diff_state,

@@ -37,6 +37,7 @@ use kiln_core::index::{Index, SyncOptions};
 use kiln_core::layout::{
     Axis, DiffTarget, Direction, DropZone, Layout, PaneId, Rect, Tab, TabSpec,
 };
+use kiln_core::plan::{Plan, plan_for};
 use kiln_core::processes;
 use kiln_core::recent_folders::{self, FolderChange};
 use kiln_core::recovery;

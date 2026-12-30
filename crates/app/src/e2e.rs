@@ -57,6 +57,7 @@ mod notify;
 mod page_shots;
 mod panels;
 mod phone;
+mod plan;
 mod processes;
 mod restore;
 mod retro;

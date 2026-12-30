@@ -191,6 +191,7 @@ impl TicketsSidebar {
             | AreaEvent::ShowSessionCard(_)
             | AreaEvent::FocusSessionBar(_)
             | AreaEvent::OpenStartBox(_)
+            | AreaEvent::TogglePlan
             | AreaEvent::AddAccount
             | AreaEvent::FirstAccountBack(_)
             | AreaEvent::Folders(_)

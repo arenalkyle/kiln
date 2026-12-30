@@ -121,6 +121,7 @@ pub struct PanelSides {
     pub diff: Side,
     pub todo: Side,
     pub ghosts: Side,
+    pub plan: Side,
     #[serde(flatten)]
     pub extra: toml::Table,
 }
@@ -133,6 +134,7 @@ impl Default for PanelSides {
             diff: Side::Right,
             todo: Side::Right,
             ghosts: Side::Right,
+            plan: Side::Right,
             extra: toml::Table::new(),
         }
     }
@@ -377,6 +379,7 @@ const RULES: &[Rule] = &[
     ("panel_sides.diff", is::<Side>),
     ("panel_sides.todo", is::<Side>),
     ("panel_sides.ghosts", is::<Side>),
+    ("panel_sides.plan", is::<Side>),
     ("top_bar", toml::Value::is_table),
     ("top_bar.order", toml::Value::is_array),
     ("top_bar.order.[]", is::<String>),
@@ -1041,6 +1044,7 @@ tickets = "right"
 diff = "left"
 todo = "left"
 ghosts = "left"
+plan = "left"
 
 [hidden_warnings]
 patterns = ["git checkout *"]

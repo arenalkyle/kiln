@@ -213,6 +213,7 @@ pub(super) struct PollResult {
     /// Tab titles by terminal number, for the Sessions of this process.
     labels: HashMap<u64, String>,
     titles: HashMap<String, String>,
+    plans: HashMap<TerminalId, Plan>,
     attention: HashMap<String, SessionAttention>,
     usage: UsageReport,
     totals: Usage,
@@ -288,6 +289,14 @@ impl PollJob {
                 titles.insert(title_key(id), title);
             }
         }
+        let plans = running
+            .iter()
+            .filter_map(|s| {
+                let binding = chips::shown_binding(&s.binding, self.settings.tickets_enabled);
+                let plan = plan_for(&index, &binding).ok().flatten()?;
+                Some((TerminalId(s.terminal?), plan))
+            })
+            .collect();
         let roots: Vec<(String, String)> = running
             .iter()
             .map(|s| (s.id.clone(), context_for(&index, s).root))
@@ -306,6 +315,7 @@ impl PollJob {
             tickets_changed,
             labels,
             titles,
+            plans,
             attention,
             usage,
             deliveries: DeliveryStore::for_dirs(&self.dirs)
@@ -325,6 +335,8 @@ pub(super) struct Names {
 pub(super) struct State {
     /// Titles of the Tickets and External tickets that running Sessions are bound to.
     pub(super) titles: HashMap<String, String>,
+    /// The plan of each terminal's running Session, those that have one.
+    pub(super) plans: HashMap<TerminalId, Plan>,
     pub(super) names: Names,
     /// Snapshot pruning ran once for this Workspace.
     pub(super) pruned: bool,
@@ -344,6 +356,7 @@ impl State {
     pub(super) fn new() -> Self {
         Self {
             titles: HashMap::new(),
+            plans: HashMap::new(),
             names: Default::default(),
             pruned: false,
             usage_totals: Usage::new(),
@@ -665,6 +678,8 @@ impl TerminalArea {
         }
         changed |= result.titles != self.polling.titles;
         self.polling.titles = result.titles;
+        changed |= result.plans != self.polling.plans;
+        self.polling.plans = result.plans;
         for (terminal, label) in result.labels {
             let id = TerminalId(terminal);
             if let Some(current) = self.session_labels.get_mut(&id)
