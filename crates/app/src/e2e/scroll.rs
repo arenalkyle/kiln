@@ -52,7 +52,7 @@ pub(super) fn open(
     })
 }
 
-fn send(h: &mut Harness, event: PlatformInput) {
+pub(super) fn send(h: &mut Harness, event: PlatformInput) {
     h.update(|window, cx| window.dispatch_event(event, cx));
     h.settle();
 }
@@ -90,7 +90,7 @@ pub(super) fn down(h: &mut Harness, position: Point<Pixels>) {
     );
 }
 
-fn drag_to(h: &mut Harness, position: Point<Pixels>) {
+pub(super) fn drag_to(h: &mut Harness, position: Point<Pixels>) {
     send(
         h,
         PlatformInput::MouseMove(MouseMoveEvent {
@@ -998,7 +998,7 @@ fn over_text(h: &Harness, view: &Entity<TerminalView>) -> Point<Pixels> {
     point(gutter.left() - px(100.0), gutter.center().y)
 }
 
-fn feed(h: &mut Harness, view: &Entity<TerminalView>, t: &TerminalHandle, text: &str) {
+pub(super) fn feed(h: &mut Harness, view: &Entity<TerminalView>, t: &TerminalHandle, text: &str) {
     t.with_model(|m| m.feed(text.as_bytes()));
     view.update(&mut h.cx, |v, cx| v.output_arrived(cx));
     h.settle();

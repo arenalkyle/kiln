@@ -87,6 +87,8 @@ pub struct TermModel {
     pub(super) run: RunState,
     /// The text the selection was made on (see `select`).
     pub(super) picked: Option<String>,
+    /// The open parts of a Claude that prints in full (see `fold`); `None` folds nothing.
+    pub(super) fold: Option<std::collections::HashSet<i64>>,
     pub(super) epoch: u64,
     /// See [`Self::claude_left`].
     pub(super) left: bool,
@@ -119,6 +121,7 @@ impl TermModel {
             listener,
             run: RunState::default(),
             picked: None,
+            fold: None,
             epoch: 0,
             left: false,
             left_by_list: false,

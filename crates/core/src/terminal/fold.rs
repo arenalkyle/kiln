@@ -128,52 +128,146 @@ pub fn parts(model: &TermModel) -> Vec<Part> {
     out
 }
 
-/// The rows of the pane with every part folded but those in `open` (see [`Part::id`]). The
-/// prompt area stays on the bottom edge; `None` is an empty row.
-pub fn layout(model: &TermModel, open: &HashSet<i64>) -> Vec<Option<FoldRow>> {
-    let rows = model.size().lines;
-    let scrolled = i32::try_from(model.display_offset()).unwrap_or(0);
-    let area = area(model).filter(|_| scrolled == 0);
-    let end = area.as_ref().map_or(screen(model), |a| a.start);
+/// Every row of the folded text from the top of the scrollback to the bottom of the screen, each
+/// with the last terminal line it stands for.
+fn items(model: &TermModel, open: &HashSet<i64>) -> Vec<(FoldRow, i32)> {
     let mut parts = parts(model).into_iter().peekable();
     let mut items = Vec::new();
     let mut l = -history(model);
-    while l < end {
+    while l < screen(model) {
         match parts.next_if(|p| p.lines.start == l) {
             Some(p) if !open.contains(&p.id(model)) => {
-                items.extend((l..).take(p.keep).map(FoldRow::Line));
-                items.push(FoldRow::More {
-                    head: l,
-                    hidden: p.lines.len() - p.keep,
-                });
+                items.extend((l..).take(p.keep).map(|l| (FoldRow::Line(l), l)));
+                let hidden = p.lines.len() - p.keep;
+                items.push((FoldRow::More { head: l, hidden }, p.lines.end - 1));
                 l = p.lines.end;
             }
             _ => {
-                items.push(FoldRow::Line(l));
+                items.push((FoldRow::Line(l), l));
                 l += 1;
             }
         }
     }
-    let bottom: Vec<FoldRow> = area.map_or_else(Vec::new, |a| a.map(FoldRow::Line).collect());
-    let room = rows.saturating_sub(bottom.len());
+    items
+}
+
+/// How many of `items` are above the prompt area that starts on `start`.
+fn above(items: &[(FoldRow, i32)], start: i32) -> usize {
+    items.iter().take_while(|(_, line)| *line < start).count()
+}
+
+/// The rows of the pane with every part folded but the open ones. The prompt area stays on the
+/// bottom edge; `None` is an empty row.
+pub fn layout(model: &TermModel) -> Vec<Option<FoldRow>> {
+    let rows = model.size().lines;
+    let scrolled = i32::try_from(model.display_offset()).unwrap_or(0);
+    let area = area(model).filter(|_| scrolled == 0);
+    let mut items = items(model, model.open_parts());
     // Scrolled up, the last row is the one that held the line the terminal ends the view on.
     let last = screen(model) - 1 - scrolled;
-    let after = |r: &FoldRow| match *r {
-        FoldRow::Line(l) => l > last,
-        FoldRow::More { head, .. } => head > last,
+    let upto = match &area {
+        Some(area) => above(&items, area.start),
+        None => items
+            .iter()
+            .position(|(_, line)| *line > last)
+            .unwrap_or(items.len()),
     };
-    let upto = if scrolled == 0 {
-        items.len()
-    } else {
-        items.iter().position(after).unwrap_or(items.len())
-    };
+    if area.is_some() {
+        items.truncate(upto);
+    }
+    let bottom: Vec<FoldRow> = area.map_or_else(Vec::new, |a| a.map(FoldRow::Line).collect());
+    let room = rows.saturating_sub(bottom.len());
     let from = upto.saturating_sub(room);
-    let mut pane: Vec<Option<FoldRow>> =
-        items.into_iter().skip(from).take(room).map(Some).collect();
+    let mut pane: Vec<Option<FoldRow>> = items
+        .into_iter()
+        .skip(from)
+        .take(room)
+        .map(|(row, _)| Some(row))
+        .collect();
     pane.resize(room, None);
     pane.extend(bottom.into_iter().map(Some));
     pane.truncate(rows);
     pane
+}
+
+/// What a click changed, to take it back when it turns out to be a double click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Toggled {
+    id: i64,
+    offset: usize,
+}
+
+fn flip(model: &mut TermModel, id: i64) {
+    if let Some(open) = model.fold.as_mut()
+        && !open.remove(&id)
+    {
+        open.insert(id);
+    }
+}
+
+fn scroll_to(model: &mut TermModel, offset: usize) {
+    let to = i32::try_from(offset).unwrap_or(i32::MAX);
+    let from = i32::try_from(model.display_offset()).unwrap_or(0);
+    model.scroll_lines(to - from);
+}
+
+/// Opens or folds the part on the pane row `at` of `shown` (the last [`layout`]), keeping that
+/// row where it is. `None` when there is no part there.
+pub fn toggle(model: &mut TermModel, shown: &[Option<FoldRow>], at: usize) -> Option<Toggled> {
+    let row = (*shown.get(at)?)?;
+    let part = part_at(model, row)?;
+    let before = Toggled {
+        id: part.id(model),
+        offset: model.display_offset(),
+    };
+    flip(model, before.id);
+    let head = part.lines.start;
+    let items = items(model, model.open_parts());
+    let first = items.iter().position(|(r, _)| *r == FoldRow::Line(head))?;
+    let shows = items[first..]
+        .iter()
+        .take_while(|(_, line)| *line < part.lines.end)
+        .count();
+    let within = match row {
+        FoldRow::Line(l) => usize::try_from(l - head).unwrap_or(0),
+        FoldRow::More { .. } => part.keep,
+    };
+    let from = (first + within.min(shows.saturating_sub(1))).saturating_sub(at);
+    let rows = model.size().lines;
+    let (end, room) = area(model).map_or((items.len(), rows), |a| {
+        (above(&items, a.start), rows.saturating_sub(a.len()))
+    });
+    let offset = if from + room >= end {
+        0
+    } else {
+        let last = items.get(from + rows - 1).or(items.last())?.1;
+        usize::try_from(screen(model) - 1 - last).unwrap_or(0)
+    };
+    scroll_to(model, offset);
+    Some(before)
+}
+
+/// Takes back a [`toggle`].
+pub fn undo(model: &mut TermModel, toggled: Toggled) {
+    flip(model, toggled.id);
+    scroll_to(model, toggled.offset);
+}
+
+impl TermModel {
+    /// Set for a Claude that Kiln started with full output; its open parts start folded.
+    pub(super) fn set_full_output(&mut self, on: bool) {
+        self.fold = on.then(HashSet::new);
+    }
+
+    /// Whether the screen in front is drawn folded, if Claude runs.
+    pub fn folds(&self) -> bool {
+        self.fold.is_some() && !self.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    fn open_parts(&self) -> &HashSet<i64> {
+        static NONE: std::sync::LazyLock<HashSet<i64>> = std::sync::LazyLock::new(HashSet::new);
+        self.fold.as_ref().unwrap_or(&NONE)
+    }
 }
 
 /// The part a click on a row showing `row` opens or folds.
@@ -271,8 +365,8 @@ mod tests {
         "     5",
     ];
 
-    fn shown(m: &TermModel, open: &HashSet<i64>) -> Vec<String> {
-        layout(m, open)
+    fn shown(m: &TermModel) -> Vec<String> {
+        layout(m)
             .into_iter()
             .map(|r| match r {
                 Some(FoldRow::Line(l)) => m.line_text(l),
@@ -287,17 +381,105 @@ mod tests {
     fn a_click_opens_only_its_part_and_the_answer_stays() {
         let answer = ["● a long", "  answer", "  of", "  five", "  rows"];
         let text = [&RUN[..], &RUN[..], &answer[..], &["❯ next"]].concat();
-        let m = model(&text);
+        let mut m = model(&text);
+        m.set_full_output(true);
         let parts = parts(&m);
         assert_eq!(parts.len(), 2, "{parts:?}");
         let folded = [&RUN[..1], &["  ⎿  1", "     2", "     3", "+2"]].concat();
-        let all = shown(&m, &HashSet::new());
+        let all = shown(&m);
         assert_eq!(all[..10], [&folded[..], &folded[..]].concat());
         assert_eq!(all[10..15], answer);
-        let second = part_at(&m, FoldRow::Line(parts[1].lines.start)).expect("a part");
-        let open = shown(&m, &HashSet::from([second.id(&m)]));
+        let rows = layout(&m);
+        let at = rows
+            .iter()
+            .position(|r| *r == Some(FoldRow::Line(parts[1].lines.start)))
+            .expect("a row");
+        toggle(&mut m, &rows, at).expect("a part");
+        let open = shown(&m);
         assert_eq!(open[..5], folded[..]);
         assert_eq!(open[5..11], RUN);
+    }
+
+    fn run(output: usize) -> Vec<String> {
+        std::iter::once("● Bash(seq)".to_owned())
+            .chain((0..output).map(|i| {
+                let mark = if i == 0 { "  ⎿  " } else { "     " };
+                format!("{mark}{i}")
+            }))
+            .collect()
+    }
+
+    fn filled(lines: &[String], rows: usize) -> TermModel {
+        let size = GridSize {
+            cols: 40,
+            lines: rows,
+        };
+        let mut m = TermModel::new(size, 1000);
+        m.feed(lines.join("\r\n").as_bytes());
+        m.set_full_output(true);
+        m
+    }
+
+    #[test]
+    fn two_long_outputs_fold_and_a_click_opens_the_second_only() {
+        let answer: Vec<String> = std::iter::once("● answer".to_owned())
+            .chain((1..20).map(|i| format!("  row {i}")))
+            .collect();
+        let mut text = [run(40), run(40), answer.clone()].concat();
+        text.push("❯ next".to_owned());
+        let mut m = filled(&text, 40);
+        let rows = layout(&m);
+        let before = shown(&m);
+        let mores: Vec<usize> = (0..rows.len())
+            .filter(|&i| matches!(rows[i], Some(FoldRow::More { hidden: 37, .. })))
+            .collect();
+        assert_eq!(mores.len(), 2, "{before:?}");
+        assert!(answer.iter().all(|a| before.contains(a)), "{before:?}");
+        toggle(&mut m, &rows, mores[1]).expect("a part");
+        let opened = layout(&m);
+        assert_eq!(opened[mores[0]], rows[mores[0]]);
+        assert_eq!(
+            opened[..mores[1]],
+            rows[..mores[1]],
+            "the clicked row stays"
+        );
+        assert!(m.display_offset() > 0, "the end is below the pane");
+        let more = |r: &&Option<FoldRow>| matches!(r, Some(FoldRow::More { .. }));
+        assert_eq!(opened.iter().filter(more).count(), 1);
+        toggle(&mut m, &opened, mores[1]).expect("a part");
+        assert_eq!(shown(&m), before);
+        assert_eq!(m.display_offset(), 0);
+    }
+
+    #[test]
+    fn an_opened_part_stays_open_while_output_arrives() {
+        let mut text = run(20);
+        text.push("❯ next".to_owned());
+        let mut m = filled(&text, 12);
+        let rows = layout(&m);
+        let at = rows
+            .iter()
+            .position(|r| matches!(r, Some(FoldRow::More { .. })))
+            .expect("folded");
+        toggle(&mut m, &rows, at).expect("a part");
+        m.scroll_to_bottom();
+        let more: String = (0..10).map(|i| format!("\r\nnew {i}")).collect();
+        m.feed(more.as_bytes());
+        let pane = shown(&m);
+        assert!(pane.iter().all(|t| !t.starts_with('+')), "{pane:?}");
+        assert_eq!(m.display_offset(), 0);
+        assert!(pane.contains(&"new 9".to_owned()), "{pane:?}");
+    }
+
+    #[test]
+    fn full_screen_and_a_terminal_without_full_output_do_not_fold() {
+        let mut m = filled(&run(10), 40);
+        assert!(m.folds());
+        m.feed(b"\x1b[?1049h");
+        assert!(!m.folds());
+        m.feed(b"\x1b[?1049l");
+        m.agent_gone();
+        assert!(!m.folds());
     }
 
     #[test]

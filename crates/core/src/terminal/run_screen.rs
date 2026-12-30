@@ -299,6 +299,8 @@ impl TermModel {
 
     /// The agent typed into this terminal is gone.
     pub(super) fn agent_gone(&mut self) {
+        // A `claude` typed by hand afterwards does not print in full.
+        self.fold = None;
         match self.run {
             RunState::Unconfirmed { .. } => self.undo_run(),
             RunState::Run { .. } => {

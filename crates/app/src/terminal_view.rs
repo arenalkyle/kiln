@@ -4,7 +4,6 @@
 //! Tab and Shift+Tab are bound so that the window's focus navigation does not take them.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
 use std::io::Cursor;
 use std::mem;
 use std::ops::Range;
@@ -174,13 +173,13 @@ impl Pointed {
     }
 }
 
-/// Folding in one view: the parts clicked open, the rows of the last frame, and the pane row
-/// and column of a press on a part.
+/// Folding in one view: the rows of the last frame, the pane row and column of a press on a
+/// part, and what the last click changed. What is open belongs to the terminal.
 #[derive(Default)]
 pub struct Folding {
-    open: HashSet<i64>,
     pub rows: Vec<Option<FoldRow>>,
     press: Option<(usize, usize)>,
+    last: Option<fold::Toggled>,
 }
 
 /// Which row shows which line. `claude`: the pane runs Claude and no line is shown in part.
@@ -263,8 +262,8 @@ pub struct TerminalView {
     /// Which row showed which line in the last frame.
     #[cfg(test)]
     placed: Rc<Cell<RowMap>>,
-    /// Set while Claude's long output is drawn folded. Off until a caller turns it on.
-    pub folding: Option<Rc<RefCell<Folding>>>,
+    /// What is drawn folded, for a Claude that prints in full.
+    pub folding: Rc<RefCell<Folding>>,
     /// The arrow keys the last click in Claude's prompt sent.
     #[cfg(test)]
     pub moved: Vec<u8>,
@@ -363,7 +362,7 @@ impl TerminalView {
             jump_at: Rc::default(),
             #[cfg(test)]
             placed: Rc::default(),
-            folding: None,
+            folding: Rc::default(),
             #[cfg(test)]
             moved: Vec::new(),
             asked: false,
@@ -407,12 +406,26 @@ impl TerminalView {
         }
     }
 
+    /// Whether the pane is drawn folded.
+    fn folded(&self) -> bool {
+        self.handle.runs_claude() && self.handle.with_model(|m| m.folds())
+    }
+
+    /// The part of a line the picture is moved by; folded rows move by whole lines.
+    fn frac(&self) -> f32 {
+        if self.folded() {
+            0.0
+        } else {
+            self.router.pixel.frac
+        }
+    }
+
     /// The pinned prompt: a Claude Session, scrolled up, with a box that is found.
     fn pinned(&self) -> Option<Pinned> {
         if !self.handle.runs_claude() {
             return None;
         }
-        let frac = self.router.pixel.frac;
+        let frac = self.frac();
         self.handle.with_model(|m| Pinned::in_model(m, frac))
     }
 
@@ -505,14 +518,14 @@ impl TerminalView {
 
     /// The map of the screen as it is now.
     fn row_map(&self) -> RowMap {
-        let claude = self.handle.runs_claude() && self.router.pixel.frac == 0.0;
+        let claude = self.handle.runs_claude() && self.frac() == 0.0;
         self.handle.with_model(|m| row_map(m, claude))
     }
 
-    /// The pane row and column under `pos`, and the part a click there opens or folds.
-    fn part_under(&self, pos: Point<Pixels>) -> Option<((usize, usize), i64)> {
-        let folding = self.folding.as_ref()?.borrow();
-        if !self.handle.runs_claude() {
+    /// The pane row and column under `pos`, where a click opens or folds a part.
+    fn part_under(&self, pos: Point<Pixels>) -> Option<(usize, usize)> {
+        let folding = self.folding.borrow();
+        if !self.folded() {
             return None;
         }
         let m = self.metrics.get();
@@ -527,7 +540,7 @@ impl TerminalView {
         }
         let row = (*folding.rows.get(at.0)?)?;
         self.handle
-            .with_model(|t| Some((at, fold::part_at(t, row)?.id(t))))
+            .with_model(|t| fold::part_at(t, row).map(|_| at))
     }
 
     fn mode(&self) -> TermMode {
@@ -1160,6 +1173,12 @@ impl TerminalView {
 
     /// Extends the selection to `pos`, scrolling when it is above or below the terminal.
     fn drag_selection(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        // A drag away from the pressed cell selects; it opens nothing.
+        let under = self.part_under(pos);
+        self.folding
+            .borrow_mut()
+            .press
+            .take_if(|at| under != Some(*at));
         let m = self.metrics.get();
         let lh = m.cell_h.max(1.0);
         let y = (pos.y - m.origin.y).as_f32();
@@ -1446,16 +1465,19 @@ impl TerminalView {
             return;
         }
         let mouse_mode = self.mode().intersects(TermMode::MOUSE_MODE) && !ev.modifiers.shift;
-        // A press on a part that folds is its click; selecting across folds is not built.
-        if button == MouseButtonKind::Left
-            && !mouse_mode
-            && ev.click_count == 1
-            && !ev.modifiers.secondary(cx)
-            && let Some((at, _)) = self.part_under(ev.position)
-            && let Some(folding) = &self.folding
-        {
-            folding.borrow_mut().press = Some(at);
-            return;
+        if button == MouseButtonKind::Left {
+            let plain = !mouse_mode && !ev.modifiers.secondary(cx) && !ev.modifiers.shift;
+            let press = (plain && ev.click_count == 1)
+                .then(|| self.part_under(ev.position))
+                .flatten();
+            let mut folding = self.folding.borrow_mut();
+            folding.press = press;
+            // A double click leaves the part as it was before its first click.
+            let last = folding.last.take();
+            if let Some(toggled) = last.filter(|_| ev.click_count == 2) {
+                self.handle.with_model(|t| fold::undo(t, toggled));
+                cx.notify();
+            }
         }
         // The empty rows ignore clicks. The right-click menu is the pane's, not a cell's.
         if self.cell_at(ev.position).gap.is_some()
@@ -1497,16 +1519,12 @@ impl TerminalView {
             return;
         };
         let under = self.part_under(ev.position);
-        if let Some(folding) = &self.folding {
-            let mut folding = folding.borrow_mut();
-            let press = folding.press.take();
-            if button == MouseButtonKind::Left
-                && let Some((at, id)) = under
-                && press == Some(at)
-            {
-                if !folding.open.remove(&id) {
-                    folding.open.insert(id);
-                }
+        if button == MouseButtonKind::Left {
+            let mut folding = self.folding.borrow_mut();
+            if let Some((row, _)) = folding.press.take().filter(|&at| under == Some(at)) {
+                folding.last = self
+                    .handle
+                    .with_model(|t| fold::toggle(t, &folding.rows, row));
                 cx.notify();
             }
         }
@@ -1585,7 +1603,7 @@ impl Render for TerminalView {
         let pal = terminal_palette();
         let handle = self.handle.clone();
         let metrics = self.metrics.clone();
-        let frac = self.router.pixel.frac;
+        let frac = self.frac();
         let link: Vec<CharCell> = self
             .hover
             .as_ref()
@@ -1704,15 +1722,15 @@ impl Render for TerminalView {
                                     needle.borrow_mut().visible(m, *mark)
                                 });
                             let mut map = row_map(m, claude);
-                            match folding.as_ref().filter(|_| claude) {
+                            if claude && m.folds() {
                                 // The fold keeps the prompt area on the bottom edge itself.
-                                Some(folding) => {
-                                    let mut folding = folding.borrow_mut();
-                                    folding.rows = fold::layout(m, &folding.open);
-                                    snap = fold::snapshot(m, &folding.rows, &mut marks, &pal);
-                                    map = RowMap::default();
-                                }
-                                None => map.place(&mut snap, &mut marks),
+                                let mut folding = folding.borrow_mut();
+                                folding.rows = fold::layout(m);
+                                snap = fold::snapshot(m, &folding.rows, &mut marks, &pal);
+                                map = RowMap::default();
+                            } else {
+                                folding.borrow_mut().rows.clear();
+                                map.place(&mut snap, &mut marks);
                             }
                             #[cfg(test)]
                             placed.set(map);
