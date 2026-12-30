@@ -63,6 +63,7 @@ mod scroll;
 mod search;
 mod sessions;
 mod settings;
+mod settings_beside;
 mod settings_new;
 mod shortcuts;
 mod shots;

@@ -72,6 +72,16 @@ impl SettingsView {
         cx.notify();
     }
 
+    pub(in crate::settings_view) fn take_top_order(&mut self, current: &[String]) {
+        let edited =
+            self.layout.top_reset || self.layout.top_order != ordered(&self.baseline.top_bar.order);
+        if !edited {
+            self.layout.top_order = ordered(current);
+        }
+        self.settings.top_bar.order = current.to_vec();
+        self.baseline.top_bar.order = current.to_vec();
+    }
+
     pub fn move_top_item(&mut self, item: TopItem, by: isize, cx: &mut Context<Self>) {
         if let Some(at) = self.layout.top_order.iter().position(|i| *i == item) {
             self.layout.top_order =

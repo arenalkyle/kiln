@@ -63,7 +63,7 @@ fn publish(h: &mut Harness, area: &Entity<TerminalArea>, rows: usize, own: usize
     h.update(|_, cx| area.update(cx, |a, cx| a.set_ghosts(view, cx)));
 }
 
-fn open_panel(h: &mut Harness) -> Entity<GhostsPanel> {
+pub(super) fn open_panel(h: &mut Harness) -> Entity<GhostsPanel> {
     let view = h.view.clone();
     h.update(|window, cx| view.update(cx, |v, cx| v.set_ghosts_open(true, window, cx)));
     h.cx.run_until_parked();
@@ -291,7 +291,7 @@ fn a_ghost_at_work_outlives_the_window_and_is_asked_about_on_quit() {
     assert!(!h.cx.update(|cx| background::has_quit(cx)));
 }
 
-fn emit(h: &mut Harness, panel: &Entity<GhostsPanel>, event: GhostsEvent) {
+pub(super) fn emit(h: &mut Harness, panel: &Entity<GhostsPanel>, event: GhostsEvent) {
     h.update(|_, cx| panel.update(cx, |_, cx| cx.emit(event)));
     h.cx.run_until_parked();
 }

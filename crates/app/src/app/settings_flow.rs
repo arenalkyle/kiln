@@ -299,6 +299,9 @@ impl AppView {
             Ok(settings) => {
                 let _ = kiln_core::savings::observe(&self.dirs, &settings);
                 self.apply_settings(settings, window, cx);
+                if let Some(page) = &self.settings_view {
+                    page.update(cx, |p, cx| p.take_current(&self.settings, window, cx));
+                }
             }
             Err(e) => {
                 if let Some(area) = &self.terminals {

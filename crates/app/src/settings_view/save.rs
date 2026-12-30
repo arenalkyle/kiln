@@ -110,6 +110,23 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Takes up what was written beside the open page. An edit made on the page stays.
+    pub(crate) fn take_current(
+        &mut self,
+        current: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ghosts.on == self.baseline.ghosts.on {
+            self.ghosts.on = current.ghosts.on;
+        }
+        self.settings.ghosts.on = current.ghosts.on;
+        self.baseline.ghosts.on = current.ghosts.on;
+        self.take_models(&current.models, window, cx);
+        self.take_top_order(&current.top_bar.order);
+        cx.notify();
+    }
+
     /// Validate and save atomically; emits `Saved` on success, shows inline errors otherwise.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         self.errors.clear();
@@ -135,9 +152,17 @@ impl SettingsView {
         self.errors = errors;
 
         if self.errors.is_empty() && self.saving.banner.is_none() {
+            // Only what the page changed goes over what is current now.
+            let disk = Settings::load_from(&self.dirs).ok();
+            let draft = s;
+            let mut s = disk.clone().unwrap_or_else(|| draft.clone());
+            for (row, control) in registry::shown() {
+                if self.is_unsaved(row, control, cx) {
+                    (control.store)(self, &mut s, &mut Errors::new(), cx);
+                }
+            }
             // The start box writes these while the page is open; what the page itself changes
             // in them is on disk already.
-            let disk = Settings::load_from(&self.dirs).ok();
             if let Some(disk) = &disk {
                 s.pinned_folders.clone_from(&disk.pinned_folders);
                 s.folder_accounts.clone_from(&disk.folder_accounts);
@@ -147,7 +172,7 @@ impl SettingsView {
                 s.first_account_removed = disk.first_account_removed;
                 s.hidden_warnings = disk
                     .hidden_warnings
-                    .with_changes(&self.settings.hidden_warnings, &s.hidden_warnings);
+                    .with_changes(&self.settings.hidden_warnings, &draft.hidden_warnings);
             }
             match s.save_to(&self.dirs) {
                 Ok(()) => {

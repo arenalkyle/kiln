@@ -28,6 +28,26 @@ fn jobs(m: &Models) -> [&str; 6] {
     [&m.search, &m.run, &m.build, &m.review, &m.hard, &m.retro]
 }
 
+impl SettingsView {
+    /// Takes up models chosen beside the page, in the boxes the page has not edited.
+    pub(in crate::settings_view) fn take_models(
+        &mut self,
+        current: &Models,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let boxes = self.tokens.jobs.iter().zip(jobs(&self.baseline.models));
+        for ((input, was), now) in boxes.zip(jobs(current)) {
+            if input.read(cx).value().trim() == was {
+                let now = now.to_owned();
+                input.update(cx, |i, cx| i.set_value(now, window, cx));
+            }
+        }
+        self.settings.models = current.clone();
+        self.baseline.models = current.clone();
+    }
+}
+
 fn lines(models: &BTreeMap<String, u64>) -> String {
     let lines: Vec<String> = models.iter().map(|(m, n)| format!("{m} = {n}")).collect();
     lines.join("\n")
