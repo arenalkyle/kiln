@@ -6,6 +6,7 @@
 
 pub mod colors;
 pub mod find;
+pub mod fold;
 mod input;
 pub mod keys;
 pub mod linktext;

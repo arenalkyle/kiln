@@ -116,7 +116,12 @@ pub fn snapshot_live(model: &TermModel, live: Range<usize>, pal: &Palette) -> Sn
 }
 
 /// The viewport rows `range` of a view scrolled `d` lines up.
-fn row_snaps(model: &TermModel, range: Range<i32>, d: i32, pal: &Palette) -> Vec<RowSnap> {
+pub(super) fn row_snaps(
+    model: &TermModel,
+    range: Range<i32>,
+    d: i32,
+    pal: &Palette,
+) -> Vec<RowSnap> {
     let size = model.size();
     let grid = model.term().grid();
     let selection = model
