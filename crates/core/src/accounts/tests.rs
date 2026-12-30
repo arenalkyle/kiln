@@ -26,6 +26,9 @@ fn fake_claude(folder: &Path, login_waits: bool) -> PathBuf {
              echo {{\"loggedIn\":true,\"email\":\"a@example.com\",\"subscriptionType\":\"max\"}}\r\n\
              exit /b 0\r\n\
              :logout\r\n\
+             if not defined CLAUDE_CONFIG_DIR exit /b 1\r\n\
+             if exist \"%~dp0fail-logout\" exit /b 1\r\n\
+             echo logout>> \"%~dp0calls\"\r\n\
              del \"%CLAUDE_CONFIG_DIR%\\signed-in\"\r\n"
         );
         ("claude.cmd", script)
@@ -40,7 +43,10 @@ fn fake_claude(folder: &Path, login_waits: bool) -> PathBuf {
              status) if [ -f \"$CLAUDE_CONFIG_DIR/signed-in\" ]; then\n\
              echo '{{\"loggedIn\":true,\"email\":\"a@example.com\",\"subscriptionType\":\"max\"}}'\n\
              else echo '{{\"loggedIn\":false}}'; exit 1; fi ;;\n\
-             logout) rm \"$CLAUDE_CONFIG_DIR/signed-in\" ;;\n\
+             logout) [ -n \"$CLAUDE_CONFIG_DIR\" ] || exit 1\n\
+             [ -f \"$(dirname \"$0\")/fail-logout\" ] && exit 1\n\
+             echo logout >> \"$(dirname \"$0\")/calls\"\n\
+             rm \"$CLAUDE_CONFIG_DIR/signed-in\" ;;\n\
              login) {wait} ;;\nesac\n"
         );
         ("claude", script)
@@ -240,4 +246,81 @@ fn a_missing_broken_or_blank_profile_reads_as_nothing() {
     )
     .unwrap();
     assert_eq!(read_profile(&file), profile(None, None, Some("a@x")));
+}
+
+#[test]
+fn signing_the_first_account_out_leaves_its_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let claude = fake_claude(tmp.path(), false);
+    let claude = claude.to_str().unwrap();
+    let first = First::named(tmp.path().join("first"));
+    fs::create_dir_all(&first.dir).unwrap();
+    fs::write(first.dir.join("CLAUDE.md"), "mine").unwrap();
+    fs::write(first.dir.join("signed-in"), "in").unwrap();
+    sign_out_first(claude, &first).unwrap();
+    assert!(tmp.path().join("calls").exists(), "the sign-out ran");
+    assert_eq!(
+        fs::read_to_string(first.dir.join("CLAUDE.md")).unwrap(),
+        "mine"
+    );
+}
+
+#[test]
+fn a_failed_sign_out_of_the_first_account_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let claude = fake_claude(tmp.path(), false);
+    fs::write(tmp.path().join("fail-logout"), "").unwrap();
+    let first = First::named(tmp.path().join("first"));
+    fs::create_dir_all(&first.dir).unwrap();
+    let error = sign_out_first(claude.to_str().unwrap(), &first).unwrap_err();
+    assert!(error.to_string().contains("claude auth logout"), "{error}");
+}
+
+#[test]
+fn the_first_accounts_sign_out_names_its_folder_only_as_the_environment_does() {
+    let named = First::named("folder".into());
+    let dir = |cmd: &Command| {
+        cmd.get_envs()
+            .find(|(k, _)| *k == ENV_CLAUDE_DIR)
+            .map(|(_, v)| v.map(ToOwned::to_owned))
+    };
+    assert_eq!(
+        dir(&logout_first("claude", &named)),
+        Some(Some("folder".into()))
+    );
+    let at_home = First {
+        dir: Path::new("home").join(".claude"),
+        json: Path::new("home").join(".claude.json"),
+    };
+    assert_eq!(dir(&logout_first("claude", &at_home)), Some(None));
+}
+
+#[test]
+fn the_first_added_account_serves_while_the_first_is_removed() {
+    let mut settings = with_work("");
+    assert_eq!(serving(&settings, None).unwrap(), None);
+    assert_eq!(serving(&settings, Some("")).unwrap(), None);
+    settings.first_account_removed = true;
+    assert_eq!(serving(&settings, None).unwrap().as_deref(), Some("work"));
+    assert_eq!(
+        serving(&settings, Some("")).unwrap().as_deref(),
+        Some("work")
+    );
+    assert_eq!(serving(&settings, Some("b")).unwrap().as_deref(), Some("b"));
+    settings.accounts.clear();
+    let error = serving(&settings, None).unwrap_err();
+    assert!(error.to_string().contains(NO_ACCOUNT), "{error}");
+}
+
+/// A main account that logs in by key would otherwise show as signed out.
+#[test]
+fn the_first_accounts_status_keeps_a_login_by_key() {
+    let cmd = status_of_first("claude", &First::named("folder".into()));
+    for name in LOGIN_ENV {
+        assert!(!cmd.get_envs().any(|(k, _)| k == name), "{name}");
+    }
+    assert!(
+        cmd.get_envs()
+            .any(|(k, v)| k == ENV_CLAUDE_DIR && v.is_some())
+    );
 }

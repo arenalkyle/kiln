@@ -72,6 +72,8 @@ All optional. A key at its default is not written; this includes `merge`, `metho
 | `[phone]` `ntfy` | string | `""` | ntfy address for notifications; blank means none. |
 | `[top_bar]` `order`, `hidden` | arrays of strings | `[]`, `[]` | The top bar's button order and the buttons hidden. Names Kiln does not know are kept and ignored. |
 | `first_account_name` | string | `""` | The nickname of your own login; blank, or its email, means none. A `name` of `[[accounts]]` follows the same rule. |
+| `first_account_colour` | string | `""` | The colour name of your own login; blank means none. Older versions keep it as an unknown key. |
+| `first_account_removed` | boolean | `false` | Your own login is taken off Kiln's list: new work uses the first of `[[accounts]]`. Its folder is never deleted. Older versions keep it as an unknown key and list the account again. |
 | `status_bar_text` | integer | `12` | Status bar text size in px, 11 to 18. A number outside the range is clamped on load; a value that is not a whole number reads as the default and is kept as written. |
 | `result_cards` | boolean | `true` | Cards are raised when work is done. |
 | `tree_pages` | boolean | `false` | Saves a page when a Ghost tree is done. |
@@ -378,7 +380,7 @@ The SQLite index lives at `<local app data>/index/<hash>.sqlite` (`KILN_DATA_DIR
 
 ## Session browser
 
-Local app data, temporary: `<local app data>/browser/<session id>/` holds `profile/` (the browser's throwaway profile) and `mcp.json` (passed to Claude Code as `--mcp-config`; one server, `playwright`, the Settings command plus `--cdp-endpoint http://127.0.0.1:<port>`). The folder is removed when the browser is killed. Nothing reads it back; the screencast panel keeps its frames in memory only. ADR-0008.
+Local app data, temporary: `<local app data>/browser/<session id>/` holds `profile/` (the browser's throwaway profile) and `mcp.json` (passed to Claude Code as `--mcp-config`; one server, `playwright`, the Settings command plus `--cdp-endpoint http://127.0.0.1:<port>`). The folder is removed when the browser is killed; if Windows still holds a file in it after 2 s, the removal is retried in the background for up to 5 minutes, and a folder left when Kiln exits stays. Nothing reads it back; the screencast panel keeps its frames in memory only. ADR-0008.
 
 ## Page screenshots
 
@@ -427,6 +429,7 @@ Kiln line, written by Kiln itself, same envelope with `kiln` instead of `payload
 - `session_rebound`: `{"type":"session_rebound","binding":{"kind":"ticket","id":"kiln-3"}}`. The Session's binding becomes `binding` (same shapes as in `session_started`). Written when a drift card is resolved with `rebind` or `discovered`; folding the log in order gives the same binding after an index rebuild.
 - `snapshot_taken`: `{"type":"snapshot_taken","kind":"start","repo":"/work/repo","common":"/work/repo/.git","head":"<sha>","tree":"<sha>","commit":"<sha>"}`. `kind` is `start` or `end`; `repo` is the root of the working tree, `common` its shared git dir (where the objects and refs live), `head` the `HEAD` commit at that moment (`null` in a repository without commits), `commit` the snapshot commit. Written by Kiln before the agent is spawned (start) and when the Session is found ended (end). The first line for a (Session, kind) wins.
 - `snapshot_failed`: `{"type":"snapshot_failed","kind":"end","error":"..."}`. Git failed; the Session has no diff for that end, and Kiln does not retry. A Session outside a git repository logs neither line.
+- `worktree_listed`: `{"type":"worktree_listed","root":"/work/repo"}`. The Session's diff lists the worktree at `root` ([ADR-0032](adr/0032-session-diff-per-worktree.md)). Written by Kiln the first time an edit tool of the Session's Claude succeeded in it (`PostToolUse` of `Edit`, `MultiEdit`, `Write` or `NotebookEdit`) or one of its commands changed it (looked at when the turn ends and when the diff is opened), and again after `session_started` in a Session that resumes a conversation, for what the Sessions before it listed. A removed worktree stays in the log and is left out of the diff. Older versions skip the line.
 - `session_ended`: `{"type":"session_ended","reason":"stale"}`. Written by Kiln when it ends a Session on its own (see Sessions, "stale"); the Session is `ended` with that reason.
 
 ### Agent settings file
@@ -451,7 +454,7 @@ A Ghost's step gets `--settings <local app data>/agent/ghost-settings-<session>.
 
 ### Claude accounts
 
-The first account is `CLAUDE_CONFIG_DIR` of Kiln's environment, else `~/.claude`; Kiln only reads it. A further account's config folder is `<local app data>/accounts/<id>`, or its `dir` (a relative one is in local app data). Its Sessions' terminals get `CLAUDE_CONFIG_DIR` and, like its `claude auth` commands, not the `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN` of Kiln's environment. Login keys of `settings.json` (`apiKeyHelper`, `forceLoginOrgUUID`, and those three and `CLAUDE_CONFIG_DIR` under `env`) are left out of the copy, and the copy's `plugins/installed_plugins.json` and `known_marketplaces.json` name the account's own folder where the first's name theirs. Before each such start:
+The first account is `CLAUDE_CONFIG_DIR` of Kiln's environment, else `~/.claude`; Kiln only reads it. While `first_account_removed` is set, what would use it (new Sessions, Ghosts, Retro) uses the first of `[[accounts]]`; a resumed Session of its stays on it. A further account's config folder is `<local app data>/accounts/<id>`, or its `dir` (a relative one is in local app data). Its Sessions' terminals get `CLAUDE_CONFIG_DIR` and, like its `claude auth` commands, not the `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN` of Kiln's environment. Login keys of `settings.json` (`apiKeyHelper`, `forceLoginOrgUUID`, and those three and `CLAUDE_CONFIG_DIR` under `env`) are left out of the copy, and the copy's `plugins/installed_plugins.json` and `known_marketplaces.json` name the account's own folder where the first's name theirs. Before each such start:
 
 - `skills`, `agents`, `commands`, `rules` and `output-styles` are links to the first account's (junctions on Windows). A folder that cannot be followed as a link, or already holds files, is copied like the files. `plugins` is always copied: Claude Code stores absolute paths below the account's own folder in it.
 - `settings.json`, `keybindings.json`, `CLAUDE.md` and the files it includes by relative path (inside the folder) are copied when they differ from the last copy. Changed on both sides: the first account's wins and the other is kept as `<name>.kiln-backup` (`-2`, `-3` … after that), except inside `.git`. A copy whose source is gone is removed if unchanged.

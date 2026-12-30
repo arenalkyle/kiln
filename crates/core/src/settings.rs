@@ -383,6 +383,8 @@ const RULES: &[Rule] = &[
     ("top_bar.hidden", toml::Value::is_array),
     ("top_bar.hidden.[]", is::<String>),
     ("first_account_name", is::<String>),
+    ("first_account_colour", is::<String>),
+    ("first_account_removed", is::<bool>),
     ("status_bar_text", toml::Value::is_integer),
     ("result_cards", is::<bool>),
     ("tree_pages", is::<bool>),
@@ -628,6 +630,10 @@ pub struct Settings {
     pub panel_sides: PanelSides,
     pub top_bar: TopBar,
     pub first_account_name: String,
+    /// The colour name of your own login; blank means none.
+    pub first_account_colour: String,
+    /// Your own login is taken off Kiln's list (ADR-0031). Its folder stays.
+    pub first_account_removed: bool,
     #[serde(deserialize_with = "status_text_in_range")]
     pub status_bar_text: u32,
     pub result_cards: bool,
@@ -695,6 +701,8 @@ impl Default for Settings {
             panel_sides: PanelSides::default(),
             top_bar: TopBar::default(),
             first_account_name: String::new(),
+            first_account_colour: String::new(),
+            first_account_removed: false,
             status_bar_text: DEFAULT_STATUS_BAR_TEXT,
             result_cards: true,
             tree_pages: false,
@@ -1018,6 +1026,8 @@ trim_output = false
 trim_output_chars = 9000
 fresh_suggest_tokens = 150000
 first_account_name = "Home"
+first_account_colour = "teal"
+first_account_removed = true
 status_bar_text = 14
 result_cards = false
 tree_pages = true
@@ -1279,12 +1289,27 @@ hidden = ["todo"]
     fn the_new_keys_have_their_defaults() {
         let s = Settings::default();
         assert_eq!(s.first_account_name, "");
+        assert_eq!(s.first_account_colour, "");
+        assert!(!s.first_account_removed);
         assert!(s.top_bar.order.is_empty() && s.top_bar.hidden.is_empty());
         assert_eq!(s.status_bar_text, 12);
         assert!(s.result_cards);
         assert!(!s.tree_pages);
         assert_eq!(s.models.review, "haiku");
         assert_eq!(s.models.build, "sonnet");
+    }
+
+    #[test]
+    fn the_first_accounts_colour_and_removal_are_saved_and_read_back() {
+        let (_dir, path, mut s) = load_text("first_account_name = \"Work\"\n");
+        assert!(!s.first_account_removed && s.first_account_colour.is_empty());
+        s.first_account_colour = "teal".into();
+        s.first_account_removed = true;
+        s.save(&path).unwrap();
+        let again = Settings::load(&path).unwrap();
+        assert_eq!(again.first_account_name, "Work");
+        assert_eq!(again.first_account_colour, "teal");
+        assert!(again.first_account_removed);
     }
 
     #[test]

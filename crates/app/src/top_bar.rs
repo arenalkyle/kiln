@@ -317,7 +317,7 @@ impl AppView {
                     .terminals
                     .as_ref()
                     .map_or(0, |a| a.read(cx).ghosts().running);
-                button("toggle-ghosts", "icons/asterisk.svg")
+                button("toggle-ghosts", crate::assets::GHOST_ICON)
                     .active(columns.contains(Panel::Ghosts))
                     .count(running)
                     .mark(ghosts_mark(running, cx.reduce_motion()))

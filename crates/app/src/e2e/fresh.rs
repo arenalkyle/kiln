@@ -396,3 +396,32 @@ fn a_cards_button_continues_in_the_window_of_its_panel() {
     });
     assert_eq!(window, Some(MAIN_WINDOW), "beside the old one");
 }
+
+/// With no account left the new Session waits for one, and so does its message.
+#[test]
+fn a_continuation_held_for_an_account_keeps_its_message() {
+    let (mut h, _ticker, area, old) = offered("fresh-held");
+    let ws = kiln_core::Workspace::open(h.root.join("ws")).expect("Workspace");
+    let removed = |h: &mut Harness, removed: bool| {
+        h.cx.update(|cx| {
+            area.update(cx, |a, _| {
+                let mut settings = a.settings().expect("settings");
+                settings.first_account_removed = removed;
+                a.set_context(ws.clone(), settings);
+            });
+        });
+    };
+    removed(&mut h, true);
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| a.continue_fresh(MAIN_WINDOW, &old, cx));
+    });
+    polls(&mut h);
+    assert_eq!(area.read_with(&h.cx, |a, _| a.chips().len()), 1, "held");
+
+    removed(&mut h, false);
+    h.cx.update(|cx| area.update(cx, |a, cx| assert!(a.account_step_ended(cx))));
+    let new = new_session(&mut h, &area, &old);
+    let (_, terminal) = active(&mut h, &area);
+    started(&h, &new);
+    h.wait_for("the message in the prompt", |_| holds_message(&terminal));
+}

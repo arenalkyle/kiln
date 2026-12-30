@@ -3,12 +3,11 @@
 use kiln_core::cards::ANSWERED_FROM;
 use kiln_core::github::{GhCli, GitHub};
 use kiln_core::pr_card::{self, Seen};
-use kiln_core::settings::Account;
 use kiln_core::todo::{self, Op};
-use kiln_core::usage::{Limits, UsageReport};
+use kiln_core::usage::Limits;
 
+use super::account::account_limits;
 use super::*;
-use crate::start_box::account_label;
 
 /// What pull request cards reach outside Kiln with, and the Sessions Chat has resumed.
 #[derive(Default)]
@@ -94,24 +93,6 @@ pub struct PhoneView {
     pub waiting: Vec<NeedsRow>,
     /// [`account_limits`] of the last poll.
     pub limits: Vec<(Option<String>, Limits)>,
-}
-
-/// The limits of each account, by the name shown for it: the first account's, with no name,
-/// then every further one that has a limit standing.
-fn account_limits(
-    report: &UsageReport,
-    names: &[kiln_core::accounts::AccountName],
-    further: &[Account],
-) -> Vec<(Option<String>, Limits)> {
-    let mut all = vec![(None, report.limits)];
-    for (id, part) in &report.accounts {
-        if let Some(id) = id
-            && part.limits != Limits::default()
-        {
-            all.push((Some(account_label(names, further, Some(id)).0), part.limits));
-        }
-    }
-    all
 }
 
 /// Told what a write asked for by [`TerminalArea`] came to.
@@ -693,6 +674,7 @@ impl TerminalArea {
             .filter(|s| s.state != SessionState::Ended && s.workspace == self.workspace_key)
             .map(|s| s.id.to_string())
             .collect();
+        let first_only = record.account.is_none();
         let dirs = self.dirs.clone();
         // The conversation, and the running Session that has it already.
         let find = cx.background_spawn({
@@ -723,6 +705,13 @@ impl TerminalArea {
                         return None;
                     }
                 };
+                let session = id.clone();
+                if a.hold_for_account(first_only, None, cx, move |a, cx| {
+                    a.chat_session(window, Some(&session), cx);
+                }) {
+                    let _ = tx.send(false);
+                    return None;
+                }
                 let open = |t| a.windows.pane_of(t).is_some();
                 match cx.default_global::<PrLinks>().claim(&conversation, open) {
                     Claim::Starting => return None,
@@ -862,6 +851,7 @@ impl TerminalArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kiln_core::usage::UsageReport;
 
     #[test]
     fn one_conversation_is_resumed_once() {

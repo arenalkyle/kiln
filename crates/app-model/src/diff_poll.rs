@@ -1,15 +1,14 @@
-//! The diff sidebar's background poll (17.2): which repositories the Sessions work in, and what
-//! each one shows. Runs git, reads processes and event logs, so only ever off the UI thread. No
+//! The diff sidebar's background poll (17.2): which worktrees the focused Session's Claude edited
+//! in, and what each one shows. Runs git and reads event logs, so only ever off the UI thread. No
 //! GPUI here.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use kiln_core::events::{self, Entry};
-use kiln_core::folders::hook_folders;
+use kiln_core::events;
 use kiln_core::git::patch::{self, FilePatch};
-use kiln_core::repos::{self, ChangedFile, Commit, Ends, PrBases, RepoTracker, Selection};
+use kiln_core::repos::{self, ChangedFile, Commit, Ends, PrBases, Selection, Worktrees};
 use kiln_core::review::{self, ReviewStore, Run};
 use kiln_core::session::SessionRecord;
 use kiln_core::terminal::{TerminalId, TerminalService};
@@ -24,14 +23,14 @@ pub struct RepoView {
     /// The changed files more than one live Session edited, by path in the repository.
     pub editors: HashMap<String, Vec<String>>,
     pub shared: bool,
-    /// The open terminals that worked here.
+    /// The open terminals whose Sessions edited here.
     pub users: Vec<TerminalId>,
     pub branch: Option<String>,
     /// The ref the commit list is measured against.
     pub base: Option<String>,
     /// The commits on the branch that are not on the base, newest first.
     pub commits: Vec<Commit>,
-    /// What `files` shows; a selection of commits that are gone falls back to uncommitted.
+    /// What `files` shows; a selection of commits that are gone falls back to all.
     pub selection: Selection,
     pub ends: Ends,
     pub files: Vec<ChangedFile>,
@@ -77,9 +76,48 @@ pub fn review_status(
 /// What the poll keeps between runs. It moves into the job and back, so runs never overlap.
 #[derive(Debug, Default)]
 pub struct PollState {
-    pub tracker: RepoTracker,
+    pub worktrees: Worktrees,
     /// How far each Session's event log has been read.
     offsets: HashMap<String, u64>,
+    /// The Sessions (by ID) of the last focused terminal that ran an agent: a shell or a File
+    /// tab in front leaves them.
+    shown: Vec<String>,
+    /// `shown` as of the last run with the sidebar open: empty while it is closed.
+    opened: Vec<String>,
+    /// The shown Sessions have reported no hook event yet.
+    waiting: bool,
+}
+
+impl PollState {
+    /// Why nothing is listed.
+    pub fn empty_text(&self) -> &'static str {
+        if self.shown.is_empty() {
+            "A Session's changes appear here once its Claude edits in a git repository."
+        } else if self.waiting {
+            "Waiting for this Session's first activity."
+        } else {
+            "No worktree with edits from this Session."
+        }
+    }
+
+    fn follow(&mut self, focused: Option<TerminalId>, sessions: &[SessionRecord]) {
+        let own = std::process::id();
+        let of = |terminal: Option<u64>| {
+            sessions
+                .iter()
+                .filter(move |s| s.pid == Some(own) && s.terminal == terminal)
+        };
+        if let Some(focused) = focused
+            && of(Some(focused.0)).next().is_some()
+        {
+            self.shown = of(Some(focused.0)).map(|s| s.id.clone()).collect();
+        }
+        let mut shown = sessions
+            .iter()
+            .filter(|s| self.shown.contains(&s.id))
+            .peekable();
+        self.waiting = shown.peek().is_some() && shown.all(|s| s.events == 0);
+    }
 }
 
 pub struct PollInput {
@@ -89,23 +127,25 @@ pub struct PollInput {
     /// The terminals that have a tab.
     pub ids: Vec<TerminalId>,
     pub sessions: Vec<SessionRecord>,
+    /// The terminal in front, if one is.
+    pub focused: Option<TerminalId>,
     pub events_dir: PathBuf,
     pub reviews_file: PathBuf,
-    /// False while the sidebar is closed: repositories are still tracked, nothing is listed.
+    /// False while the sidebar is closed: worktrees are still listed, their changes not read.
     pub open: bool,
     pub selections: HashMap<PathBuf, Selection>,
     pub unfolded: HashSet<(PathBuf, String)>,
     pub pr_bases: Arc<Mutex<PrBases>>,
 }
 
-/// Feeds the folders named by each Session's new hook events to the tracker.
+/// Lists the worktrees named by each Session's new log lines.
 ///
 /// At `if s.pid != Some(own) || !ids.contains(&terminal)`: Terminal numbers of another Kiln process
 /// mean other terminals.
 ///
 /// At `let Ok(tail) = events::read_from(&log, offset) …`: An unreadable log is tried again from the
 /// same place next time.
-fn read_hooks(
+fn read_logs(
     state: &mut PollState,
     sessions: &[SessionRecord],
     ids: &HashSet<TerminalId>,
@@ -124,18 +164,7 @@ fn read_hooks(
         let Ok(tail) = events::read_from(&log, offset) else {
             continue;
         };
-        let mut folders: Vec<PathBuf> = tail
-            .records
-            .iter()
-            .filter_map(|r| match &r.entry {
-                Entry::Hook(e) => Some(hook_folders(&e.raw)),
-                Entry::Kiln(_) => None,
-            })
-            .flatten()
-            .collect();
-        folders.sort();
-        folders.dedup();
-        state.tracker.observe(terminal, &folders);
+        state.worktrees.read(&s.id, terminal, &log, &tail.records);
         state.offsets.insert(s.id.clone(), tail.next_offset);
     }
 }
@@ -182,9 +211,11 @@ fn repo_view(input: &PollInput, root: PathBuf, shared: bool) -> kiln_core::Resul
             .iter()
             .all(|id| commits.iter().any(|c| c.id == **id))
     {
-        selection = Selection::Uncommitted;
+        selection = Selection::All;
     }
-    let ends = repos::ends(&root, base.as_deref(), &selection)?;
+    // Without a commit the base lacks, all changes are the uncommitted ones: no merge base to ask.
+    let measured = base.as_deref().filter(|_| !commits.is_empty());
+    let ends = repos::ends(&root, measured, &selection)?;
     let files = repos::files(&root, &ends)?;
     let patches = files
         .iter()
@@ -239,20 +270,32 @@ pub fn poll(mut state: PollState, input: &PollInput) -> (PollState, Option<Vec<R
         .copied()
         .filter(|id| !reviewers.contains(&id.0))
         .collect();
-    state.tracker.refresh_only(&input.terminals, &ids);
     let set = ids.iter().copied().collect();
-    read_hooks(&mut state, &input.sessions, &set, &input.events_dir);
+    read_logs(&mut state, &input.sessions, &set, &input.events_dir);
+    state.follow(input.focused, &input.sessions);
+    // Opening a Session's diff also looks at the turn it is still in.
+    let opened = if input.open {
+        state.shown.clone()
+    } else {
+        Vec::new()
+    };
+    for id in opened.iter().filter(|id| !state.opened.contains(id)) {
+        let log = input.events_dir.join(format!("{id}.jsonl"));
+        state.worktrees.compare_open(id, &log);
+    }
+    state.opened = opened;
     if !input.open {
         return (state, None);
     }
     let now = kiln_core::time::OffsetDateTime::now_utc();
     let views = state
-        .tracker
-        .repos(None)
+        .worktrees
+        .of(&state.shown)
         .into_iter()
         .filter_map(|(root, shared)| {
             let mut view = repo_view(input, root, shared).ok()?;
-            view.users = state.tracker.users(&view.root);
+            view.users = state.worktrees.users(&view.root);
+            view.users.retain(|t| set.contains(t));
             let path = view.root.to_string_lossy();
             view.review = runs
                 .iter()
@@ -380,30 +423,171 @@ mod tests {
         assert_eq!(review_session(&sessions, &[], None, 7), None);
     }
 
+    /// A repository `name` and the Sessions 1, 2 and 3 in terminals of those numbers: 1 edited
+    /// in `a`, 2 in `b` and only ran a command in `a`, 3 edited nowhere.
+    fn three_sessions(tmp: &Path) -> (Vec<SessionRecord>, PathBuf, PathBuf, PathBuf) {
+        let repo = |name: &str| {
+            let dir = tmp.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let ok = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&dir)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+            dir.canonicalize().unwrap()
+        };
+        let (a, b) = (repo("a"), repo("b"));
+        let logs = tmp.join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        let line = |session: &str, tool: &str, dir: &Path| {
+            let line = serde_json::json!({
+                "v": 1, "ts": "2026-01-01T00:00:00Z", "session": session,
+                "payload": {"hook_event_name": "PostToolUse", "tool_name": tool,
+                    "cwd": dir, "tool_input": {"file_path": dir.join("f")}},
+            });
+            format!("{line}\n")
+        };
+        std::fs::write(logs.join("1.jsonl"), line("1", "Write", &tmp.join("a"))).unwrap();
+        let two = line("2", "Edit", &tmp.join("b")) + &line("2", "Bash", &tmp.join("a"));
+        std::fs::write(logs.join("2.jsonl"), two).unwrap();
+        std::fs::write(logs.join("3.jsonl"), line("3", "Read", &tmp.join("a"))).unwrap();
+        let own = std::process::id();
+        let sessions = (1..=3)
+            .map(|n| SessionRecord {
+                agent: "claude".into(),
+                events: 1,
+                ..record(&n.to_string(), n, own, 0)
+            })
+            .collect();
+        (sessions, logs, a, b)
+    }
+
     #[test]
-    fn hook_logs_are_read_from_where_the_last_run_stopped() {
+    fn the_diff_follows_the_focused_sessions_own_edits() {
         let tmp = tempfile::tempdir().unwrap();
-        let ok = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(tmp.path())
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
+        let (mut sessions, logs, a, b) = three_sessions(tmp.path());
+        let ids = (1..=4).map(TerminalId).collect();
+        let mut state = PollState::default();
+        read_logs(&mut state, &sessions, &ids, &logs);
+        let shown = |state: &mut PollState, sessions: &[SessionRecord], focused: u64| {
+            state.follow(Some(TerminalId(focused)), sessions);
+            let of = state.worktrees.of(&state.shown);
+            of.into_iter().map(|(root, _)| root).collect::<Vec<_>>()
+        };
+        // Git's roots carry no verbatim prefix on Windows.
+        let same = |found: Vec<PathBuf>, want: &Path| {
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].canonicalize().unwrap(), want);
+        };
+        assert!(state.empty_text().contains("appear here"));
+        same(shown(&mut state, &sessions, 2), &b);
+        // A shell or a File tab in front keeps the last Session's diff.
+        same(shown(&mut state, &sessions, 4), &b);
+        state.follow(None, &sessions);
+        same(shown(&mut state, &sessions, 4), &b);
+        same(shown(&mut state, &sessions, 1), &a);
+        assert!(shown(&mut state, &sessions, 3).is_empty());
+        assert_eq!(
+            state.empty_text(),
+            "No worktree with edits from this Session."
+        );
+        // Until its first hook event, from the start on.
+        sessions[2].events = 0;
+        assert!(shown(&mut state, &sessions, 3).is_empty());
+        assert_eq!(
+            state.empty_text(),
+            "Waiting for this Session's first activity."
+        );
+    }
+
+    #[test]
+    fn a_worktree_opens_on_all_with_the_work_of_closed_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        std::fs::create_dir(&a).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&a)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        let write = |name: &str, text: &str| std::fs::write(a.join(name), text).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        write("changed", "one\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "base"]);
+        git(&["checkout", "-q", "-b", "work"]);
+        // Session 1 commits a file, changes another and closes; Session 3 edits a third.
+        write("committed", "one\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one"]);
+        write("changed", "two\n");
+        write("third", "three\n");
+
         let logs = tmp.path().join("logs");
         std::fs::create_dir(&logs).unwrap();
-        let line = serde_json::json!({
-            "v": 1, "ts": "2026-01-01T00:00:00Z", "session": "s",
-            "payload": {"hook_event_name": "Stop", "cwd": tmp.path()},
-        });
-        std::fs::write(logs.join("s.jsonl"), format!("{line}\n")).unwrap();
-        let sessions = vec![record("s", 4, std::process::id(), 0)];
-        let ids = HashSet::from([TerminalId(4)]);
+        for (session, file) in [("1", "committed"), ("3", "third")] {
+            let line = serde_json::json!({
+                "v": 1, "ts": "2026-01-01T00:00:00Z", "session": session,
+                "payload": {"hook_event_name": "PostToolUse", "tool_name": "Write",
+                    "cwd": a, "tool_input": {"file_path": a.join(file)}},
+            });
+            std::fs::write(logs.join(format!("{session}.jsonl")), format!("{line}\n")).unwrap();
+        }
+        let own = std::process::id();
+        let sessions = [1, 3]
+            .map(|n| SessionRecord {
+                agent: "claude".into(),
+                events: 1,
+                ..record(&n.to_string(), n, own, 0)
+            })
+            .to_vec();
+        let input = PollInput {
+            shared_files: Vec::new(),
+            terminals: TerminalService::new(),
+            // Session 1's terminal has no tab anymore.
+            ids: vec![TerminalId(3)],
+            sessions,
+            focused: Some(TerminalId(3)),
+            events_dir: logs,
+            reviews_file: tmp.path().join("reviews.json"),
+            open: true,
+            selections: HashMap::new(),
+            unfolded: HashSet::new(),
+            pr_bases: Arc::default(),
+        };
+        let (_, views) = poll(PollState::default(), &input);
+        let views = views.unwrap();
+        let [view] = views.as_slice() else {
+            panic!("{views:?}");
+        };
+        assert_eq!(view.selection, Selection::All);
+        assert_eq!(view.commits.len(), 1);
+        let files: Vec<&str> = view.files.iter().map(|f| f.change.path.as_str()).collect();
+        assert_eq!(files, ["changed", "committed", "third"]);
+    }
+
+    #[test]
+    fn logs_are_read_from_where_the_last_run_stopped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (sessions, logs, _, _) = three_sessions(tmp.path());
+        let ids = HashSet::from([TerminalId(1)]);
         let mut state = PollState::default();
-        read_hooks(&mut state, &sessions, &ids, &logs);
-        assert_eq!(state.tracker.repos(None).len(), 1);
-        let end = state.offsets["s"];
-        read_hooks(&mut state, &sessions, &ids, &logs);
-        assert_eq!(state.offsets["s"], end);
+        read_logs(&mut state, &sessions, &ids, &logs);
+        assert_eq!(state.worktrees.of(&["1".to_owned()]).len(), 1);
+        // The second read takes in the line the first one wrote, the third nothing.
+        read_logs(&mut state, &sessions, &ids, &logs);
+        let end = state.offsets["1"];
+        read_logs(&mut state, &sessions, &ids, &logs);
+        assert_eq!(state.offsets["1"], end);
+        let text = std::fs::read_to_string(logs.join("1.jsonl")).unwrap();
+        assert_eq!(text.matches("worktree_listed").count(), 1, "{text}");
     }
 }

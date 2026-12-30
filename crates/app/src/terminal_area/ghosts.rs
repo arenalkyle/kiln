@@ -23,7 +23,7 @@ use kiln_core::git::worktree::Worktrees;
 use kiln_core::github::GhCli;
 use kiln_core::index::Index;
 use kiln_core::session::{Binding, SessionId, StartOptions, default_hook_path, is_ghost};
-use kiln_core::settings::{MergeRule, Settings};
+use kiln_core::settings::Settings;
 use kiln_core::terminal::TerminalId;
 use kiln_core::ticket::{State, Ticket, is_agent_ready, resolve_repo};
 use kiln_core::ticket_usage::UsageCounter;
@@ -336,12 +336,17 @@ impl Worker {
         let own = own.filter(|(at, ..)| at.elapsed() < BETWEEN_STEPS);
         let mut merging = BTreeSet::new();
         if director.is_some() && settings.ghosts.on {
-            merging = to_be_merged(settings, &state.runs, &stop_requests(&self.dirs, &self.ws));
+            merging = ghosts_model::to_be_merged(
+                settings,
+                &state.runs,
+                &stop_requests(&self.dirs, &self.ws),
+            );
         }
         if let Some((.., on)) = own {
             merging.retain(|t| !on.contains(t));
         }
         let mut snapshot = Snapshot {
+            accounts: ghosts_model::accounts_at_work(state.runs.values(), own.map(|(.., on)| on)),
             running,
             own: own.map_or(0, |(_, n, _)| *n),
             merging: merging.len(),
@@ -461,29 +466,6 @@ impl Worker {
         snapshot.rows = ghosts_model::rows(&facts);
         Ok(snapshot)
     }
-}
-
-/// The Tickets whose pull request Kiln will merge once the checks pass, with nothing asked of
-/// the user first.
-fn to_be_merged(
-    settings: &Settings,
-    runs: &BTreeMap<String, Run>,
-    stop: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    let when_green = |run: &Run| {
-        let mut repos = settings.repos.iter();
-        repos.any(|r| r.path == run.repo && r.merge == MergeRule::WhenGreen)
-    };
-    runs.values()
-        .filter(|r| r.todo == Todo::Watch && !r.merged && !r.failed && !r.stopped && !r.taken)
-        .filter(|r| r.cards.is_empty() && r.pr_card.is_none() && when_green(r))
-        .filter(|r| !stop.contains("*") && !stop.contains(&r.ticket))
-        .filter(|r| {
-            let mut followers = runs.values().filter(|f| f.with.as_ref() == Some(&r.ticket));
-            !followers.any(|f| f.stopped || stop.contains(&f.ticket))
-        })
-        .map(|r| r.ticket.clone())
-        .collect()
 }
 
 /// The latest open call of the step's Session, from its hook events.
@@ -878,6 +860,18 @@ impl TerminalArea {
         ready: Result<Run, String>,
         cx: &mut Context<Self>,
     ) {
+        if let Ok(run) = &ready
+            && run.account.is_none()
+        {
+            let resumes = run.conversation.is_some() || run.review.is_some();
+            let again = ticket.clone();
+            let open = move |a: &mut Self, cx: &mut Context<Self>| a.open_ghost(window, &again, cx);
+            if self.hold_for_account(resumes, None, cx, open) {
+                // Given back meanwhile: a cancelled question leaves nothing held.
+                self.release_ghost(ticket, cx);
+                return;
+            }
+        }
         let started = ready.and_then(|run| {
             let (_, settings) = self.context.clone().ok_or("no Workspace is open")?;
             let resume = match run.todo {
@@ -1054,6 +1048,7 @@ mod tests {
     use kiln_core::ticket::create_ticket;
 
     use super::*;
+    use kiln_core::settings::MergeRule;
 
     fn loaded(session: &str, ticket: &str) -> Links {
         let mut links = Links::default();
@@ -1330,7 +1325,7 @@ mod tests {
         ]);
         let stop = BTreeSet::from(["T-6".to_owned()]);
         assert_eq!(
-            to_be_merged(&settings, &runs, &stop),
+            ghosts_model::to_be_merged(&settings, &runs, &stop),
             BTreeSet::from(["T-1".to_owned()])
         );
     }

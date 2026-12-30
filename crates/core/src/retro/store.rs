@@ -242,6 +242,12 @@ pub(super) struct Of {
     pub used: u64,
 }
 
+/// Whether a retro reads now, in this Kiln or another process of this computer.
+pub fn running(dirs: &Dirs) -> bool {
+    let file = File::open(dirs.data_dir().join("retro.lock"));
+    file.is_ok_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
 /// What [`Retro::run`] did.
 #[derive(Debug, Clone, Default)]
 pub struct Run {
@@ -546,7 +552,9 @@ impl<'a> Retro<'a> {
                 .iter()
                 .find(|s| s.id == id)
                 .and_then(|s| s.account.as_deref());
-            if let Err(e) = score::further_account(self.settings, account) {
+            let usable = crate::accounts::serving(self.settings, account)
+                .and_then(|id| score::further_account(self.settings, id.as_deref()).map(drop));
+            if let Err(e) = usable {
                 run.stopped = Some(e.to_string());
                 continue;
             }

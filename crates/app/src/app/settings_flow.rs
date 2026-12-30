@@ -111,12 +111,19 @@ impl AppView {
                     accounts,
                     folder_accounts,
                     first_account_name,
+                    first_account_colour,
+                    first_account_removed,
                 } => {
                     this.settings
                         .first_account_name
                         .clone_from(first_account_name);
+                    this.settings
+                        .first_account_colour
+                        .clone_from(first_account_colour);
+                    this.settings.first_account_removed = *first_account_removed;
                     this.accounts_changed(accounts.clone(), folder_accounts.clone(), cx);
                 }
+                SettingsEvent::AccountStepEnded => this.account_step_ended(cx),
             },
         );
         self._subs.truncate(1);
@@ -124,6 +131,33 @@ impl AppView {
         self.settings_view = Some(view);
         self.screen = ScreenKind::Settings;
         cx.notify();
+    }
+
+    pub(super) fn first_account_back(&mut self, why: &str, cx: &mut Context<Self>) {
+        self.settings.first_account_removed = false;
+        if let Some(page) = &self.settings_view {
+            page.update(cx, |p, cx| p.first_sign_out_failed(why.to_owned(), cx));
+        }
+    }
+
+    /// Offers to add an account in Settings: a Claude start waits for one.
+    pub(super) fn ask_for_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_main(cx);
+        cx.defer(|cx| crate::background::show(cx).detach());
+        self.open_settings(window, cx);
+        if let Some(page) = &self.settings_view {
+            page.update(cx, |p, cx| p.ask_for_account(window, cx));
+        }
+    }
+
+    /// What waited for the account starts; Settings closes unless it holds unsaved edits.
+    fn account_step_ended(&mut self, cx: &mut Context<Self>) {
+        let Some(area) = &self.terminals else { return };
+        let started = area.update(cx, |a, cx| a.account_step_ended(cx));
+        let page = self.settings_view.as_ref();
+        if started && page.is_some_and(|p| p.read(cx).unsaved(cx) == 0) {
+            self.close_settings(cx);
+        }
     }
 
     /// At `if self.workspace.as_ref().map(Workspace::root) …`: Re-open the Workspace when the path
@@ -327,6 +361,10 @@ impl AppView {
     }
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
+        // Leaving the page gives up on a start that waited for an account.
+        if let Some(area) = &self.terminals {
+            area.update(cx, |a, cx| a.drop_held_start(cx));
+        }
         self.settings_view = None;
         self._subs.truncate(1);
         self.screen = ScreenKind::Main;

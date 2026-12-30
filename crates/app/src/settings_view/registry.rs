@@ -173,6 +173,8 @@ mod tests {
             panel_sides,
             top_bar,
             first_account_name,
+            first_account_colour,
+            first_account_removed,
             status_bar_text,
             result_cards,
             tree_pages,

@@ -187,6 +187,10 @@ pub enum KilnEvent {
         kind: SnapKind,
         error: String,
     },
+    /// The Session's diff lists the worktree at `root` (ADR-0032).
+    WorktreeListed {
+        root: String,
+    },
 }
 
 impl KilnEvent {
@@ -205,6 +209,7 @@ impl KilnEvent {
             Self::StartFailed { .. } => "start_failed",
             Self::SnapshotTaken { .. } => "snapshot_taken",
             Self::SnapshotFailed { .. } => "snapshot_failed",
+            Self::WorktreeListed { .. } => "worktree_listed",
         }
     }
 
@@ -239,6 +244,7 @@ impl KilnEvent {
             Self::SnapshotFailed { kind, error } => {
                 format!("{} snapshot failed: {error}", kind.as_str())
             }
+            Self::WorktreeListed { root } => format!("diff lists {root}"),
         }
     }
 }
@@ -403,6 +409,9 @@ fn parse_kiln(v: &Value) -> std::result::Result<KilnEvent, String> {
             kind: SnapKind::parse(&text("kind")?).ok_or("bad snapshot kind")?,
             error: text("error")?,
         }),
+        "worktree_listed" => Ok(KilnEvent::WorktreeListed {
+            root: text("root")?,
+        }),
         other => Err(format!("unknown kiln event {other:?}")),
     }
 }
@@ -501,6 +510,7 @@ pub fn kiln_line(session: &str, ts: OffsetDateTime, event: &KilnEvent) -> String
         KilnEvent::SnapshotFailed { kind, error } => {
             json!({"type": "snapshot_failed", "kind": kind.as_str(), "error": error})
         }
+        KilnEvent::WorktreeListed { root } => json!({"type": "worktree_listed", "root": root}),
     };
     let line = json!({"v": SPOOL_VERSION, "ts": format_ts(ts), "session": session, "kiln": kiln});
     format!("{line}\n")

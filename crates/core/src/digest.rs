@@ -227,7 +227,7 @@ pub(crate) fn resolve(raw: &str, base: &str) -> String {
     normalize_path(raw, "", base)
 }
 
-fn folder_change(words: &[String]) -> Option<&str> {
+pub(crate) fn folder_change(words: &[String]) -> Option<&str> {
     let name = words.first()?.to_ascii_lowercase();
     if ![
         "cd",

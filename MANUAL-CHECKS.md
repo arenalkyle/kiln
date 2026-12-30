@@ -511,7 +511,7 @@ Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a C
 3. **Title bar right click (Windows).** Right-click the empty title bar. Pass: only Kiln's bar list shows, not the system menu over it.
 ## 17.2 Diff sidebar
 
-1. With `claude` or a shell working in two repositories, open **Diff**. Pass: one group per repository; a change made in either shows within a few seconds.
+1. Have `claude` edit files in two repositories, and change a third from a shell tab. Open **Diff** with the `claude` terminal focused. Pass: one group for each of the two, none for the third; a further change in either shows within a few seconds.
 2. Click a file, then click it again. Pass: it unfolds in place, the sidebar widens, and it folds back.
 3. On a branch with several commits, click one, then shift-click another. Pass: the range is highlighted and the files match it.
 4. On a branch with an open pull request (and `gh` signed in). Pass: the commit list is measured against the pull request's base.
@@ -741,6 +741,12 @@ In a throwaway repository on GitHub, with `gh` signed in and a card made for one
 2. The same at a PowerShell, `cmd` and bash prompt. macOS and Linux: also in zsh, which was not tried while building.
 3. In `vim`, `Ctrl+Left` moves by word and `Alt+Left` does not jump to the start of the line. `Alt+Shift+arrows` (macOS `Cmd+Alt+arrows`) still move between panes.
 
+## Delete to the start of the line
+
+1. On a Mac, in a live Claude Code prompt, type a line and press `Cmd+Backspace` with the cursor at the end. Pass: the text from the cursor back to the start of the line goes, the rest of the prompt stays, and Claude's prompt does not beep or show a stray character.
+2. On Windows and on Linux, the same prompt with `Ctrl+Shift+Backspace`. Pass: the same result. `Ctrl+Backspace` still deletes one word.
+3. At a PowerShell, `cmd`, bash and zsh prompt, `Ctrl+Backspace` still deletes a word; `Cmd+Backspace` sends nothing on macOS, and `Ctrl+Shift+Backspace` in a Windows or Linux shell deletes a word.
+
 ## 51.1 Claude accounts
 
 Needs the Accounts page of 51.2 and a second real Claude login.
@@ -757,6 +763,8 @@ Needs a second real Claude login.
 1. **Cancel.** Add account, then Cancel while the browser is open. Pass: no new row, and nothing under `accounts` in Kiln's local data folder.
 2. **Sign in again** on the second account. Pass: the row shows the email again, and `/status` in a new Session of it agrees.
 3. **Remove.** With a Session of the account running, Remove is off. After it ends, remove. Pass: the row and its folder are gone, and your own `claude` is still signed in with its skills in place (on macOS also: no keychain entry for that folder is left).
+4. **Sign out your own login (Windows, macOS and Linux; unverified).** Copy the file list of `~/.claude`, then remove the main account with the sign-out. Pass: `claude` in a terminal outside Kiln asks to sign in; no file of `~/.claude` is gone apart from the credentials file; on macOS, note which keychain entry is left. Add it again: the sign-in works and your settings and conversations are there.
+5. **The screens without your own login (Windows, macOS and Linux; unverified).** With a further account added, remove the main account: the question names what is lost, the start box lists and marks the further account, and `+ Add account` asks Main account or New account. Remove the further one too: the section shows only `+ Add account`, and Start in the start box opens that step; Cancel, then open the box again: the typed text is still there.
 
 ## 45.2 Narrow Session bar
 

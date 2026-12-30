@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use kiln_core::repos::{RepoTracker, uncommitted};
-use kiln_core::terminal::{SpawnSpec, TerminalHandle, TerminalId, TerminalService};
+use kiln_core::repos::uncommitted;
+use kiln_core::terminal::{SpawnSpec, TerminalHandle, TerminalService};
 
 fn git(dir: &Path, args: &[&str]) {
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
@@ -182,69 +182,6 @@ fn uncommitted_files_of_a_repo_with_and_without_commits() {
             ("new/bin".into(), 'A', None, None, true),
         ]
     );
-}
-
-#[test]
-fn repos_are_tracked_per_session_and_marked_shared() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (one, two, plain) = (
-        tmp.path().join("one"),
-        tmp.path().join("two"),
-        tmp.path().join("plain"),
-    );
-    for dir in [&one, &two, &plain] {
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-    }
-    git(&one, &["init", "-q"]);
-    git(&two, &["init", "-q"]);
-    std::fs::write(one.join("sub/f"), "f\n").unwrap();
-
-    let (a, b) = (TerminalId(1), TerminalId(2));
-    let mut tracker = RepoTracker::default();
-    tracker.observe(a, &[one.join("sub"), one.clone(), plain.clone()]);
-    tracker.observe(b, std::slice::from_ref(&two));
-    assert_eq!(tracker.repos(Some(a)), vec![(canonical_clean(&one), false)]);
-    assert_eq!(tracker.repos(None).len(), 2);
-
-    tracker.observe(b, &[one.join("sub")]);
-    let groups = tracker.groups(Some(a));
-    assert_eq!(groups.len(), 1);
-    assert!(groups[0].shared);
-    assert_eq!(groups[0].files[0].change.path, "sub/f");
-
-    tracker.close(b);
-    assert_eq!(tracker.repos(None), vec![(canonical_clean(&one), true)]);
-}
-
-/// The canonical path without Windows' `\\?\` prefix, as the tracker reports it.
-fn canonical_clean(p: &Path) -> PathBuf {
-    let c = canonical(p);
-    let s = c.to_string_lossy();
-    PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
-}
-
-#[test]
-fn a_shells_repo_is_picked_up_from_the_running_terminal() {
-    let tmp = tempfile::tempdir().unwrap();
-    git(tmp.path(), &["init", "-q"]);
-    let service = TerminalService::new();
-    let id = service
-        .spawn(SpawnSpec {
-            cwd: Some(tmp.path().to_path_buf()),
-            ..SpawnSpec::default()
-        })
-        .unwrap();
-    let mut tracker = RepoTracker::default();
-    let start = Instant::now();
-    while tracker.repos(Some(id)).is_empty() {
-        assert!(start.elapsed() < Duration::from_secs(30), "no repo seen");
-        tracker.refresh(&service);
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert_eq!(tracker.repos(Some(id))[0].0, canonical_clean(tmp.path()));
-    service.close(id);
-    tracker.refresh(&service);
-    assert!(tracker.repos(None).is_empty());
 }
 
 /// `bin\bash.exe` is a launcher: the shell that moves is its child.

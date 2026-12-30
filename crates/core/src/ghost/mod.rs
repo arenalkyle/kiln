@@ -66,7 +66,7 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || full(a) == full(b)
 }
 
-/// The account last used in `folder`, if Settings still has it.
+/// The account last used in `folder`, if Settings still has it; `None` is the first account.
 pub fn account_for(settings: &Settings, folder: &Path) -> Option<String> {
     settings
         .folder_accounts
@@ -207,8 +207,12 @@ pub(crate) fn prepare_shared(
     let task = task_text(&ticket, parent.as_ref(), &rules, &branch);
     Ok(Work {
         ticket: ticket_id,
-        account: account_for(settings, &repo.path)
-            .or_else(|| account_for(settings, &worktree.repo)),
+        account: accounts::serving(
+            settings,
+            account_for(settings, &repo.path)
+                .or_else(|| account_for(settings, &worktree.repo))
+                .as_deref(),
+        )?,
         repo,
         worktree,
         task,

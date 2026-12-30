@@ -84,6 +84,7 @@ use crate::usage_line::{Subject, Usage};
 use crate::writes::{QUIT_LIMIT, Writes};
 use restoring::Restoring;
 
+mod account;
 mod browser;
 mod cards;
 mod closing;

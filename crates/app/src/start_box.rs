@@ -34,17 +34,24 @@ const SIGN_IN_POLL: Duration = Duration::from_millis(200);
 actions!(start_box, [NextField, PreviousField]);
 
 /// The name and colour name shown for the account `id` among the `further` accounts of Settings;
-/// `None` is the first account, which has no colour.
+/// `None` is the first account, whose colour name is `first` (blank for none).
 pub(crate) fn account_label(
     names: &[AccountName],
+    first: &str,
     further: &[Account],
     id: Option<&str>,
 ) -> (String, Option<String>) {
     let name = names.iter().find(|n| n.id.as_deref() == id);
-    let colour = id.and_then(|id| further.iter().find(|a| a.id == id));
+    let colour = match id {
+        Some(id) => further
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.colour.clone()),
+        None => (!first.is_empty()).then(|| first.to_owned()),
+    };
     (
         name.map_or_else(|| "A removed account".to_owned(), |n| n.name.clone()),
-        colour.map(|a| a.colour.clone()),
+        colour,
     )
 }
 
@@ -141,6 +148,8 @@ pub struct StartBox {
     picked: Option<Option<String>>,
     logins: HashMap<Option<String>, Login>,
     signing: Option<(Option<String>, SignIn)>,
+    /// The last start had to wait for an account: what was typed stays if none was added.
+    keep: bool,
     folders_scroll: ScrollHandle,
     accounts_scroll: ScrollHandle,
     folders_focus: FocusHandle,
@@ -185,6 +194,7 @@ impl StartBox {
             selected: 0,
             picked: None,
             logins: HashMap::new(),
+            keep: false,
             signing: None,
             folders_scroll: ScrollHandle::new(),
             accounts_scroll: ScrollHandle::new(),
@@ -199,16 +209,21 @@ impl StartBox {
 
     /// Fills the box for `launch` and gives it the keyboard.
     pub fn open(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
+        let keep = std::mem::take(&mut self.keep) && self.area.read(cx).account_needed(false);
         self.launch = launch;
         self.rows.clear();
         self.selected = 0;
-        self.picked = None;
+        if !keep {
+            self.picked = None;
+        }
         self.path_error = None;
         self.logins.clear();
         self.folders_scroll.scroll_to_item(0);
         self.accounts_scroll.scroll_to_item(0);
         self.filter.update(cx, |input, cx| {
-            input.set_value("", window, cx);
+            if !keep {
+                input.set_value("", window, cx);
+            }
             input.focus(window, cx);
         });
         self.load(cx);
@@ -326,21 +341,45 @@ impl StartBox {
         settings.map(|s| s.accounts).unwrap_or_default()
     }
 
-    /// The account Start uses: the one picked, else the one last used in the folder or above it.
+    #[cfg(test)]
+    pub(crate) fn typed(&self, cx: &gpui::App) -> String {
+        self.filter.read(cx).value().to_string()
+    }
+
+    /// The accounts the list offers: all but a removed first one.
+    pub(crate) fn offered(&self, cx: &gpui::App) -> Vec<AccountName> {
+        let area = self.area.read(cx);
+        let removed = area.settings().is_some_and(|s| s.first_account_removed);
+        let names = area.account_names().iter();
+        names
+            .filter(|n| !(removed && n.id.is_none()))
+            .cloned()
+            .collect()
+    }
+
+    /// The account Start uses: the one picked, else the one last used in the folder or above it,
+    /// and in place of a removed first one the account that serves.
     pub fn account(&self, cx: &gpui::App) -> Option<String> {
         let settings = self.area.read(cx).settings()?;
         let known = |id: &str| settings.accounts.iter().any(|a| a.id == id);
-        if let Some(picked) = &self.picked {
-            return picked.clone().filter(|id| known(id));
-        }
-        let folder = self.folder(cx)?;
-        recent_folders::account_for(&settings.folder_accounts, &folder)
-            .filter(|id| known(id))
-            .map(str::to_owned)
+        let chosen = match &self.picked {
+            Some(picked) => picked.clone().filter(|id| known(id)),
+            None => self.folder(cx).and_then(|folder| {
+                recent_folders::account_for(&settings.folder_accounts, &folder)
+                    .filter(|id| known(id))
+                    .map(str::to_owned)
+            }),
+        };
+        accounts::serving(&settings, chosen.as_deref())
+            .ok()
+            .flatten()
     }
 
     fn check_logins(&mut self, cx: &mut Context<Self>) {
-        self.check_login(None, cx);
+        let settings = self.area.read(cx).settings();
+        if !settings.is_some_and(|s| s.first_account_removed) {
+            self.check_login(None, cx);
+        }
         for account in self.accounts(cx) {
             self.check_login(Some(account.id), cx);
         }
@@ -355,7 +394,13 @@ impl StartBox {
             return;
         };
         self.logins.insert(account.clone(), Login::Checking);
-        let job = cx.background_spawn(async move { accounts::status(&program, folder.as_deref()) });
+        let first = self.first_of(account.as_deref(), cx);
+        let job = cx.background_spawn(async move {
+            match first {
+                Some(first) => accounts::status_first(&program, &first),
+                None => accounts::status(&program, folder.as_deref()),
+            }
+        });
         cx.spawn(async move |this, cx| {
             let login = Login::from_status(job.await);
             let _ = this.update(cx, |this, cx| {
@@ -384,6 +429,14 @@ impl StartBox {
         Some((program(&settings.agent_command), folder))
     }
 
+    /// The first account's files, when `account` is it.
+    fn first_of(&self, account: Option<&str>, cx: &gpui::App) -> Option<accounts::First> {
+        account
+            .is_none()
+            .then(|| self.area.read(cx).first_account())
+            .flatten()
+    }
+
     pub fn signed_out(&self, cx: &gpui::App) -> bool {
         self.logins.get(&self.account(cx)) == Some(&Login::Out)
     }
@@ -402,7 +455,11 @@ impl StartBox {
                 .update(cx, |a, cx| a.set_error(message.into(), cx));
             return;
         }
-        match accounts::sign_in(&program, folder.as_deref()) {
+        let started = match self.first_of(account.as_deref(), cx) {
+            Some(first) => accounts::sign_in_first(&program, &first),
+            None => accounts::sign_in(&program, folder.as_deref()),
+        };
+        match started {
             Ok(running) => {
                 self.signing = Some((account, running));
                 self._poll = Some(cx.spawn(async move |this, cx| {
@@ -455,7 +512,7 @@ impl StartBox {
     }
 
     fn step_account(&mut self, by: isize, cx: &mut Context<Self>) {
-        let names = self.area.read(cx).account_names();
+        let names = self.offered(cx);
         let ids: Vec<_> = names.iter().map(|n| n.id.clone()).collect();
         if ids.is_empty() {
             return;
@@ -525,6 +582,8 @@ impl StartBox {
         let Some(folder) = self.folder(cx).filter(|f| f.is_dir()) else {
             return;
         };
+        let area = self.area.read(cx);
+        self.keep = self.launch == Launch::Claude && area.account_needed(false);
         cx.emit(StartBoxEvent::Start {
             launch: self.launch,
             folder,
@@ -690,14 +749,18 @@ impl StartBox {
         let theme = cx.theme().clone();
         let dark = theme.mode.is_dark();
         let chosen = self.account(cx);
-        let accounts = self.accounts(cx);
+        let offered = self.offered(cx);
         let area = self.area.read(cx);
-        let all: Vec<_> = area
-            .account_names()
+        let settings = area.settings().unwrap_or_default();
+        let all: Vec<_> = offered
             .iter()
             .map(|n| {
-                let further = accounts.iter().find(|a| Some(&a.id) == n.id.as_ref());
-                let dot = further.and_then(|a| colour(&a.colour, dark));
+                let further = settings
+                    .accounts
+                    .iter()
+                    .find(|a| Some(&a.id) == n.id.as_ref());
+                let name = further.map_or(&settings.first_account_colour, |a| &a.colour);
+                let dot = colour(name, dark);
                 let plan = self.logins.get(&n.id).and_then(Login::plan_words);
                 let limits = area.usage().of(n.id.as_deref()).limits;
                 let used = limits.five_hour.map(|l| l.used_percentage);

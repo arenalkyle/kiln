@@ -433,6 +433,10 @@ fn state_file(dirs: &Dirs) -> PathBuf {
     dirs.usage_file().with_file_name("ghosts.json")
 }
 
+/// Why a run waits whose conversation is the removed first account's.
+const FIRST_REMOVED: &str = "This run's conversation is the main account's: add the main account \
+in Settings, then try again.";
+
 fn stop_file(dirs: &Dirs) -> PathBuf {
     dirs.usage_file().with_file_name("ghosts-stop.json")
 }
@@ -1207,6 +1211,13 @@ impl Director {
                 }
                 _ => (Job::Build, run.conversation.clone(), run.task.clone()),
             };
+            // A conversation is only ever used with its account. One made on the first account
+            // waits while that is removed: a review is not moved to another either, or the next
+            // fix would look for the builder's conversation there.
+            let made = run.conversation.is_some() || run.review.is_some();
+            if made && run.account.is_none() && settings.first_account_removed {
+                return Err(Error::Session(FIRST_REMOVED.to_owned()));
+            }
             let prompt = match known {
                 Some(conversation) => {
                     let (text, allow) = match (&run.pending, &run.failures) {
@@ -1225,6 +1236,8 @@ impl Director {
                     }
                 }
                 None => {
+                    // The account of a run taken before the first one was removed.
+                    run.account = crate::accounts::serving(settings, run.account.as_deref())?;
                     let conversation = new_conversation_id()?;
                     run.launching = Some(conversation.clone());
                     Prompt::Named {

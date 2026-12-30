@@ -84,6 +84,12 @@ impl AppView {
         if let AreaEvent::Folders(change) = ev {
             self.save_folders(change.clone(), cx);
         }
+        if matches!(ev, AreaEvent::AddAccount) {
+            self.ask_for_account(window, cx);
+        }
+        if let AreaEvent::FirstAccountBack(why) = ev {
+            self.first_account_back(why, cx);
+        }
         self.show_card_event(ev, cx);
     }
 

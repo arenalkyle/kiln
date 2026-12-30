@@ -30,7 +30,8 @@ use kiln_core::settings::{
 use kiln_core::terminal::colors::Palette;
 use kiln_core::terminal::find::Mark;
 use kiln_core::terminal::keys::{
-    ClipKey, KeyContext, KeyMods, clipboard_key, encode_terminal_key, is_zsh, line_key, types_text,
+    ClipKey, KeyContext, KeyMods, clipboard_key, delete_line_key, encode_terminal_key, is_zsh,
+    line_key, types_text,
 };
 use kiln_core::terminal::linktext::{CharCell, LineAt, line_at};
 use kiln_core::terminal::mouse::{self, Cell as MCell, MouseAction, MouseButtonKind, MouseMods};
@@ -704,6 +705,9 @@ impl TerminalView {
     }
 
     fn line_bytes(&self, key: &str, mods: KeyMods, cmd: bool) -> Option<Vec<u8>> {
+        if key == "backspace" {
+            return delete_line_key(key, mods, cmd, self.key_context());
+        }
         if !matches!(key, "left" | "right") {
             return None;
         }
