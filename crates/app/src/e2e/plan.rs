@@ -1,6 +1,6 @@
 //! The plan marker above a terminal and the Plan panel it opens (ADR-0033).
 
-use gpui::Entity;
+use gpui::{Entity, point, px};
 use kiln_core::session::Binding;
 use kiln_core::settings::Settings;
 use kiln_core::ticket::create_ticket_with;
@@ -12,6 +12,7 @@ use crate::panel_sides::Panel;
 use crate::plan_model::Section;
 use crate::terminal_area::TerminalArea;
 use crate::terminal_window::marker;
+use crate::tokens::HIT_TARGET;
 
 fn start(h: &mut Harness, area: &Entity<TerminalArea>, binding: Binding) -> u64 {
     let session =
@@ -101,8 +102,10 @@ fn the_marker_opens_the_plan_and_closes_it() {
             ("Phase 2: Second", false, 1),
         ]
     );
-    let at = marker_of(child).expect("marker").1;
-    click(&mut h, at);
+    let target = marker::BOUNDS.with(|b| b.borrow()[&child].1);
+    assert!(target.size.height >= HIT_TARGET);
+    let under_the_line = point(target.center().x, target.bottom() - px(1.));
+    click(&mut h, under_the_line);
     h.wait_for("the panel to close", |h| !open(h));
 
     let top = start(&mut h, &area, Binding::Ticket(parent.id.to_string()));

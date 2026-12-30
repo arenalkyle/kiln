@@ -840,7 +840,16 @@ impl TerminalWindow {
             ),
             (None, _) => (None, None),
         };
-        let place = place.map(|line| div().when(maximised, |d| d.pr(HIT_TARGET)).child(line));
+        let place_space = place.is_some().then(|| div().flex_none().h(px(PLACE_LINE)));
+        let place = place.map(|line| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .when(maximised, |d| d.pr(HIT_TARGET))
+                .child(line)
+        });
         div()
             .id(SharedString::from(format!("pane-{}", pane_id.0)))
             .relative()
@@ -886,8 +895,9 @@ impl TerminalWindow {
                             .flex()
                             .flex_col()
                             .children(restore_row)
-                            .children(place)
+                            .children(place_space)
                             .child(div().flex_1().min_h_0().child(body))
+                            .children(place)
                             .children(restore_over),
                     )
                     .children(preview),
@@ -959,7 +969,7 @@ fn plan_marker(
     let part = div()
         .relative()
         .flex_none()
-        .h(height)
+        .h(if toggle.is_some() { HIT_TARGET } else { height })
         .line_height(height)
         .whitespace_nowrap();
     #[cfg(test)]
@@ -967,11 +977,12 @@ fn plan_marker(
     let Some(area) = toggle else {
         return part.child(text);
     };
-    part.child(
+    part.occlude().child(
         Button::new(SharedString::from(format!("plan-marker-{}", terminal.0)))
             .ghost()
             .xsmall()
-            .h(height)
+            .h(HIT_TARGET)
+            .pb(HIT_TARGET - height)
             .label(text)
             .on_click(move |_, _, cx| {
                 area.update(cx, |_, cx| cx.emit(AreaEvent::TogglePlan));
@@ -981,6 +992,10 @@ fn plan_marker(
 
 /// The folder, the branch, then the plan marker. It wraps into its own clipped second line, so
 /// what has no room beside the folder is gone before the folder is cut.
+///
+/// The clipped box is `HIT_TARGET` high so the marker's target reaches under the line; the row gap
+/// keeps the second line outside it. The tooltip stays on the line itself. The caller draws the box
+/// after the terminal, over it, and leaves `PLACE_LINE` free for it.
 fn render_place_line(
     terminal: TerminalId,
     line: PlaceLine,
@@ -991,25 +1006,34 @@ fn render_place_line(
     let part = move |text: String| div().h(height).line_height(height).child(text);
     let tooltip = line.tooltip;
     div()
-        .id(SharedString::from(format!("place-{}", terminal.0)))
-        .flex_none()
-        .h(height)
+        .h(HIT_TARGET)
         .flex()
         .flex_wrap()
+        .content_start()
         .overflow_hidden()
         .gap_x(space::SM)
+        .gap_y(HIT_TARGET - height)
         .px(space::MD)
         .text_size(text::CAPTION)
         .text_color(color)
+        .when_some(tooltip, |d, tip| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("place-{}", terminal.0)))
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(height)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+            )
+        })
         .children(
             line.folder
                 .map(|f| part(f).max_w_full().min_w_0().truncate()),
         )
         .children(line.branch.map(|b| part(b).flex_none().whitespace_nowrap()))
         .children(line.plan.map(|text| plan_marker(terminal, text, toggle)))
-        .when_some(tooltip, |d, tip| {
-            d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        })
 }
 
 /// How much a pane without the focus is darkened.
