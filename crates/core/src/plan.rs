@@ -16,6 +16,8 @@ pub struct Phase {
     pub path: PathBuf,
     pub state: State,
     pub criteria: Vec<Criterion>,
+    /// The file could not be read or parsed, so it has no criteria here.
+    pub unreadable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +80,43 @@ fn exact(index: &Index, id: &str) -> Result<Option<IndexedTicket>> {
     }
 }
 
+/// A Ticket file the index leaves out because it cannot be read or parsed.
+struct Broken {
+    id: TicketId,
+    parent: Option<TicketId>,
+    path: PathBuf,
+}
+
+fn unreadable(index: &Index) -> Result<Vec<Broken>> {
+    let broken = |path: PathBuf| {
+        let id = TicketId::parse(path.file_stem()?.to_str()?).ok()?;
+        // A file written since the sync may well parse.
+        if Ticket::read(&path).is_ok() {
+            return None;
+        }
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let parent = parent_line(&text).unwrap_or_else(|| id.parent());
+        Some(Broken { id, parent, path })
+    };
+    Ok(index.unindexed()?.into_iter().filter_map(broken).collect())
+}
+
+/// What the frontmatter's `parent` line says, in a file that does not parse. `None` without a
+/// line that can be understood; the ID in the file name (`<parent>.<n>`) decides then.
+fn parent_line(text: &str) -> Option<Option<TicketId>> {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    if lines.next()?.trim_end() != "---" {
+        return None;
+    }
+    let value = lines
+        .take_while(|l| l.trim_end() != "---")
+        .find_map(|l| l.strip_prefix("parent:"))?;
+    match value.split_whitespace().next() {
+        None | Some("null" | "~") => Some(None),
+        Some(v) => TicketId::parse(v.trim_matches(['"', '\''])).ok().map(Some),
+    }
+}
+
 /// The plan a Session with `binding` shows: its Ticket's parent's if it has one, else its own.
 /// `None` for Scratch and External Sessions, and for a Ticket without parent, sub-Tickets or
 /// criteria. The index must be synced.
@@ -85,35 +124,63 @@ pub fn plan_for(index: &Index, binding: &Binding) -> Result<Option<Plan>> {
     let Binding::Ticket(id) = binding else {
         return Ok(None);
     };
-    let Some(own) = exact(index, id)? else {
-        return Ok(None);
+    let own = exact(index, id)?;
+    let broken = unreadable(index)?;
+    let (own_id, parent) = match &own {
+        Some(t) => (t.id.clone(), t.parent.clone()),
+        None => {
+            let Some(b) = broken
+                .iter()
+                .find(|b| b.id.to_string().eq_ignore_ascii_case(id))
+            else {
+                return Ok(None);
+            };
+            (b.id.clone(), b.parent.clone())
+        }
     };
-    let parent = match &own.parent {
+    let parent = match parent {
         Some(p) => exact(index, &p.to_string())?,
         None => None,
     };
-    let top = parent.as_ref().unwrap_or(&own);
-    let mut children = index.children(&top.id)?;
-    children.sort_by(|a, b| a.id.cmp(&b.id));
-    let phases = children
+    let Some(top) = parent.or(own) else {
+        return Ok(None);
+    };
+    let mut phases: Vec<Phase> = index
+        .children(&top.id)?
         .into_iter()
         .map(|c| {
-            Ok(Phase {
-                criteria: criteria(Ticket::read(&c.path)?.body()),
+            let read = Ticket::read(&c.path).map(|t| criteria(t.body()));
+            Phase {
+                unreadable: read.is_err(),
+                criteria: read.unwrap_or_default(),
                 id: c.id,
                 title: c.title,
                 path: c.path,
                 state: c.state,
-            })
+            }
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect();
+    for b in broken {
+        if b.parent.as_ref() == Some(&top.id) && phases.iter().all(|p| p.id != b.id) {
+            phases.push(Phase {
+                title: b.id.to_string(),
+                id: b.id,
+                path: b.path,
+                // What it says is unknown, so it is not taken for Done.
+                state: State::NotStarted,
+                criteria: Vec::new(),
+                unreadable: true,
+            });
+        }
+    }
+    phases.sort_by(|a, b| a.id.cmp(&b.id));
     let own_criteria = criteria(Ticket::read(&top.path)?.body());
     if phases.is_empty() && own_criteria.is_empty() {
         return Ok(None);
     }
     let current = phases
         .iter()
-        .position(|p| p.id == own.id)
+        .position(|p| p.id == own_id)
         .or_else(|| phases.iter().position(|p| p.state != State::Done))
         .or_else(|| phases.len().checked_sub(1));
     Ok(Some(Plan {

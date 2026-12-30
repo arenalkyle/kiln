@@ -198,6 +198,7 @@ mod tests {
             title: "One".into(),
             path: "kiln-1.1.md".into(),
             state: kiln_core::ticket::State::Done,
+            unreadable: false,
             criteria: list(&["- [x] c\n".repeat(ticked), "- [ ] c\n".repeat(5 - ticked)].concat()),
         };
         let mut plan = Plan {

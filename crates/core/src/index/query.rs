@@ -1,12 +1,12 @@
 //! Index queries. Results are sorted by Ticket ID (prefix, then numbers).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use rusqlite::{Row, params_from_iter};
 use time::OffsetDateTime;
 
-use super::Index;
+use super::{Index, scan};
 use crate::error::{Error, Result};
 use crate::ticket::{Priority, State, TicketId, nearest_repo};
 
@@ -193,6 +193,20 @@ impl Index {
             &format!("SELECT {COLUMNS} FROM tickets t WHERE t.parent = ?1"),
             &[id.to_string()],
         )
+    }
+
+    /// Ticket files with no rows: `sync` leaves out a file it cannot read or parse.
+    pub(crate) fn unindexed(&self) -> Result<Vec<PathBuf>> {
+        let mut stmt = self.conn.prepare("SELECT path FROM tickets")?;
+        let stored = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<HashSet<String>>>()?;
+        let dir = self.ws.tickets_dir();
+        Ok(scan(&dir)?
+            .into_iter()
+            .filter(|f| !stored.contains(&f.name))
+            .map(|f| dir.join(f.name))
+            .collect())
     }
 
     /// Tickets that block `id` (any state), including legacy `blockedBy` entries.

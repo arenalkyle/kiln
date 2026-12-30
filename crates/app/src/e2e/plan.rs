@@ -213,7 +213,9 @@ fn a_click_in_the_panel_ticks_and_unticks_the_file() {
         h.update(|window, _| window.refresh());
         h.settle();
         let row = painted_bounds("plan-criterion").expect("a box");
-        click(&mut h, point(row.left() + px(6.), row.center().y));
+        assert!(row.size.height >= HIT_TARGET);
+        // Its very edge: the whole height is the checkbox's, not only the box.
+        click(&mut h, point(row.left() + px(6.), row.bottom() - px(1.)));
         wait_file(&mut h, &path, expected);
         h.wait_for("the panel to show it", |h| ticked(h) == on);
     }

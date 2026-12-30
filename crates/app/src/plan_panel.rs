@@ -36,7 +36,8 @@ pub struct PlanPanel {
     focus: FocusHandle,
     writes: Writes,
     /// Why the last tick was not written.
-    error: Option<String>,
+    /// Shown while the plan listed has that Ticket file.
+    error: Option<(PathBuf, String)>,
     _subs: [Subscription; 2],
 }
 
@@ -113,7 +114,7 @@ impl PlanPanel {
                     Ok(_) => this
                         .area
                         .update(cx, |a, cx| a.set_plan_tick(&written, n, ticked, cx)),
-                    Err(e) => this.error = Some(e.to_string()),
+                    Err(e) => this.error = Some((written, e.to_string())),
                 }
                 cx.notify();
             });
@@ -134,6 +135,8 @@ impl PlanPanel {
                     Checkbox::new(SharedString::from(format!("plan-criterion-{at}-{n}")))
                         .checked(c.ticked)
                         .label(c.text)
+                        .min_h(HIT_TARGET)
+                        .items_center()
                         .on_click(cx.listener(move |this, ticked: &bool, _, cx| {
                             this.tick(path.clone(), n + 1, text.clone(), *ticked, cx);
                         }));
@@ -158,6 +161,14 @@ impl PlanPanel {
                     .child(section.heading),
             )
             .children(criteria)
+            .when(section.unreadable, |d| {
+                d.child(
+                    div()
+                        .text_size(text::SMALL)
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Criteria could not be read"),
+                )
+            })
     }
 }
 
@@ -183,7 +194,11 @@ impl Render for PlanPanel {
         let saving = self.writes.busy().then(|| {
             busy_after(note(muted, "Saving\u{2026}".into()), "plan-saving").into_any_element()
         });
-        let error = self.error.clone().map(|e| note(danger, e.into()));
+        let error = self
+            .error
+            .as_ref()
+            .filter(|(path, _)| listed.iter().flatten().any(|s| s.path == *path))
+            .map(|(_, e)| note(danger, e.clone().into()));
         let close = Button::new("plan-close")
             .ghost()
             .xsmall()
