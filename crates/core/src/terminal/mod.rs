@@ -12,6 +12,7 @@ pub mod linktext;
 mod model;
 pub mod mouse;
 pub mod prompt_box;
+pub mod row_map;
 mod run_screen;
 pub mod scroll;
 #[cfg(test)]

@@ -1,0 +1,16 @@
+100 30 11 2 hidden
+00| ▐▛███▛█   Claude Code v2.1.358
+01|▝▜██████▀  Opus 5.6 · API Usage Billing
+02| ▝▝   ▝▝   ~\project
+04|▎ Auto mode is now Claude Code's default permission mode.
+05|▎ Auto mode lets Claude handle permission prompts automatically. Claude checks each tool call for
+06|▎ risky actions and prompt injection before executing, runs the ones it assesses as lower-risk, and
+07|▎ blocks the rest.
+08|▎ https://code.claude.com/docs/en/permission-modes
+10|────────────────────────────────────────────────────────────────────────────────────────────────────
+11|❯ [7m [27m
+12|────────────────────────────────────────────────────────────────────────────────────────────────────
+13|  ⚠ ~/.claude/CLAUDE.md and ~/.claude/rules no longer load here because CLAUDE_CONFIG_DIR is set ·
+14|  to keep using CLAUDE.md, add @~/.claude/CLAUDE.md to
+15|  ~\config\CLAUDE.md
+16|  ⏵⏵ auto mode on (shift+tab to cycle)
