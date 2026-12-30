@@ -542,6 +542,101 @@ fn pointer_over_a_pinned_view_finds_what_is_there() {
     h.finish();
 }
 
+/// A tab that stands in for Claude Code and writes the code of each key it reads to `file`.
+fn key_logging_tab(file: &std::path::Path) -> TabSpec {
+    let file = file.to_str().expect("a UTF-8 path");
+    let script = if cfg!(windows) {
+        format!(
+            "'ready'; while ($true) {{ $k = [Console]::ReadKey($true); \
+             [IO.File]::AppendAllText('{file}', \"$([int]$k.KeyChar) \") }}"
+        )
+    } else {
+        format!(
+            "stty raw -echo; printf 'ready\\r\\n'; \
+             while :; do dd bs=1 count=1 2>/dev/null | od -An -tu1 | tr -d '\\n' >>'{file}'; done"
+        )
+    };
+    let (program, args): (&str, &[&str]) = if cfg!(windows) {
+        ("powershell.exe", &["-NoProfile", "-Command"])
+    } else {
+        ("/bin/sh", &["-c"])
+    };
+    TabSpec {
+        args: args
+            .iter()
+            .map(|a| (*a).to_string())
+            .chain([script])
+            .collect(),
+        program: Some(program.into()),
+        ..waiting_tab()
+    }
+}
+
+/// Scrolled up in a Claude Session, Ctrl+O goes to the bottom, where its result appears, and
+/// Ctrl+U leaves the view where it is, with a pinned prompt and without one.
+#[test]
+fn ctrl_o_shows_the_bottom_and_ctrl_u_stays() {
+    let mut h = Harness::new("scroll-ctrl-keys");
+    h.open_workspace();
+    let keys = std::path::absolute(&h.root)
+        .expect("a folder")
+        .join("keys.txt");
+    let (view, t) = open(&mut h, Some(key_logging_tab(&keys)));
+    hold_claude(&mut h);
+    wait_until_waiting(&mut h, &t);
+    let feed = |h: &mut Harness, text: String| {
+        t.set_claude_seen(true);
+        t.with_model(|m| m.feed(text.as_bytes()));
+        view.update(&mut h.cx, |v, cx| v.output_arrived(cx));
+        h.settle();
+    };
+    let sent = |h: &mut Harness, codes: &[u8]| {
+        h.wait_for("the key at the program", |_| {
+            let text = std::fs::read_to_string(&keys).unwrap_or_default();
+            text.split_whitespace()
+                .map(|c| c.parse::<u8>().expect("a key code"))
+                .eq(codes.iter().copied())
+        });
+    };
+    let cols = t.with_model(|m| m.size().cols);
+    let gutter = view.read_with(&h.cx, |v, _| v.gutter());
+    let over_text = point(gutter.left() - px(100.0), gutter.center().y);
+    let offset = || t.with_model(|m| m.display_offset());
+    let scroll_up = |h: &mut Harness| {
+        t.set_claude_seen(true);
+        wheel(h, over_text, 12.0, false);
+        assert!(offset() > 0);
+        t.set_claude_seen(true);
+    };
+
+    feed(&mut h, prompt_screen(cols, ""));
+    scroll_up(&mut h);
+    assert!(view.read_with(&h.cx, |v, _| v.pinned_at()).is_some());
+    let read_at = offset();
+    h.press("ctrl-u");
+    assert_eq!(offset(), read_at, "Ctrl+U over a pinned prompt");
+    sent(&mut h, &[0x15]);
+    t.set_claude_seen(true);
+    h.press("ctrl-o");
+    assert_eq!(offset(), 0, "Ctrl+O over a pinned prompt");
+    sent(&mut h, &[0x15, 0x0f]);
+
+    // Without a prompt box nothing is pinned.
+    let history: String = (0..100).map(|i| format!("line {i}\r\n")).collect();
+    feed(&mut h, format!("\x1b[2J\x1b[H{history}"));
+    scroll_up(&mut h);
+    assert_eq!(view.read_with(&h.cx, |v, _| v.pinned_at()), None);
+    let read_at = offset();
+    h.press("ctrl-u");
+    assert_eq!(offset(), read_at, "Ctrl+U with nothing pinned");
+    sent(&mut h, &[0x15, 0x0f, 0x15]);
+    t.set_claude_seen(true);
+    h.press("ctrl-o");
+    assert_eq!(offset(), 0, "Ctrl+O with nothing pinned");
+    sent(&mut h, &[0x15, 0x0f, 0x15, 0x0f]);
+    h.finish();
+}
+
 /// Scrolled up in a Claude Session, the prompt stays at the bottom: typing and the cursor keys
 /// leave the text being read where it is, Enter and Esc on an empty prompt go back down, and a
 /// question that appears brings the bottom into view.
