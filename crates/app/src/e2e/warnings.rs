@@ -320,8 +320,10 @@ fn a_hidden_warning_stays_hidden_until_new_ones_after_its_removal() {
     // In front, in a shared checkout, and as part of a chain.
     pair.run(1, "git checkout .");
     pair.run(1, "git -C . checkout .");
-    pair.run(1, "git checkout . && rm -rf y");
-    pair.wait_kept("rm -rf y");
+    // Not a relative path: the checkout is in the temporary folder on Linux, where removing one
+    // is no warning.
+    pair.run(1, "git checkout . && rm -rf ~/y");
+    pair.wait_kept("rm -rf ~/y");
     assert!(!pair.kept("git checkout") && !pair.popped("git checkout"));
     let session = pair.sessions[1].clone();
     area.read_with(&pair.h.cx, |a, _| {
