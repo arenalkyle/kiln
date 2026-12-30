@@ -536,6 +536,7 @@ impl DigestTracker {
             let Some(found) = warnings::destructive(&parts, i, &dir, shell) else {
                 continue;
             };
+            let words = found.words_for(command);
             let open =
                 (state == WarningState::Asked).then(|| (key.clone(), format!("{tool}\0{input}")));
             self.warnings.push(Noted {
@@ -546,6 +547,7 @@ impl DigestTracker {
                     subagent: h.subagent,
                     kind: WarningKind::Destructive(found.kind),
                     command: found.command,
+                    words,
                     state,
                 },
                 affected: found.affected,

@@ -568,6 +568,8 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 - [ ] **Click.** Click a notification with Kiln behind another window, and again with it minimised. Pass (Windows, Linux): Kiln comes forward on that Session. macOS: Kiln comes forward. On Windows and Wayland the taskbar may only flash.
 - [ ] **Switches.** Turn each Settings switch off. Pass: that kind stops.
 - [ ] **macOS.** Pass: macOS asks or lists Kiln under Notifications, and a notification appears from the installed `Kiln.app`.
+- [ ] **Hide form and another window.** On a warning's pop-up open "Don't show this again", type in the pattern, then switch to another program and back by keyboard. Note whether the form is still open with what you typed and where the keyboard is; pass: the pop-up has not left while the form is open.
+- [ ] **Inbox tab drawing.** Open the card panel's **Inbox** tab with a warning, a long error and a limit, in both themes and in a narrow window. Pass: each entry's text is readable to its end, nothing overlaps, and **Seen** and **Mark all seen** can be pressed.
 
 ## Sounds and the idle alert
 

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
+use crate::patterns::HiddenWarnings;
 
 /// Suggested ID prefix for new Workspaces (matches the `kiln-12` example in the glossary).
 pub const DEFAULT_ID_PREFIX: &str = "kiln";
@@ -360,6 +361,10 @@ fn name(v: &toml::Value) -> bool {
 }
 
 const RULES: &[Rule] = &[
+    ("hidden_warnings", toml::Value::is_table),
+    ("hidden_warnings.patterns", toml::Value::is_array),
+    ("hidden_warnings.patterns.[]", is::<String>),
+    ("hidden_warnings.same_file", is::<bool>),
     ("theme", is::<ThemeChoice>),
     ("shell", is::<String>),
     ("status_bar_hidden", toml::Value::is_array),
@@ -652,6 +657,9 @@ pub struct Settings {
     pub repos: Vec<Repo>,
     pub retro: Retro,
     pub phone: Phone,
+    /// The warnings not to be shown again.
+    #[serde(skip_serializing_if = "HiddenWarnings::is_default")]
+    pub hidden_warnings: HiddenWarnings,
     /// What the file held that this build cannot use.
     #[serde(skip)]
     pub rejected: Vec<Rejected>,
@@ -710,6 +718,7 @@ impl Default for Settings {
             repos: Vec::new(),
             retro: Retro::default(),
             phone: Phone::default(),
+            hidden_warnings: HiddenWarnings::default(),
             rejected: Vec::new(),
             extra: toml::Table::new(),
         }
@@ -1032,6 +1041,10 @@ tickets = "right"
 diff = "left"
 todo = "left"
 ghosts = "left"
+
+[hidden_warnings]
+patterns = ["git checkout *"]
+same_file = true
 
 [[accounts]]
 id = "work"

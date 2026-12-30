@@ -40,6 +40,8 @@ All optional. A key at its default is not written; this includes `merge`, `metho
 | `shell` | string | `""` | Command of the shell in new terminals; blank means the system's. A path to a file may hold spaces; else the first word is the program and double quotes group. |
 | `status_bar_hidden` | array of strings | `[]` | Status bar items switched off: `five_hour`, `seven_day`, `spend`, `cost_today`, `tokens`, `model`, `context`, `cache`, `lines`, `checks`, `activity`, `running`. Other names are kept and do nothing. |
 | `[shortcuts]` | action name = keys (string) | empty | Only the keys the user changed, as `ctrl-alt-shift-cmd-key` (`cmd` is the Windows or Super key). Names: `new_shell`, `close_tab`, `close_pane`, `split_right`, `split_down`, `maximise_pane`, `paste`, `find`, `detach_tab`, `redock_tab`, `focus_left`, `focus_right`, `focus_up`, `focus_down`, `next_tab`, `previous_tab`, `focus_session_bar`, `toggle_ticket_sidebar`, `new_ticket`, `filter_tickets`, `toggle_diff_sidebar`, `search_sessions`. A saved key wins over a default. Unknown names are kept; a value that cannot be used counts as not set. |
+| `[hidden_warnings]` `patterns` | array of strings | `[]` | Commands that raise no warning, such as `"git checkout *"`. A pattern is matched against the words of one part of a command (a chain is split at `&&`, `||`, `|`, `;`, `&` and newlines; wrappers such as `sudo` are left out): `*` stands for zero or more words, double quotes hold a word with spaces, `\"` is a quote itself, a word `\*` is a star itself (`rm -rf \*` leaves `rm -rf /` warning) and any other backslash is as written (before a quote, two are one), `␊`, `␍` and `␉` stand for a line feed, a carriage return and a tab, which a one-line field drops, the program is compared by its bare name, and git's options before the subcommand may be left out. One whose first word is missing, is `*` or `\*`, or starts with `-` names no program and matches nothing. Some commands are hidden only by a pattern that is their whole command as run, a lone `*` written `\*`; no other pattern, `rm -rf *` or `ls *` included, hides them: a deletion of files or a database with a pipe anywhere before it in the command (`| Remove-Item`, `| while read f`), a git command fed by a pipe, one run by `xargs`, and a deletion of files with any word that is not simple, or cut by a bracket or block, with a `.` or `..` path or a bare drive (`rm -rf .`, `../x`, `Remove-Item -Recurse C:`), or by a `find` that names no folder to look in. A word is simple when it is plain literal text, quoted only around text with no shell-special character (`~ * ? [ ] { } ( ) < > | & ; , ! # @ % ^ $` and the backtick, plus `\` outside PowerShell) with every quote closed, or an absolute or `~/` path with an unquoted wildcard and no quote, escape or space. So a deletion of a variable or of a relative wildcard (`rm -rf $f`, `rm -rf ./*`, `rm -rf *`, `find . -delete`) is offered and matched only as the exact whole command, and a typed `rm *` hides only deletions of simple words. A git command after an earlier pipe that does not feed it is matched as usual. A file deletion's words are matched only by a pattern that is itself a plain deletion: with any lone `*` (the typed wildcard) left out, every quote closed and no empty pair (`""` or `''`; an apostrophe pair between double quotes is text) touching another character, and then, with `'` and `\"` read as text, a shell (POSIX or PowerShell) reads it as one command whose words are all simple and name no `.` or `..` path or bare drive, and whose `find` names a folder unless a typed `*` is there. Any other pattern, such as `rm -rf ""*` or `rm -rf ""~`, hides only the command that is its whole text. This is decided when matching, so it covers patterns already saved. |
+| `[hidden_warnings]` `same_file` | boolean | `false` | Hides the warning that two Sessions edit one file, for all files. |
 | `[panel_sides]` `sessions`, `tickets` | `"left"` or `"right"` | `"left"` | Side of the Session bar and the Tickets panel. |
 | `[panel_sides]` `diff`, `todo`, `ghosts` | `"left"` or `"right"` | `"right"` | Side of each panel. |
 | `[[accounts]]` `id`, `name`, `colour`, `dir` | strings; `dir` a path | `[]` | Claude accounts besides the one of `~/.claude` (ADR-0019). `id` is required; a missing `dir` means Kiln's own folder for the `id`. |
@@ -559,7 +561,7 @@ Which tests, builds and lints a Session ran, and what they showed. Derived from 
 
 ## Warnings
 
-Derived from the event logs with the same read as "Proof of checks", and never stored. They are advisory: nothing is blocked, and a warning can come after the command ran.
+Derived from the event logs with the same read as "Proof of checks"; only what the user has not seen, and the IDs of what they have, are stored (see "Inbox file"). They are advisory: nothing is blocked, and a warning can come after the command ran.
 
 - Destructive commands, main agent and sub-agents alike, split as for checks (heredoc bodies are read only for databases):
   - `git`, past `-C` and `-c`: `reset --hard`; `checkout` with `--`, `.`, `-f` or a path (a single word is a path only when it is a file in the command's folder); `switch -f`/`--discard-changes`; `restore` unless only `--staged`; `clean -f` without `-n`; `stash` except `list` and `show`; `push` with `--force*`, `-f`, `--delete`, `--mirror` or a `+` refspec, without `--dry-run`; `branch -d`, `-D`, `--delete`; `worktree remove --force`.
@@ -571,6 +573,21 @@ Derived from the event logs with the same read as "Proof of checks", and never s
   - `same_checkout`: one ran a destructive git command that changes a working tree the other had worked in by then. A linked worktree is its own tree. Listed on both.
 - The ID is made of the Session and where the log line starts (plus the other Session for a collision).
 - Not seen: edits made by shell commands, git aliases, and what scripts do.
+
+## Inbox file
+
+`inbox.json` in local app data, shared by all Workspaces (`kiln_core::inbox`):
+
+```json
+{"v": 1,
+ "entries": [{"id": "message:1798500000000000000", "kind": "error", "text": "Could not save settings", "at": 1798500000}],
+ "seen": [{"id": "01a2b3c4:120", "at": 1798500000}]}
+```
+
+- `entries`: what is unseen, oldest first. `kind` is `warning`, `error` or `limit`. A warning has its ID from "Warnings", its `session`, the `words` of its part of the command (what `hidden_warnings` patterns match; for a command hidden only as a whole, `""` and the whole command; absent for two Sessions on one file) and, when it restates a destructive command in a shared checkout, `base`, the ID it replaces. An error or limit has a `message:` ID, and the same text while unseen keeps one entry with the newest time. `at` is in Unix seconds.
+- `seen`: warnings already seen or hidden, so that reading an event log again does not bring one back. `at` of a `seen` entry is the newest time its warning was met. Warnings from more than an hour before the app started are not taken in, and older `seen` entries are dropped on load.
+- An item this build cannot read, such as one of an unknown `kind`, is left out and the rest is kept.
+- A missing or unreadable file reads as empty. A file of a newer version reads as empty and is not overwritten.
 
 ## Session card
 

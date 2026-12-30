@@ -245,7 +245,7 @@ impl EventEmitter<TerminalChanged> for TerminalView {}
 impl EventEmitter<OpenPath> for TerminalView {}
 impl EventEmitter<TerminalNotice> for TerminalView {}
 
-/// Something to tell the user in the notice line.
+/// Something that failed, to tell the user.
 pub struct TerminalNotice(pub String);
 
 /// The bytes and extension of a pasted picture's file: its own format, but BMP, which Windows

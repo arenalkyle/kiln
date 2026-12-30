@@ -99,6 +99,7 @@ pub const NEEDS: &str = "needs";
 pub const DECISIONS: &str = "decisions";
 pub const INFO: &str = "info";
 pub const PUT_ASIDE: &str = "put-aside";
+pub const INBOX: &str = "inbox";
 pub const TICKETS: &str = "tickets";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +123,7 @@ pub enum TickerKind {
     Info,
     PutAside,
     Tickets,
+    Inbox,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +147,8 @@ pub struct TickerInput<'a> {
     /// (`waiting`).
     pub waiting: &'a HashMap<String, WaitingFor>,
     pub cards: &'a [Card],
+    /// The IDs of the unseen entries of the inbox.
+    pub unseen: &'a [String],
     /// Settings has Tickets on.
     pub tickets: bool,
 }
@@ -325,6 +329,16 @@ pub fn build(input: &TickerInput<'_>) -> Vec<TickerItem> {
             emphasis: false,
         });
     }
+    if !input.unseen.is_empty() {
+        items.push(TickerItem {
+            id: INBOX.into(),
+            kind: TickerKind::Inbox,
+            text: format!("{} unseen", input.unseen.len()),
+            dot: None,
+            action: TickerAction::Open(PanelTarget::Inbox),
+            emphasis: false,
+        });
+    }
     if infos > 0 {
         items.push(TickerItem {
             id: INFO.into(),
@@ -404,6 +418,7 @@ pub fn chip_keys(input: &TickerInput<'_>) -> ChipKeys {
     HashMap::from([
         (NEEDS, needs_you(input).into_iter().map(|r| r.key).collect()),
         (DECISIONS, open(CardKind::Decision)),
+        (INBOX, input.unseen.iter().cloned().collect()),
         (INFO, open(CardKind::Info)),
         (
             TICKETS,
@@ -521,6 +536,7 @@ mod tests {
             attention,
             waiting: Box::leak(Box::new(waits(chips, attention, cards))),
             cards,
+            unseen: &[],
             tickets: true,
         }
     }

@@ -265,6 +265,40 @@ fn session_checks_shows_a_passing_and_a_failing_run() {
 }
 
 #[test]
+fn a_hidden_warning_is_listed_and_marked() {
+    let e = env();
+    seed(&e);
+    let id = "0000aaaaaaaa00000001";
+    let log = e.dirs.events_dir().join(format!("{id}.jsonl"));
+    let ts = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let line = serde_json::json!({"v": 1, "ts": kiln_core::events::format_ts(ts), "session": id,
+        "payload": {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_input": {"command": "git -C x checkout . && rm -rf y"}}});
+    append_line(&log, &format!("{line}\n")).unwrap();
+    std::fs::create_dir_all(e.root.join("config")).unwrap();
+    std::fs::write(
+        e.dirs.settings_file(),
+        "[hidden_warnings]\npatterns = [\"git checkout *\"]\n",
+    )
+    .unwrap();
+
+    let v = json(&kiln(&e, &["session", "warnings", id, "--json"]));
+    let hidden = |command: &str| {
+        let all = v["warnings"].as_array().unwrap();
+        let w = all.iter().find(|w| w["command"] == command).unwrap();
+        w["hidden"].as_bool().unwrap()
+    };
+    assert!(hidden("git -C x checkout ."));
+    assert!(!hidden("rm -rf y"));
+    for args in [["session", "warnings", id], ["session", "card", id]] {
+        let out = kiln(&e, &args);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("checkout .` (hidden)"), "{text}");
+        assert!(!text.contains("rm -rf y` (hidden)"), "{text}");
+    }
+}
+
+#[test]
 fn session_card_says_what_the_log_says_and_never_runs_the_summary_command() {
     let e = env();
     seed(&e);

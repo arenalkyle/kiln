@@ -98,6 +98,11 @@ impl Dirs {
         self.data.join("restore-last.json")
     }
 
+    /// Unseen warnings, errors and limits: see `docs/FORMATS.md`, "Inbox file".
+    pub fn inbox_file(&self) -> PathBuf {
+        self.data.join("inbox.json")
+    }
+
     /// Cards store (append-only): see `docs/FORMATS.md`, "Cards".
     pub fn cards_file(&self) -> PathBuf {
         self.data.join("cards.jsonl")

@@ -137,6 +137,7 @@ impl CardsPanel {
             }
             PanelTarget::Retro => self.retro.clone().into_any_element(),
             PanelTarget::Sessions => self.live.clone().into_any_element(),
+            PanelTarget::Inbox => self.render_inbox(theme, cx),
         }
     }
 

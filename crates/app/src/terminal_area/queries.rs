@@ -152,11 +152,13 @@ impl TerminalArea {
             .iter()
             .filter_map(|c| Some((c.session.clone(), self.waiting_for(c.terminal)?)))
             .collect();
+        let unseen: Vec<String> = self.inbox().iter().map(|e| e.id.clone()).collect();
         f(&TickerInput {
             chips: &chips,
             attention: &self.attention,
             waiting: &waiting,
             cards: &self.cards,
+            unseen: &unseen,
             tickets: self.tickets_enabled(),
         })
     }

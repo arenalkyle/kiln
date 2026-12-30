@@ -186,6 +186,8 @@ impl TicketsSidebar {
             AreaEvent::ShowDiff
             | AreaEvent::AskingToQuit
             | AreaEvent::ShowCard(_)
+            | AreaEvent::ShowInbox
+            | AreaEvent::HideWarnings(_)
             | AreaEvent::ShowSessionCard(_)
             | AreaEvent::FocusSessionBar(_)
             | AreaEvent::OpenStartBox(_)

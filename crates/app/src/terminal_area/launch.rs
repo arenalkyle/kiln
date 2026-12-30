@@ -142,7 +142,7 @@ impl TerminalArea {
         if let Some(store) = &self.launching.fresh.store
             && let Err(e) = store.save(&self.dirs)
         {
-            self.set_notice(format!("Could not remember that: {e}"), cx);
+            self.set_error(format!("Could not remember that: {e}"), cx);
         }
     }
 
@@ -220,7 +220,7 @@ impl TerminalArea {
                     failed => {
                         a.launching.fresh.pending.retain(|p| p.old != old);
                         if let Some(Err(e)) = failed {
-                            a.set_notice(format!("Could not start a Session: {e}"), cx);
+                            a.set_error(format!("Could not start a Session: {e}"), cx);
                         }
                     }
                 }
@@ -262,7 +262,7 @@ impl TerminalArea {
                 self.launching.fresh.pending.remove(at);
             } else if typed {
                 self.launching.fresh.pending.remove(at);
-                self.set_notice(
+                self.set_error(
                     "The message about the earlier Session was not pasted: \
                      the new one was typed into."
                         .to_owned(),
@@ -439,7 +439,7 @@ impl TerminalArea {
         match self.spawn_spec(sp, cx) {
             Ok(id) => Some(id),
             Err(e) => {
-                self.notice = Some(format!("Could not start a terminal: {e}"));
+                self.set_error(format!("Could not start a terminal: {e}"), cx);
                 None
             }
         }
@@ -472,7 +472,7 @@ impl TerminalArea {
         Ok(id)
     }
 
-    /// A new view of a terminal, its notices shown in the notice line.
+    /// A new view of a terminal, its notices shown in a pop-up.
     pub(super) fn terminal_view_of(
         &self,
         handle: TerminalHandle,
@@ -481,7 +481,7 @@ impl TerminalArea {
         let pasted = self.dirs.pasted_dir();
         let view = cx.new(|cx| TerminalView::new(handle, pasted, cx));
         cx.subscribe(&view, |this, _, notice: &TerminalNotice, cx| {
-            this.set_notice(notice.0.clone(), cx);
+            this.set_error(notice.0.clone(), cx);
         })
         .detach();
         view
@@ -541,7 +541,7 @@ impl TerminalArea {
                 .account_in_front(window)
                 .is_some_and(|id| self.account_share(&id).is_err())
         {
-            self.set_notice("Could not start a shell: no such account".into(), cx);
+            self.set_error("Could not start a shell: no such account".into(), cx);
             return;
         }
         self.starting += 1;
@@ -623,7 +623,7 @@ impl TerminalArea {
                 });
                 if let Err(e) = result {
                     self.launching.claude_starting = false;
-                    self.set_notice(format!("Could not start Claude: {e}"), cx);
+                    self.set_error(format!("Could not start Claude: {e}"), cx);
                 }
             }
         }
@@ -671,7 +671,7 @@ impl TerminalArea {
         then: impl FnOnce(&mut Self, TerminalId, TabSpec, &mut Context<Self>) + 'static,
     ) -> Task<()> {
         let Ok(share) = self.account_share(&id) else {
-            self.set_notice("Could not start a shell: no such account".into(), cx);
+            self.set_error("Could not start a shell: no such account".into(), cx);
             return Task::ready(());
         };
         self.starting += 1;
@@ -683,18 +683,18 @@ impl TerminalArea {
                 acx.notify();
                 let (own, notices) = match shared {
                     Ok(shared) => shared,
-                    Err(e) => return a.set_notice(format!("Could not start a shell: {e}"), acx),
+                    Err(e) => return a.set_error(format!("Could not start a shell: {e}"), acx),
                 };
                 let (terminal, spec) = match a.spawn_account_shell(folder, &own, acx) {
                     Ok(shell) => shell,
                     Err(e) => {
-                        return a.set_notice(format!("Could not start a terminal: {e}"), acx);
+                        return a.set_error(format!("Could not start a terminal: {e}"), acx);
                     }
                 };
                 a.terminal_accounts.insert(terminal, id);
                 then(a, terminal, spec, acx);
                 if !notices.is_empty() {
-                    a.set_notice(notices.join("; "), acx);
+                    a.set_error(notices.join("; "), acx);
                 }
             });
         })
@@ -901,12 +901,12 @@ impl TerminalArea {
                                 notices.push(e.clone());
                             }
                             if !notices.is_empty() {
-                                a.set_notice(notices.join("; "), acx);
+                                a.say_start(&p, notices.join("; "), acx);
                             }
                         })
                 });
                 if let Err(e) = result {
-                    a.set_notice(format!("Could not start a Session: {e}"), acx);
+                    a.set_error(format!("Could not start a Session: {e}"), acx);
                 }
             });
         })
@@ -965,7 +965,7 @@ impl TerminalArea {
             self.terminal_accounts.insert(terminal, account);
         }
         if !prepared.notices.is_empty() {
-            self.set_notice(prepared.notices.join("; "), cx);
+            self.set_error(prepared.notices.join("; "), cx);
         }
         if let Some(browser) = &prepared.browser {
             let watch = self.watch_pages(terminal, browser.cdp_endpoint(), cx);

@@ -110,6 +110,9 @@ pub struct Warning {
     pub kind: WarningKind,
     /// The destructive command; empty for [`WarningKind::SameFile`].
     pub command: String,
+    /// The words of the part of the command that destroys, which patterns match
+    /// ([`crate::patterns`]); empty for [`WarningKind::SameFile`].
+    pub words: Vec<String>,
     pub state: WarningState,
 }
 
@@ -170,7 +173,21 @@ pub(crate) enum Affected {
 pub(crate) struct Found {
     pub(crate) kind: Destructive,
     pub(crate) command: String,
+    pub(crate) words: Vec<String>,
+    /// Its words alone may not tell what it acts on, so only the whole command hides it.
+    pub(crate) whole: bool,
     pub(crate) affected: Option<Affected>,
+}
+
+impl Found {
+    /// The words patterns match, `command` being the whole command this was found in.
+    pub(crate) fn words_for(&self, command: &str) -> Vec<String> {
+        if self.whole {
+            crate::patterns::piped_words(command)
+        } else {
+            self.words.clone()
+        }
+    }
 }
 
 /// Whether `parts[at]`, run in `dir`, destroys work.
@@ -202,6 +219,7 @@ pub(crate) fn destructive(parts: &[Part], at: usize, dir: &str, shell: Shell) ->
             if fed {
                 targets.retain(|t| t != "{}");
             } else if targets.is_empty() {
+                // A removal that names no target takes them from its input.
                 targets = piped_from(parts, at).unwrap_or_default();
             }
             lost(&targets, dir).then_some(Destructive::Files)?
@@ -219,11 +237,45 @@ pub(crate) fn destructive(parts: &[Part], at: usize, dir: &str, shell: Shell) ->
         command = command.chars().take(COMMAND_MAX - 1).collect();
         command.push('…');
     }
+    // What a deletion of files acts on cannot always be told from its words: any pipe before
+    // it counts, and so does text the words do not keep. Git names what it changes itself.
+    let whole = fed
+        || part.piped
+        || (kind != Destructive::Git
+            && (part.substituted_pipe || parts[..at].iter().any(|p| p.next == Some(Op::Pipe))))
+        || (kind == Destructive::Files && !plain_deletion(words, part.unclear, false));
     Some(Found {
         kind,
         command,
+        words: words.to_vec(),
+        whole,
         affected,
     })
+}
+
+/// Whether the words of a file deletion tell what it deletes, wherever it is run: they are not
+/// `unclear`, none is a `.` or `..` path or a bare drive, and a `find` names where to look, unless a typed
+/// wildcard (`starred`) stands for it. What is offered and what a saved pattern may hide by its
+/// words are both decided here.
+pub(crate) fn plain_deletion(words: &[String], unclear: bool, starred: bool) -> bool {
+    let Some((name, args)) = words.split_first() else {
+        return false;
+    };
+    let dotted = |word: &String| {
+        let value = word.strip_prefix('-').and_then(|flag| flag.split_once(':'));
+        let path = value.map_or(word.as_str(), |v| v.1).replace('\\', "/");
+        let dots = |path: &str| path.split('/').any(|s| s == "." || s == "..");
+        match path.as_bytes() {
+            // A drive with nothing after it is the current folder there.
+            [drive, b':', ..] if drive.is_ascii_alphabetic() => {
+                let below = &path[2..];
+                below.is_empty() || !below.starts_with('/') && dots(below)
+            }
+            _ => !path.starts_with(['/', '~']) && dots(&path),
+        }
+    };
+    let nowhere = !starred && program(name) == "find" && starting_points(args).is_empty();
+    !unclear && !nowhere && !args.iter().any(dotted)
 }
 
 /// The command `xargs` runs.
@@ -291,6 +343,21 @@ fn long(args: &[String], flag: &str) -> bool {
     args.iter().take_while(|a| *a != "--").any(|a| a == flag)
 }
 
+/// git's options before the subcommand that take the next word.
+pub(crate) const GIT_VALUED: [&str; 5] = ["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
+
+/// The programs whose warning is about deleted files.
+pub(crate) const FILE_DELETERS: [&str; 8] = [
+    "find",
+    "rm",
+    "rmdir",
+    "rd",
+    "del",
+    "erase",
+    "ri",
+    "remove-item",
+];
+
 /// `None` when harmless; else the working tree it changes, if it changes one.
 fn git_destroys(args: &[String], dir: &str) -> Option<Option<Affected>> {
     let mut dir = dir.to_owned();
@@ -299,7 +366,7 @@ fn git_destroys(args: &[String], dir: &str) -> Option<Option<Affected>> {
         let arg = rest.next()?;
         match arg.as_str() {
             "-C" => dir = resolve(rest.next()?, &dir),
-            "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+            a if GIT_VALUED.contains(&a) => {
                 rest.next()?;
             }
             a if a.starts_with('-') => {}
@@ -376,17 +443,21 @@ fn find_targets(args: &[String]) -> Option<Vec<String>> {
     if !runs_rm && !args.iter().any(|a| a == "-delete") {
         return None;
     }
-    let targets: Vec<String> = args
-        .iter()
-        .skip_while(|a| matches!(a.as_str(), "-H" | "-L" | "-P"))
-        .take_while(|a| !a.starts_with(['-', '!', '(']))
-        .cloned()
-        .collect();
+    let targets = starting_points(args);
     Some(if targets.is_empty() {
         vec![".".to_owned()]
     } else {
         targets
     })
+}
+
+/// The folders a `find` names to look in.
+fn starting_points(args: &[String]) -> Vec<String> {
+    args.iter()
+        .skip_while(|a| matches!(a.as_str(), "-H" | "-L" | "-P"))
+        .take_while(|a| !a.starts_with(['-', '!', '(']))
+        .cloned()
+        .collect()
 }
 
 /// The targets of a recursive removal; `None` when it is not one.
@@ -654,6 +725,7 @@ pub(crate) fn collisions<'a>(
                     path,
                 },
                 command: String::new(),
+                words: Vec::new(),
                 state: WarningState::Ran,
             });
         }

@@ -1,20 +1,20 @@
 //! The activity log (19.2, 28.1): a small card at the bottom right of a window with what the
 //! focused Session's agent last did, read from its event log (see [`kiln_core::activity`]). It is
-//! opened from the status bar and goes away by itself. The Session's unseen warnings are the
-//! exception (22.2): they come up by themselves, without the steps, and stay until "Seen"; with
-//! the log open they are pinned above the steps.
+//! opened from the status bar and goes away by itself. The pop-ups ([`crate::popups`]) share its
+//! corner and stand directly above it; while one shows, the log keeps its height and stays open,
+//! so that "Seen" does not move.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, Entity, FocusHandle, IntoElement, Render, ScrollHandle, SharedString, Window, div,
-    prelude::*, px,
+    Context, Entity, FocusHandle, IntoElement, Pixels, Render, ScrollHandle, SharedString, Window,
+    canvas, div, prelude::*, px,
 };
-use gpui_component::button::Button;
-use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable};
 use kiln_core::activity::{ActivityCache, ActivityEntry, ActivityKind, PathCtx};
 use kiln_core::session::SessionState;
@@ -22,9 +22,10 @@ use kiln_core::warnings::Warning;
 use kiln_core::windows::WindowId;
 
 use crate::cards_panel::ClosePanel;
-use crate::motion::{expand, grow};
+use crate::motion::grow;
+use crate::popups::{self, Popups};
 use crate::terminal_area::TerminalArea;
-use crate::tokens::{HIT_TARGET, radius, space, text};
+use crate::tokens::{radius, space, text};
 use crate::ui::paint_probe;
 use crate::warnings_model;
 use kiln_core::terminal::TerminalId;
@@ -35,7 +36,6 @@ const EVERY: Duration = Duration::from_millis(300);
 const IDLE_AFTER: Duration = Duration::from_secs(8);
 /// Steps the log shows.
 const STEPS: usize = 30;
-const WIDTH: f32 = 300.0;
 
 /// What to read: a Session, its log and its folder.
 struct Source {
@@ -76,15 +76,16 @@ pub struct ActivityFeed {
     active_at: Instant,
     hovered: bool,
     open: bool,
-    /// The card last drawn had the steps, so a leaving card still has them.
-    logged: bool,
+    popups: Entity<Popups>,
+    /// The pop-ups are this window's to draw: it is the focused one.
+    in_front: bool,
+    /// The height of the log as last painted with no pop-up above it.
+    height: Rc<Cell<Pixels>>,
     /// The terminal the log was opened on: with another one focused it closes.
     opened_on: Option<TerminalId>,
     focus: FocusHandle,
     prior: Option<FocusHandle>,
     scroll: ScrollHandle,
-    /// The unseen warnings last drawn, by ID.
-    warned: Vec<String>,
 }
 
 impl ActivityFeed {
@@ -102,20 +103,16 @@ impl ActivityFeed {
                 this.close(cx);
             }
             let session = this.source(cx).map(|s| s.session).unwrap_or_default();
-            let warned: Vec<String> = this
-                .area
-                .read(cx)
-                .unseen_warnings(&session)
-                .iter()
-                .map(|w| w.id.clone())
-                .collect();
-            let changed = warned != this.warned;
-            this.warned = warned;
-            if changed || session != this.session {
+            let in_front = this.area.read(cx).windows().focused() == this.window;
+            if in_front != this.in_front || session != this.session {
+                this.in_front = in_front;
                 cx.notify();
             }
         })
         .detach();
+        let popups = area.read(cx).popups().clone();
+        cx.observe(&popups, |_, _, cx| cx.notify()).detach();
+        let in_front = area.read(cx).windows().focused() == window;
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(EVERY).await;
@@ -151,12 +148,13 @@ impl ActivityFeed {
             active_at: cx.background_executor().now(),
             hovered: false,
             open: false,
-            logged: false,
+            popups,
+            in_front,
+            height: Rc::default(),
             opened_on: None,
             focus: cx.focus_handle(),
             prior: None,
             scroll: ScrollHandle::new(),
-            warned: Vec::new(),
         }
     }
 
@@ -184,6 +182,7 @@ impl ActivityFeed {
             }
         });
         self.open = true;
+        self.height.set(px(0.0));
         self.opened_on = self.area.read(cx).active_terminal(self.window);
         self.active_at = cx.background_executor().now();
         self.prior = window.focused(cx);
@@ -209,20 +208,6 @@ impl ActivityFeed {
         cx.notify();
     }
 
-    /// The pinned warnings of the focused Session as (ID, words), and how many more are unseen.
-    pub fn pinned(&self, cx: &gpui::App) -> (Vec<(String, String)>, usize) {
-        let Some(source) = self.source(cx) else {
-            return (Vec::new(), 0);
-        };
-        let area = self.area.read(cx);
-        let (shown, more) = warnings_model::pinned(area.unseen_warnings(&source.session));
-        let shown = shown
-            .into_iter()
-            .map(|w| (w.id.clone(), w.text(|id| area.session_name(id))))
-            .collect();
-        (shown, more)
-    }
-
     /// The Session running in this window's focused terminal.
     fn source(&self, cx: &gpui::App) -> Option<Source> {
         let area = self.area.read(cx);
@@ -245,7 +230,6 @@ impl ActivityFeed {
         if session != self.session || entries != self.entries {
             if session != self.session {
                 self.open = false;
-                self.logged = false;
                 let live: HashSet<&str> = self
                     .area
                     .read(cx)
@@ -267,6 +251,10 @@ impl ActivityFeed {
             self.scroll.scroll_to_bottom();
             cx.notify();
         }
+        // Closing under a pop-up would move its button.
+        if self.in_front && !self.popups.read(cx).is_empty() {
+            self.active_at = now;
+        }
         if self.open && !self.hovered && now.duration_since(self.active_at) >= IDLE_AFTER {
             self.close(cx);
         }
@@ -279,16 +267,6 @@ impl Render for ActivityFeed {
     /// At `let entries: &[ActivityEntry] = if …`: The steps read may still be those of the Session
     /// focused before.
     ///
-    /// At `let row_id = …`: By warning, so a row's state never passes to the one that moves up.
-    ///
-    /// At `cx.stop_propagation();`: Not also a click on the card, which opens it.
-    ///
-    /// At `if let Some(t) = terminal`: The last button is gone: typing goes to the terminal.
-    ///
-    /// At `let steps = if warned || !self.logged`: With warnings up the card stays, so the steps
-    /// grow inside it; alone they are the card. Steps that were never opened stay collapsed, also
-    /// while the warnings card leaves.
-    ///
     /// At `let card = grow("activity-grow", show, true, …`: Called on every draw, so that the log
     /// also leaves behind its mask.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -299,19 +277,14 @@ impl Render for ActivityFeed {
             window.focus(&prior, cx);
         }
         let current = self.source(cx).map(|s| s.session);
-        let (pinned, more) = self.pinned(cx);
-        let warned = !pinned.is_empty();
-        if self.open {
-            self.logged = true;
-        } else if warned {
-            self.logged = false;
-        }
         let entries: &[ActivityEntry] = if current.as_ref() == Some(&self.session) {
             &self.entries
         } else {
             &[]
         };
-        let show = warned || (self.open && !entries.is_empty());
+        let show = self.open && !entries.is_empty();
+        let popped = self.in_front && !self.popups.read(cx).is_empty();
+        let held = Some(self.height.get()).filter(|h| popped && *h > px(0.0));
         let theme = cx.theme().clone();
         let warnings: &[Warning] = current
             .as_ref()
@@ -345,66 +318,16 @@ impl Render for ActivityFeed {
             .id("activity-steps")
             .w_full()
             .max_h(px(260.0))
+            .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .children(entries.iter().map(row));
-        let terminal = self.area.read(cx).active_terminal(self.window);
-        let pins: Vec<_> = pinned
-            .into_iter()
-            .map(|(id, words)| {
-                let area = self.area.clone();
-                let session = current.clone().unwrap_or_default();
-                let row_id = SharedString::from(format!("warning-{id}"));
-                let seen_id = SharedString::from(format!("warning-seen-{id}"));
-                let words = SharedString::from(words);
-                let full = words.clone();
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(space::XS)
-                    .child(div().flex_none().child(triangle()))
-                    .child(
-                        div()
-                            .id(row_id)
-                            .flex_1()
-                            .min_w_0()
-                            .line_clamp(3)
-                            .text_size(text::CAPTION)
-                            .text_color(theme.warning)
-                            .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
-                            .child(words),
-                    )
-                    .child(
-                        Button::new(seen_id)
-                            .small()
-                            .h(HIT_TARGET)
-                            .label("Seen")
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                area.update(cx, |a, acx| {
-                                    a.mark_warning_seen(&id, acx);
-                                    if let Some(t) = terminal
-                                        && a.unseen_warnings(&session).is_empty()
-                                    {
-                                        a.activate(t, acx);
-                                    }
-                                });
-                            }),
-                    )
-            })
-            .collect();
-        let steps = if warned || !self.logged {
-            expand("activity-expand", self.open, steps, window, cx).into_any_element()
-        } else {
-            steps.into_any_element()
-        };
         let card = div()
             .id("activity-feed")
             .relative()
-            .w(px(WIDTH))
+            .w(px(popups::WIDTH))
             .flex()
             .flex_col()
             .px(space::SM)
@@ -415,6 +338,7 @@ impl Render for ActivityFeed {
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
             .occlude()
+            .when_some(held, |d, h| d.h(h).overflow_hidden())
             .when(self.open, |d| {
                 d.key_context("KilnPanel")
                     .track_focus(&self.focus)
@@ -426,20 +350,34 @@ impl Render for ActivityFeed {
                 this.hovered = *hovered;
                 this.active_at = cx.background_executor().now();
             }))
-            .children(pins)
-            .children((more > 0).then(|| {
-                div()
-                    .text_size(text::CAPTION)
-                    .text_color(theme.warning)
-                    .child(format!("+{more}"))
-            }))
             .child(steps)
-            .child(paint_probe("activity-feed"));
+            .child(paint_probe("activity-feed"))
+            .child({
+                let height = Rc::clone(&self.height);
+                canvas(
+                    move |bounds, _, _| {
+                        // A log opened under a pop-up is measured once, then held.
+                        if !popped || height.get() == px(0.0) {
+                            height.set(bounds.size.height);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+            });
         let card = grow("activity-grow", show, true, card, window, cx);
         div()
             .absolute()
             .right(space::MD)
             .bottom(space::SM)
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(space::XS)
+            .children(self.in_front.then(|| self.popups.clone()))
             .children(card)
             .into_any_element()
     }

@@ -79,7 +79,9 @@ pub fn has_painted(name: &'static str) -> bool {
 pub fn paint_probe(name: &'static str) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| (),
-        move |_, _, _, _| {
+        move |_bounds, _, _, _| {
+            #[cfg(test)]
+            BOUNDS.with_borrow_mut(|b| b.insert(name, _bounds));
             if let Ok(mut p) = PAINTED.lock()
                 && !p.contains(&name)
             {
@@ -89,6 +91,18 @@ pub fn paint_probe(name: &'static str) -> impl IntoElement {
     )
     .absolute()
     .size_full()
+}
+
+#[cfg(test)]
+thread_local! {
+    static BOUNDS: std::cell::RefCell<std::collections::HashMap<&'static str, gpui::Bounds<gpui::Pixels>>> =
+        Default::default();
+}
+
+/// Where the [`paint_probe`] with `name` last painted on this thread.
+#[cfg(test)]
+pub fn painted_bounds(name: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+    BOUNDS.with_borrow(|b| b.get(name).copied())
 }
 
 /// Window-level container: theme background, vertical stack.

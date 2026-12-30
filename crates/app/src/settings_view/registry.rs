@@ -118,7 +118,9 @@ pub(super) fn shown() -> impl Iterator<Item = (&'static Setting, &'static Contro
 
 /// The key of the row that an error belongs to.
 pub(super) fn row_of(error: &str) -> &str {
-    if error.starts_with("prefix:") || error.starts_with("url:") {
+    if error.starts_with("hidden:") {
+        "hidden_warnings"
+    } else if error.starts_with("prefix:") || error.starts_with("url:") {
         "external_prefixes"
     } else {
         error
@@ -188,6 +190,7 @@ mod tests {
             repos,
             retro,
             phone,
+            hidden_warnings,
         ];
         let rows: Vec<&str> = SECTIONS
             .iter()
