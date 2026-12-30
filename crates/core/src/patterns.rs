@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::shellcmd::program;
-use crate::warnings::GIT_VALUED;
+use crate::warnings::{FILE_DELETERS, GIT_VALUED};
 
 /// Why [`check`] refuses a pattern.
 pub const NO_PROGRAM: &str = "Start with the name of a program";
@@ -134,12 +134,8 @@ fn written(word: &str) -> String {
 /// `pattern` trimmed, or why it cannot be saved.
 pub fn check(pattern: &str) -> Result<&str, &'static str> {
     match tokens(pattern).first() {
-        // A path with a `*` in it, such as `./*.sh`, is a program as run.
-        Some(Some(first))
-            if !first.is_empty()
-                && (!first.contains('*') || first.contains(['/', '\\']))
-                && !first.starts_with('-') =>
-        {
+        // `*.sh` or `f=*.log;` start a whole command as run; only a `*` alone is no program.
+        Some(Some(first)) if !first.is_empty() && !is_star(first) && !first.starts_with('-') => {
             Ok(pattern.trim())
         }
         _ => Err(NO_PROGRAM),
@@ -173,8 +169,8 @@ fn git_subcommand(words: &[String]) -> Option<usize> {
     None
 }
 
-/// The words kept for a command with a pipe before it or run by `xargs`: an empty word, which
-/// no program is, then the whole command as run.
+/// The words kept for a command hidden only as a whole: an empty word, which no program is,
+/// then the whole command as run.
 pub(crate) fn piped_words(command: &str) -> Vec<String> {
     vec![String::new(), command.to_owned()]
 }
@@ -186,8 +182,7 @@ fn whole_command(words: &[String]) -> Option<&str> {
     }
 }
 
-/// Whether `words` are those of a command after a pipe or under `xargs`, hidden only as a
-/// whole.
+/// Whether `words` are those of a command hidden only as a whole.
 pub fn is_piped(words: &[String]) -> bool {
     whole_command(words).is_some()
 }
@@ -239,15 +234,39 @@ fn glob(pattern: &[Option<String>], words: &[String]) -> bool {
     }
 }
 
+fn deletes_files(words: &[String]) -> bool {
+    words
+        .first()
+        .is_some_and(|w| FILE_DELETERS.contains(&program(w).as_str()))
+}
+
+/// Whether double quotes in `pattern` hold a `~`, `*`, `?`, `[` or `$`.
+fn quotes_special(pattern: &str) -> bool {
+    let mut quoted = false;
+    let mut slashes = 0;
+    for c in pattern.chars() {
+        if c == '"' && slashes % 2 == 0 {
+            quoted = !quoted;
+        } else if quoted && "~*?[$".contains(c) {
+            return true;
+        }
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+    }
+    false
+}
+
 /// Whether `pattern` matches the words of one part of a command, as run or without the options
-/// before the subcommand. A command after a pipe or under `xargs` is matched only by its whole
-/// command.
+/// before the subcommand. Words kept whole are matched only by the whole command.
 pub fn matches(pattern: &str, words: &[String]) -> bool {
     let Ok(trimmed) = check(pattern) else {
         return false;
     };
     if let Some(command) = whole_command(words) {
         return trimmed == written_command(command);
+    }
+    // The pattern of a quoted deletion stays apart from the unquoted one.
+    if deletes_files(words) && quotes_special(trimmed) {
+        return false;
     }
     let mut pattern = tokens(pattern);
     if let Some(Some(first)) = pattern.first_mut() {
@@ -259,7 +278,7 @@ pub fn matches(pattern: &str, words: &[String]) -> bool {
 }
 
 /// The pattern offered for a command: program, subcommand and `*`, else the command as run.
-/// For a command after a pipe or under `xargs`, the whole of it.
+/// For words kept whole, the whole command.
 pub fn propose(words: &[String]) -> String {
     if let Some(command) = whole_command(words) {
         return written_command(command);
@@ -382,6 +401,47 @@ mod tests {
         }
     }
 
+    /// Each of a pair is hidden by its own offer, and the other by neither.
+    #[test]
+    fn a_deletion_whose_words_lose_its_meaning_is_hidden_by_its_own_text_only() {
+        use Shell::{Posix, PowerShell};
+        for (first, second, shell) in [
+            ("rm -rf '~'", "rm -rf ~", Posix),
+            ("rm -rf \"~\"", "rm -rf ~", Posix),
+            ("rm -rf \\~", "rm -rf ~", Posix),
+            ("rm -rf '*'", "rm -rf *", Posix),
+            ("rm -rf \"*\"", "rm -rf *", Posix),
+            ("rm -rf \\*", "rm -rf *", Posix),
+            ("rm -rf '$HOME'", "rm -rf $HOME", Posix),
+            ("rm -rf \"$HOME\"", "rm -rf $HOME", Posix),
+            ("rm -rf \\$HOME", "rm -rf $HOME", Posix),
+            (
+                "rm -rf `ls a | head -1`",
+                "rm -rf `ls a | grep -v a`",
+                Posix,
+            ),
+            ("rm -rf `echo a; echo b`", "rm -rf `echo a; echo c`", Posix),
+            ("rm -rf `cat < a`", "rm -rf `cat < b`", Posix),
+            (
+                "rm -rf $( (ls a) | head -1)",
+                "rm -rf $( (ls a) | tail -1)",
+                Posix,
+            ),
+            (
+                "Remove-Item -Recurse (gci a | select -First 1)",
+                "Remove-Item -Recurse (gci a | select -Last 1)",
+                PowerShell,
+            ),
+            ("rm -rf !(a|b)", "rm -rf !(a|c)", Posix),
+            ("rm -rf !(a|b)", "rm -rf !(a)", Posix),
+            ("(rm -rf src) |& cat", "(rm -rf /) |& cat", Posix),
+            ("sh -c \"rm -rf '~'\"", "sh -c \"rm -rf ~\"", Posix),
+        ] {
+            hides_only_itself(first, second, shell);
+            hides_only_itself(second, first, shell);
+        }
+    }
+
     #[test]
     fn a_pattern_short_of_the_whole_command_hides_nothing_piped() {
         for command in [
@@ -470,6 +530,12 @@ mod tests {
             ("xargs -a X rm -rf", "xargs -a X rm -rf", Posix),
             ("xargs rm -rf < X", "xargs rm -rf < X", Posix),
             ("./*.sh X | xargs rm -rf", "./*.sh X | xargs rm -rf", Posix),
+            ("*.sh X | xargs rm -rf", "*.sh X | xargs rm -rf", Posix),
+            (
+                "f=*.log; ls X $f | xargs rm -rf",
+                "f=*.log; ls X $f | xargs rm -rf",
+                Posix,
+            ),
         ] {
             let of = |x: &str| command.replace('X', x);
             let words = warned_in(&of("build"), shell);
@@ -486,7 +552,13 @@ mod tests {
         for (command, offer) in [
             ("rm -rf src; ls | cat", "rm -rf src"),
             ("rm -rf src | cat", "rm -rf src"),
-            ("(rm -rf src) |& cat", "rm -rf src"),
+            ("git log | head -3; git checkout .", "git checkout *"),
+            ("git log --oneline | head; git reset --hard", "git reset *"),
+            (
+                "cargo test 2>&1 | tail -5 && git reset --hard",
+                "git reset *",
+            ),
+            ("x=$(a | b); git reset --hard", "git reset *"),
             ("a || rm -rf b", "rm -rf b"),
             ("x=$(a || b); rm -rf src", "rm -rf src"),
             ("echo \"$(a || b)\" \"c|d\"; rm -rf src", "rm -rf src"),
@@ -540,7 +612,7 @@ mod tests {
 
     #[test]
     fn a_pattern_without_a_program_is_refused_and_matches_nothing() {
-        for pattern in ["", "  ", "*", "* checkout", "-rf", "\"\""] {
+        for pattern in ["", "  ", "*", "\\*", "\"*\"", "* checkout", "-rf", "\"\""] {
             assert_eq!(check(pattern), Err(NO_PROGRAM), "{pattern:?}");
             assert!(!matches(pattern, &words("git checkout .")), "{pattern:?}");
         }

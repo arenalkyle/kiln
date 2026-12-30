@@ -174,15 +174,15 @@ pub(crate) struct Found {
     pub(crate) kind: Destructive,
     pub(crate) command: String,
     pub(crate) words: Vec<String>,
-    /// A pipe comes before it, or `xargs` runs it.
-    pub(crate) piped: bool,
+    /// Its words alone may not tell what it acts on, so only the whole command hides it.
+    pub(crate) whole: bool,
     pub(crate) affected: Option<Affected>,
 }
 
 impl Found {
     /// The words patterns match, `command` being the whole command this was found in.
     pub(crate) fn words_for(&self, command: &str) -> Vec<String> {
-        if self.piped {
+        if self.whole {
             crate::patterns::piped_words(command)
         } else {
             self.words.clone()
@@ -237,16 +237,18 @@ pub(crate) fn destructive(parts: &[Part], at: usize, dir: &str, shell: Shell) ->
         command = command.chars().take(COMMAND_MAX - 1).collect();
         command.push('…');
     }
-    // What a pipe hands on cannot be told from the words, so any pipe before it counts.
-    let piped = fed
+    // What a deletion of files acts on cannot always be told from its words: any pipe before
+    // it counts, and so does text the words do not keep. Git names what it changes itself.
+    let whole = fed
         || part.piped
-        || part.substituted_pipe
-        || parts[..at].iter().any(|p| p.next == Some(Op::Pipe));
+        || (kind != Destructive::Git
+            && (part.substituted_pipe || parts[..at].iter().any(|p| p.next == Some(Op::Pipe))))
+        || (kind == Destructive::Files && part.unclear);
     Some(Found {
         kind,
         command,
         words: words.to_vec(),
-        piped,
+        whole,
         affected,
     })
 }
@@ -318,6 +320,18 @@ fn long(args: &[String], flag: &str) -> bool {
 
 /// git's options before the subcommand that take the next word.
 pub(crate) const GIT_VALUED: [&str; 5] = ["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
+
+/// The programs whose warning is about deleted files.
+pub(crate) const FILE_DELETERS: [&str; 8] = [
+    "find",
+    "rm",
+    "rmdir",
+    "rd",
+    "del",
+    "erase",
+    "ri",
+    "remove-item",
+];
 
 /// `None` when harmless; else the working tree it changes, if it changes one.
 fn git_destroys(args: &[String], dir: &str) -> Option<Option<Affected>> {
