@@ -45,6 +45,7 @@ mod diff_wrap;
 mod drop;
 mod files;
 mod find;
+mod fold;
 mod fresh;
 mod ghosts;
 mod graph;

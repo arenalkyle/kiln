@@ -26,7 +26,10 @@ fn hold_claude(h: &mut Harness) {
 }
 
 /// Opens a tab and returns its view and terminal once it has been laid out.
-fn open(h: &mut Harness, spec: Option<TabSpec>) -> (Entity<TerminalView>, TerminalHandle) {
+pub(super) fn open(
+    h: &mut Harness,
+    spec: Option<TabSpec>,
+) -> (Entity<TerminalView>, TerminalHandle) {
     let area = h
         .view
         .read_with(&h.cx, |v, _| v.terminals().cloned())
