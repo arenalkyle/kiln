@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui::accesskit::Role;
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
+    AnyElement, App, Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, Stateful, Window, div, prelude::*, px,
 };
 use gpui_component::ActiveTheme;
@@ -17,10 +17,10 @@ use kiln_core::ui_state::{
 
 use super::{AppView, DIVIDER_STRETCH};
 use crate::diff_sidebar::DiffSidebar;
-use crate::motion::{rubber_clamp, settle};
+use crate::motion::{rubber_clamp, settle, wipe_in_from_side};
 use crate::panel_sides::{
-    Column, Columns, Panel, Share, arrange, closed, dragged, dragged_width, even, fits, limit,
-    opened, opening_order,
+    Column, Columns, Panel, Share, arrange, closed, dragged, dragged_width, even, fits, full_page,
+    limit, opened, opening_order,
 };
 use crate::ui::{paint_probe, screen};
 
@@ -29,11 +29,13 @@ const KEY_STEP: f32 = 16.0;
 pub(super) struct State {
     pub(super) panel_widths: PanelWidths,
     pub(super) drag: Option<Drag>,
-    pub(super) handle_focus: [FocusHandle; 4],
-    /// Tickets, diff, Todo and Ghosts, the one opened longest ago first.
+    pub(super) handle_focus: [FocusHandle; 5],
+    /// Tickets, diff, Todo, Ghosts and Settings, the one opened longest ago first.
     pub(super) panel_order: Vec<Panel>,
     /// What holds each of them, by [`slot`], to see whether one that gives way has the keyboard.
-    pub(super) panel_focus: [FocusHandle; 4],
+    pub(super) panel_focus: [FocusHandle; 5],
+    /// Keeps the Settings column from giving way.
+    pub(super) settings_unsaved: bool,
     /// The panels drawn last.
     pub(super) drawn_panels: Vec<Panel>,
     /// The main window's width as last drawn; endless before that.
@@ -52,6 +54,7 @@ impl State {
             handle_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             panel_order,
             panel_focus: std::array::from_fn(|_| cx.focus_handle()),
+            settings_unsaved: false,
             drawn_panels: Vec::new(),
             window_width: f32::INFINITY,
             bar_width: Rc::new(Cell::new(0.0)),
@@ -79,6 +82,7 @@ pub(super) fn slot(panel: Panel) -> usize {
         Panel::Diff => 1,
         Panel::Todo => 2,
         Panel::Ghosts => 3,
+        Panel::Settings => 4,
         _ => 0,
     }
 }
@@ -133,8 +137,23 @@ impl AppView {
             Panel::Diff => self.diff_panel.is_some() && !self.diff_state.collapsed,
             Panel::Todo => self.todo_panel.is_some() && self.todo_open,
             Panel::Ghosts => self.ghosts_panel.is_some() && self.ghosts_open,
+            Panel::Settings => self.settings_view.is_some() && !self.no_room_for_settings(),
             Panel::Sessions => false,
         }
+    }
+
+    pub(super) fn no_room_for_settings(&self) -> bool {
+        full_page(self.panels.window_width, self.bar().unwrap_or(0.0))
+    }
+
+    /// Whether Settings takes the whole window; a question in or above the terminals shows them.
+    pub(super) fn settings_full_page(&self, cx: &App) -> bool {
+        self.settings_view.is_some()
+            && self.no_room_for_settings()
+            && !self.terminals.as_ref().is_some_and(|a| {
+                let a = a.read(cx);
+                a.asking_to_quit() || a.asking_unsaved_in_main(cx)
+            })
     }
 
     fn share_of(&self, panel: Panel) -> Share {
@@ -149,11 +168,14 @@ impl AppView {
     }
 
     fn open_shares(&self) -> Vec<(Panel, Share)> {
-        self.panels
-            .panel_order
-            .iter()
-            .filter(|&&panel| self.is_open(panel))
-            .map(|&panel| (panel, self.share_of(panel)))
+        let mut order = self.panels.panel_order.clone();
+        if self.panels.settings_unsaved {
+            order.sort_by_key(|&panel| panel == Panel::Settings);
+        }
+        order
+            .into_iter()
+            .filter(|&panel| self.is_open(panel))
+            .map(|panel| (panel, self.share_of(panel)))
             .collect()
     }
 
@@ -219,6 +241,11 @@ impl AppView {
             &self.open_shares(),
             self.panels.window_width,
         )
+    }
+
+    #[cfg(test)]
+    pub fn settings_fills_window(&self, cx: &App) -> bool {
+        self.settings_full_page(cx)
     }
 
     #[cfg(test)]
@@ -292,6 +319,7 @@ impl AppView {
             Panel::Todo => self.todo_column(panel, width, side, cx),
             Panel::Sessions => return self.sessions_column(cx),
             Panel::Ghosts => self.ghosts_column(panel, width, side, cx),
+            Panel::Settings => self.settings_column(panel, width, side, cx),
         };
         let Some((slot, handle)) = parts else {
             return Vec::new();
@@ -435,6 +463,26 @@ impl AppView {
         ))
     }
 
+    fn settings_column(
+        &self,
+        panel: Panel,
+        width: f32,
+        side: Side,
+        cx: &Context<Self>,
+    ) -> Option<(Div, Stateful<Div>)> {
+        let view = self.settings_view.clone()?;
+        let handle = self.resize_handle("settings-divider", "Resize Settings", panel, cx);
+        Some((
+            self.bordered_box(panel, width, side, cx)
+                .child(wipe_in_from_side(
+                    "settings-reveal",
+                    side == Side::Right,
+                    view,
+                )),
+            handle,
+        ))
+    }
+
     fn with_resize(
         &self,
         resized: Panel,
@@ -476,18 +524,37 @@ impl AppView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Columns, [f32; 4]) {
-        let stretches = [Panel::Tickets, Panel::Diff, Panel::Todo, Panel::Ghosts].map(|panel| {
+    ) -> (Columns, [f32; 5]) {
+        let stretches = [
+            Panel::Tickets,
+            Panel::Diff,
+            Panel::Todo,
+            Panel::Ghosts,
+            Panel::Settings,
+        ]
+        .map(|panel| {
             let held = self.panels.drag.as_ref().filter(|d| d.panel == panel);
             let over = held.map_or(0.0, |d| d.over);
             settle(("panel-stretch", slot(panel)), over, window, cx)
         });
         self.panels.window_width = window.viewport_size().width.as_f32();
+        self.panels.settings_unsaved = self
+            .settings_view
+            .as_ref()
+            .is_some_and(|page| page.read(cx).unsaved(cx) > 0);
         let columns = self.columns();
+        let full = self.settings_full_page(cx);
+        if let Some(page) = &self.settings_view {
+            let column = columns.all().find(|c| c.panel == Panel::Settings);
+            let drawn = full || column.is_some();
+            let width = column.map_or(self.panels.window_width, |c| c.width);
+            page.update(cx, |p, _| p.set_room(width, full, drawn));
+        }
         let drawn: Vec<Panel> = columns.all().map(|c| c.panel).collect();
         let gave_way = self.panels.drawn_panels.iter().any(|&p| {
             !drawn.contains(&p)
                 && p != Panel::Sessions
+                && !(full && p == Panel::Settings)
                 && (self.panels.panel_focus[slot(p)].contains_focused(window, cx)
                     || self.panels.handle_focus[slot(p)].is_focused(window))
         });
@@ -502,7 +569,7 @@ impl AppView {
     pub(super) fn main_body(
         &self,
         columns: &Columns,
-        stretches: [f32; 4],
+        stretches: [f32; 5],
         cx: &mut Context<Self>,
     ) -> Div {
         let stretch = |list: &[Column], at: usize| {

@@ -33,13 +33,13 @@ fn file(h: &Harness) -> Settings {
     Settings::load_from(&h.dirs).expect("settings")
 }
 
-fn centre(h: &mut Harness, item: TopItem) -> Point<Pixels> {
+pub(super) fn centre(h: &mut Harness, item: TopItem) -> Point<Pixels> {
     h.view
         .read_with(&h.cx, |v, _| v.top_bounds.borrow()[&item])
         .center()
 }
 
-fn drag_to(h: &mut Harness, position: Point<Pixels>) {
+pub(super) fn drag_to(h: &mut Harness, position: Point<Pixels>) {
     h.update(|window, cx| {
         window.dispatch_event(
             PlatformInput::MouseMove(MouseMoveEvent {

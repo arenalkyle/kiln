@@ -29,6 +29,7 @@ fn side_mut(sides: &mut PanelSides, panel: Panel) -> &mut Side {
         Panel::Diff => &mut sides.diff,
         Panel::Todo => &mut sides.todo,
         Panel::Ghosts => &mut sides.ghosts,
+        Panel::Settings => unreachable!("Settings has no side choice"),
     }
 }
 
@@ -69,6 +70,16 @@ impl SettingsView {
         }
         self.layout.top_hidden = in_top_order(std::mem::take(&mut self.layout.top_hidden));
         cx.notify();
+    }
+
+    pub(in crate::settings_view) fn take_top_order(&mut self, current: &[String]) {
+        let edited =
+            self.layout.top_reset || self.layout.top_order != ordered(&self.baseline.top_bar.order);
+        if !edited {
+            self.layout.top_order = ordered(current);
+        }
+        self.settings.top_bar.order = current.to_vec();
+        self.baseline.top_bar.order = current.to_vec();
     }
 
     pub fn move_top_item(&mut self, item: TopItem, by: isize, cx: &mut Context<Self>) {
@@ -174,6 +185,7 @@ fn draw_top_bar(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>
             list.child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(space::SM)
                     .child(
@@ -207,6 +219,7 @@ fn draw_sides(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>) 
                 .fold(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(space::SM)
                         .child(div().w(px(96.0)).text_size(text::SMALL).child(name)),
