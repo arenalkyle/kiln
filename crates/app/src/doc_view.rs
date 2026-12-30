@@ -101,6 +101,11 @@ impl DocView {
         Some(input.read(cx).value().to_string())
     }
 
+    /// Whether the "unsaved changes" choice is up.
+    pub fn asking(&self) -> bool {
+        self.asking
+    }
+
     /// Shows the "unsaved changes" choice.
     pub fn ask_close(&mut self, cx: &mut Context<Self>) {
         self.asking = true;

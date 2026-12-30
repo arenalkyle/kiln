@@ -715,3 +715,29 @@ fn the_page_lays_itself_out_by_the_width_of_its_column() {
     assert!(left(&h) >= px(200.0), "sections beside in a wide one");
     h.finish();
 }
+
+#[test]
+fn the_unsaved_file_question_shows_over_a_full_page_settings() {
+    let mut h = Harness::sized("settings-unsaved-file", 600.0);
+    h.open_workspace();
+    let (_, file) = super::files::open_text(&mut h, "notes.md", "one\n");
+    h.update(|window, cx| file.update(cx, |v, cx| v.set_text("mine\n", window, cx)));
+    h.settle();
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
+    h.settle();
+    edit(&mut h);
+    assert!(view.read_with(&h.cx, |v, cx| v.settings_fills_window(cx)));
+
+    let closed = h.update(|window, cx| view.update(cx, |v, cx| v.close_main(window, cx)));
+    assert!(!closed);
+    h.settle();
+    assert!(!view.read_with(&h.cx, |v, cx| v.settings_fills_window(cx)));
+
+    h.cx.update(|cx| file.update(cx, |v, cx| v.discard_and_close(cx)));
+    h.settle();
+    assert!(view.read_with(&h.cx, |v, cx| v.settings_fills_window(cx)));
+    let page = settings_page(&h).expect("still open");
+    assert_eq!(h.cx.update(|cx| page.read(cx).unsaved_count(cx)), 1);
+    h.finish();
+}

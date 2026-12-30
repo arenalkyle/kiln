@@ -146,14 +146,14 @@ impl AppView {
         full_page(self.panels.window_width, self.bar().unwrap_or(0.0))
     }
 
-    /// Whether Settings takes the whole window; a question above the terminals shows them.
+    /// Whether Settings takes the whole window; a question in or above the terminals shows them.
     pub(super) fn settings_full_page(&self, cx: &App) -> bool {
         self.settings_view.is_some()
             && self.no_room_for_settings()
-            && !self
-                .terminals
-                .as_ref()
-                .is_some_and(|a| a.read(cx).asking_to_quit())
+            && !self.terminals.as_ref().is_some_and(|a| {
+                let a = a.read(cx);
+                a.asking_to_quit() || a.asking_unsaved_in_main(cx)
+            })
     }
 
     fn share_of(&self, panel: Panel) -> Share {
@@ -241,6 +241,11 @@ impl AppView {
             &self.open_shares(),
             self.panels.window_width,
         )
+    }
+
+    #[cfg(test)]
+    pub fn settings_fills_window(&self, cx: &App) -> bool {
+        self.settings_full_page(cx)
     }
 
     #[cfg(test)]
