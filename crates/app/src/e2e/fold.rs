@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, point, px};
+use gpui::{Entity, MouseButton, MouseDownEvent, PlatformInput, point, px};
 use kiln_core::layout::TabSpec;
 use kiln_core::terminal::TerminalHandle;
 use kiln_core::terminal::fold::{self, FoldRow};
@@ -181,6 +181,61 @@ fn shown_of(pane: &[String], text: &str) -> usize {
 }
 
 #[test]
+fn a_click_opens_a_part_a_drag_and_a_double_click_leave_it() {
+    let mut h = Harness::new("fold-click");
+    h.open_workspace();
+    let (view, term) = super::scroll::open(&mut h, None);
+    term.set_claude_seen(true);
+    term.set_full_output();
+    let output: String = (2..=8).map(|i| format!("     {i}\r\n")).collect();
+    let text = format!("\x1b[H\x1b[2J\x1b[3J● Bash(seq)\r\n  ⎿  1\r\n{output}❯ next");
+    super::scroll::feed(&mut h, &view, &term, &text);
+    let more = |h: &Harness| {
+        view.read_with(&h.cx, |v, _| {
+            v.folding
+                .borrow()
+                .rows
+                .iter()
+                .position(|r| matches!(r, Some(FoldRow::More { .. })))
+        })
+    };
+    let row = more(&h).expect("folded");
+    let (top, height) = view.read_with(&h.cx, |v, _| v.rows_at());
+    let left = view.read_with(&h.cx, |v, _| v.gutter()).left() - px(100.0);
+    let y = |row: usize| {
+        let row = u16::try_from(row).expect("a row of the pane");
+        top + px(height * (f32::from(row) + 0.5))
+    };
+    let on = point(left, y(row));
+    let press = |h: &mut Harness, clicks: usize| {
+        let button = MouseButton::Left;
+        super::scroll::send(
+            h,
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: on,
+                click_count: clicks,
+                ..MouseDownEvent::default()
+            }),
+        );
+        super::scroll::up(h, on);
+    };
+
+    super::scroll::down(&mut h, on);
+    super::scroll::drag_to(&mut h, point(left, y(0)));
+    super::scroll::drag_to(&mut h, on);
+    super::scroll::up(&mut h, on);
+    assert_eq!(more(&h), Some(row), "a drag opens nothing");
+    press(&mut h, 1);
+    assert_eq!(more(&h), None, "a click opens");
+    press(&mut h, 1);
+    assert_eq!(more(&h), Some(row), "a second click folds");
+    press(&mut h, 1);
+    press(&mut h, 2);
+    assert_eq!(more(&h), Some(row), "a double click leaves the part");
+}
+
+#[test]
 #[ignore = "needs a real Claude Code and the stand-in model: see the module comment"]
 fn folding_trial() {
     let Some(trial) = std::env::var_os("KILN_FOLD_TRIAL").map(PathBuf::from) else {
@@ -214,8 +269,8 @@ fn folding_trial() {
     };
     let (view, term) = super::scroll::open(&mut h, Some(spec));
     term.set_claude_seen(true);
-    let folding: Rc<RefCell<Folding>> = Rc::default();
-    view.update(&mut h.cx, |v, _| v.folding = Some(folding.clone()));
+    term.set_full_output();
+    let folding = view.update(&mut h.cx, |v, _| v.folding.clone());
     let mut t = Trial {
         h,
         view,

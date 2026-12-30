@@ -139,6 +139,7 @@ mod tests {
             notifications,
             notify_when_finished,
             claude_scrollback,
+            claude_folding,
             idle_alert_minutes,
             keep_awake,
             sounds,

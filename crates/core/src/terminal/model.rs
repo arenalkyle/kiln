@@ -87,6 +87,8 @@ pub struct TermModel {
     pub(super) run: RunState,
     /// The text the selection was made on (see `select`).
     pub(super) picked: Option<String>,
+    /// The open parts of a Claude that prints in full (see `fold`); `None` folds nothing.
+    pub(super) fold: Option<std::collections::HashSet<i64>>,
     pub(super) epoch: u64,
     /// See [`Self::claude_left`].
     pub(super) left: bool,
@@ -119,6 +121,7 @@ impl TermModel {
             listener,
             run: RunState::default(),
             picked: None,
+            fold: None,
             epoch: 0,
             left: false,
             left_by_list: false,
@@ -139,7 +142,7 @@ impl TermModel {
 
     pub(super) fn feed_at(&mut self, bytes: &[u8], now: Instant) {
         self.buffer_unconfirmed(bytes, now);
-        self.parser.advance(&mut self.term, bytes);
+        self.keeping_open(|m| m.parser.advance(&mut m.term, bytes));
         self.drop_stale_selection();
         if !bytes.is_empty() {
             self.outputs += 1;
@@ -148,11 +151,13 @@ impl TermModel {
 
     pub fn resize(&mut self, size: GridSize) {
         if size != self.size {
-            self.size = size;
-            self.term.resize(size);
-            for other in self.run.parked_mut() {
-                other.resize(size);
-            }
+            self.reopening(|m| {
+                m.size = size;
+                m.term.resize(size);
+                for other in m.run.parked_mut() {
+                    other.resize(size);
+                }
+            });
             self.drop_stale_selection();
         }
     }

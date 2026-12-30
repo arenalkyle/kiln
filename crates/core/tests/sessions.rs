@@ -287,6 +287,57 @@ fn an_own_builder_is_used_by_a_session_and_a_ghost() {
 }
 
 #[test]
+fn only_a_session_with_the_switch_on_is_told_to_print_in_full() {
+    let env = Env::new();
+    let cwd = env.ws.root();
+    let hook = cwd.join("kiln-hook");
+    let own = cwd.join("first/settings.json");
+    fs::create_dir_all(cwd.join("first")).unwrap();
+    fs::write(&own, "{}").unwrap();
+    let file = |on: bool, scrollback: bool, ghost: bool| {
+        let settings = Settings {
+            playwright_mcp_command: String::new(),
+            claude_folding: on,
+            claude_scrollback: scrollback,
+            ..Settings::default()
+        };
+        let opts = StartOptions {
+            snapshot: false,
+            first_account: Some(First::named(cwd.join("first"))),
+            ghost,
+            ..StartOptions::default()
+        };
+        let args = prepare_session_opts(
+            &env.ws,
+            &env.dirs,
+            &settings,
+            &hook,
+            Binding::Scratch,
+            cwd,
+            &opts,
+        )
+        .unwrap()
+        .spawn
+        .args;
+        let at = args.iter().position(|a| a == "--settings").unwrap();
+        std::path::PathBuf::from(&args[at + 1])
+    };
+    let verbose = |path: &std::path::Path| {
+        fs::read_to_string(path).is_ok_and(|t| t.contains("\"verbose\": true"))
+    };
+    let full = file(true, true, false);
+    let short = file(false, true, false);
+    assert!(verbose(&full));
+    assert_ne!(full, short);
+    assert!(!verbose(&short));
+    if std::env::var_os(kiln_core::settings::ENV_CLASSIC_RENDERER).is_none() {
+        assert!(!verbose(&file(true, false, false)));
+    }
+    assert!(!verbose(&file(true, true, true)));
+    assert_eq!(fs::read_to_string(&own).unwrap(), "{}");
+}
+
+#[test]
 fn a_resumed_conversation_is_on_the_command_line_and_in_the_log() {
     let env = Env::new();
     let settings = Settings {
