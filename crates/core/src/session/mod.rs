@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 use crate::events::{Entry, HookKind, KilnEvent, Record};
 use crate::settings::ExternalPrefix;
 
-pub(crate) use launch::is_claude;
+pub use launch::is_claude;
 pub use launch::{
     AGENT_HOOK_EVENTS, PreparedSession, StartOptions, StartedSession, account_of,
     agent_settings_json, current_branch, default_hook_path, is_ghost, prepare_session,

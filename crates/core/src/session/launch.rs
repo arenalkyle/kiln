@@ -180,7 +180,7 @@ pub fn current_branch(cwd: &Path) -> Option<String> {
 
 /// At `let file = program.rsplit(['/', …`: Both separators: a Windows path in Settings must be
 /// understood on any OS.
-pub(crate) fn is_claude(program: &str) -> bool {
+pub fn is_claude(program: &str) -> bool {
     let file = program.rsplit(['/', '\\']).next().unwrap_or(program);
     let stem = file.split('.').next().unwrap_or(file);
     stem.eq_ignore_ascii_case("claude")
@@ -445,7 +445,16 @@ pub fn prepare_session_opts(
         )));
     }
     let id = opts.id.clone().unwrap_or_else(SessionId::generate);
-    let account = opts.account.as_deref().filter(|a| !a.is_empty());
+    let picked = opts.account.as_deref().filter(|a| !a.is_empty());
+    let served = match claude {
+        true => accounts::serving(settings, picked)?,
+        false => picked.map(str::to_owned),
+    };
+    // A resumed conversation is in the folder of the account it was started on.
+    let account = match opts.resume {
+        Some(_) => picked,
+        None => served.as_deref(),
+    };
     let (folder, notices) = match account {
         Some(account) => {
             let (folder, notices) =

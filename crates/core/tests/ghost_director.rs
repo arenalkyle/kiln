@@ -23,9 +23,9 @@ use kiln_core::ghost::take::{give_back, link, links, take_over, takeover_refusal
 use kiln_core::ghost::{answer_prompt, prepare_work};
 use kiln_core::git::worktree::Worktrees;
 use kiln_core::index::{Index, SyncOptions, workspace_hash};
-use kiln_core::review::schema::Findings;
+use kiln_core::review::schema::{Finding, Findings, Severity};
 use kiln_core::session::{Binding, SessionId, workspace_key_of};
-use kiln_core::settings::{Repo, Settings};
+use kiln_core::settings::{Account, Repo, Settings};
 use kiln_core::ticket::switch_agent_ready;
 use kiln_core::ticket::{AGENT_READY_LABEL, Ticket, TicketId, allow_agent_ready, create_ticket};
 use kiln_core::{Dirs, Error, Result, Workspace};
@@ -35,6 +35,10 @@ use time::format_description::well_known::Rfc3339;
 #[derive(Default)]
 struct Fake {
     jobs: Mutex<Vec<(String, Job, bool)>>,
+    /// The account of each step.
+    accounts: Mutex<Vec<Option<String>>>,
+    /// The next review finds something.
+    finds: AtomicBool,
     checks: Mutex<VecDeque<Option<String>>>,
     /// The next step ends in an error.
     broken: AtomicBool,
@@ -119,6 +123,7 @@ impl Runner for Fake {
             .lock()
             .unwrap()
             .push((step.ticket.clone(), step.job, resumed));
+        self.accounts.lock().unwrap().push(step.account.clone());
         if self.broken.swap(false, Ordering::SeqCst) {
             return Err(Error::Session("no Claude".into()));
         }
@@ -164,9 +169,18 @@ impl Runner for Fake {
         } else if !cards.is_empty() {
             Outcome::Blocked(cards)
         } else if step.job == Job::Review {
+            let found = self.finds.swap(false, Ordering::SeqCst).then(|| Finding {
+                id: "1".into(),
+                severity: Severity::High,
+                file: "a".into(),
+                line: None,
+                title: "t".into(),
+                detail: "d".into(),
+                suggestion: None,
+            });
             Outcome::Reviewed(Findings {
                 summary: String::new(),
-                findings: Vec::new(),
+                findings: found.into_iter().collect(),
                 dropped: 0,
             })
         } else {
@@ -1115,4 +1129,51 @@ fn a_branch_another_workspace_holds_gets_a_suffix_under_another_repository_name(
     let second = started(&b, &id, &fake);
     let suffix = &workspace_hash(&b.ws)[..8];
     assert_eq!(second.1, format!("{}-{suffix}", first.1));
+}
+
+/// ADR-0031: a conversation is only ever used with the account it was made on.
+#[test]
+fn a_run_made_on_the_removed_first_account_waits_for_it() {
+    let mut e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.hang_checks.store(true, Ordering::SeqCst);
+    fake.finds.store(true, Ordering::SeqCst);
+    let mut director = e.director(&fake);
+    e.until(&mut director, |d| {
+        d.state()
+            .runs
+            .get(&id)
+            .is_some_and(|r| r.todo == Todo::Check)
+    });
+    e.settings.first_account_removed = true;
+    e.settings.accounts = vec![Account {
+        id: "work".into(),
+        ..Account::default()
+    }];
+    e.settings.save_to(&e.dirs).unwrap();
+    fake.hang_checks.store(false, Ordering::SeqCst);
+    e.until(&mut director, |d| {
+        !d.busy() && !d.state().runs[&id].cards.is_empty()
+    });
+    let run = director.state().runs[&id].clone();
+    assert_eq!((run.todo, run.account), (Todo::Review, None));
+    assert_eq!(fake.jobs.lock().unwrap().len(), 1, "only the build ran");
+    let store = CardStore::new(e.dirs.cards_file());
+    let card = store.load().unwrap().find(&run.cards[0]).unwrap().clone();
+    assert!(
+        format!("{card:?}").contains("add the main account"),
+        "{card:?}"
+    );
+
+    e.settings.first_account_removed = false;
+    e.settings.save_to(&e.dirs).unwrap();
+    store
+        .append_resolved(&card.id, "yes", OffsetDateTime::now_utc())
+        .unwrap();
+    e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+    let jobs = fake.jobs.lock().unwrap().clone();
+    assert!(jobs.iter().any(|j| j.1 == Job::Fix(1) && j.2), "{jobs:?}");
+    let accounts = fake.accounts.lock().unwrap().clone();
+    assert!(accounts.iter().all(Option::is_none), "{accounts:?}");
 }

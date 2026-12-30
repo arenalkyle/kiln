@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme, Disableable, Icon, Sizable};
+use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
 use kiln_core::settings::Side;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::usage::format_tokens;
@@ -150,6 +150,11 @@ impl GhostsPanel {
     pub fn set_tree(&mut self, tree: bool, cx: &mut Context<Self>) {
         self.show_tree = tree;
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shows_tree(&self) -> bool {
+        self.show_tree
     }
 
     #[cfg(test)]
@@ -356,18 +361,38 @@ impl Render for GhostsPanel {
         let (border, danger) = (theme.border, theme.danger);
         let show_tree = self.show_tree;
         let view_button = |id: &'static str, label: &'static str, tree: bool| {
-            Button::new(id)
-                .label(label)
-                .when(tree != show_tree, |b| b.ghost())
-                .small()
-                .h(HIT_TARGET)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_tree(tree, cx)))
+            div()
+                .child(
+                    Button::new(id)
+                        .label(label)
+                        .ghost()
+                        .selected(tree == show_tree)
+                        .aria_selected(tree == show_tree)
+                        .rounded(radius::MD)
+                        .small()
+                        .h(HIT_TARGET)
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_tree(tree, cx))),
+                )
+                .child(self.mark(id))
         };
         let views = div()
             .flex()
-            .gap(space::XS)
+            .flex_none()
+            .relative()
             .child(view_button("ghosts-view-list", "List", false))
-            .child(view_button("ghosts-view-tree", "Tree", true));
+            .child(view_button("ghosts-view-tree", "Tree", true))
+            // The outline round both is laid over them, so the control stays as high as they are.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded(radius::MD)
+                    .border_1()
+                    .border_color(border),
+            )
+            .child(self.mark("ghosts-views"));
         let switch = Switch::new("ghosts-switch")
             .checked(on)
             .disabled(settings.is_none())
@@ -383,6 +408,7 @@ impl Render for GhostsPanel {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(GhostsEvent::Close)));
         let title = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(space::SM)
             .px(space::MD)
@@ -391,9 +417,18 @@ impl Render for GhostsPanel {
                 div()
                     .text_size(text::BODY)
                     .font_weight(FontWeight::BOLD)
-                    .child("Ghosts"),
+                    .child("Ghosts")
+                    .child(self.mark("ghosts-title")),
             )
-            .child(div().child(switch).child(self.mark("ghosts-switch")))
+            .child(
+                div()
+                    .h(HIT_TARGET)
+                    .flex()
+                    .items_center()
+                    .child(switch)
+                    .child(self.mark("ghosts-switch")),
+            )
+            .child(views)
             .child(
                 div()
                     .ml_auto()
@@ -410,6 +445,7 @@ impl Render for GhostsPanel {
                 .label(format!("{name}: {current}"))
                 .small()
                 .h(HIT_TARGET)
+                .px(space::XS)
                 .tooltip(tip)
                 .dropdown_menu(move |menu, _, _| {
                     model_choices(&current)
@@ -431,7 +467,6 @@ impl Render for GhostsPanel {
             div()
                 .flex()
                 .flex_wrap()
-                .justify_end()
                 .gap(space::XS)
                 .px(space::MD)
                 .child(model_button(
@@ -461,7 +496,10 @@ impl Render for GhostsPanel {
                 .h(HIT_TARGET)
                 .on_click(cx.listener(|this, _, _, cx| this.press_stop_all(cx)));
             div()
-                .ml_auto()
+                .flex()
+                .justify_end()
+                .px(space::MD)
+                .py(space::XS)
                 .child(button)
                 .child(self.mark("ghosts-stop-all"))
         });
@@ -470,16 +508,7 @@ impl Render for GhostsPanel {
             .flex_col()
             .gap(space::XS)
             .child(title)
-            .children(models)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(space::XS)
-                    .px(space::MD)
-                    .child(views)
-                    .children(stop_all),
-            );
+            .children(models);
         let hint = (!on).then(|| {
             div()
                 .flex()
@@ -563,7 +592,8 @@ impl Render for GhostsPanel {
                         }
                     }),
             )
-            .child(footer);
+            .child(footer)
+            .children(stop_all);
         div()
             .size_full()
             .bg(sidebar)

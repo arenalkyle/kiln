@@ -71,6 +71,12 @@ impl First {
         Self::from_env(|k| env(k).filter(|v| k != ENV_CLAUDE_DIR || !of_further(Path::new(v))))
     }
 
+    /// The folder `claude auth` is told, only when `CLAUDE_CONFIG_DIR` names it: naming
+    /// `~/.claude` would move its `.claude.json`.
+    pub fn auth_dir(&self) -> Option<&Path> {
+        (self.json == self.dir.join(".claude.json")).then_some(self.dir.as_path())
+    }
+
     /// A first account whose folder is named by `CLAUDE_CONFIG_DIR`.
     pub fn named(dir: PathBuf) -> Self {
         Self {
@@ -309,13 +315,74 @@ fn run(mut cmd: Command) -> Result<(ExitStatus, String)> {
 
 /// Whether the account is signed in, and as whom. Takes a while: not for the UI thread.
 pub fn status(program: &str, dir: Option<&Path>) -> Result<Status> {
-    let (_, out) = run(auth(program, &["status", "--json"], dir))?;
+    answered(auth(program, &["status", "--json"], dir))
+}
+
+fn answered(cmd: Command) -> Result<Status> {
+    let (_, out) = run(cmd)?;
     parse_status(&out).ok_or_else(|| Error::Session("claude auth status gave no answer".into()))
+}
+
+/// [`status`] of the first account, whatever folder Kiln's environment names.
+pub fn status_first(program: &str, first: &First) -> Result<Status> {
+    answered(status_of_first(program, first))
+}
+
+/// What work that needs an account fails with when there is none.
+pub const NO_ACCOUNT: &str = "Add an account first";
+
+/// The account that does the work asked of `picked` (blank or `None` is the first account). While
+/// the first account is removed (ADR-0031), the first of the further ones takes its place.
+pub fn serving(settings: &Settings, picked: Option<&str>) -> Result<Option<String>> {
+    if let Some(id) = picked.filter(|id| !id.is_empty()) {
+        return Ok(Some(id.to_owned()));
+    }
+    if !settings.first_account_removed {
+        return Ok(None);
+    }
+    match settings.accounts.first() {
+        Some(account) => Ok(Some(account.id.clone())),
+        None => Err(Error::Session(NO_ACCOUNT.into())),
+    }
 }
 
 /// Signs the account out. Takes a while: not for the UI thread.
 pub fn sign_out(program: &str, dir: Option<&Path>) -> Result<()> {
-    let (status, _) = run(auth(program, &["logout"], dir))?;
+    logout(auth(program, &["logout"], dir))
+}
+
+/// Signs the first account out, which also signs out Claude Code outside Kiln. Nothing in its
+/// folder is deleted by Kiln. Takes a while: not for the UI thread.
+pub fn sign_out_first(program: &str, first: &First) -> Result<()> {
+    logout(logout_first(program, first))
+}
+
+/// Keeps the login variables, also when the folder is named: the first account may log in by key.
+fn status_of_first(program: &str, first: &First) -> Command {
+    let mut cmd = auth(program, &["status", "--json"], None);
+    match first.auth_dir() {
+        Some(dir) => cmd.env(ENV_CLAUDE_DIR, dir),
+        // Kiln's environment may name another account's folder.
+        None => cmd.env_remove(ENV_CLAUDE_DIR),
+    };
+    cmd
+}
+
+fn logout_first(program: &str, first: &First) -> Command {
+    auth_first(program, &["logout"], first)
+}
+
+fn auth_first(program: &str, args: &[&str], first: &First) -> Command {
+    let mut cmd = auth(program, args, first.auth_dir());
+    if first.auth_dir().is_none() {
+        // Kiln's environment may name another account's folder.
+        cmd.env_remove(ENV_CLAUDE_DIR);
+    }
+    cmd
+}
+
+fn logout(cmd: Command) -> Result<()> {
+    let (status, _) = run(cmd)?;
     if status.success() {
         Ok(())
     } else {
@@ -363,7 +430,15 @@ pub fn sign_in(program: &str, dir: Option<&Path>) -> Result<SignIn> {
     if let Some(dir) = dir {
         std::fs::create_dir_all(dir).map_err(|e| Error::io("create", dir, e))?;
     }
-    let mut cmd = auth(program, &["login"], dir);
+    waiting(auth(program, &["login"], dir))
+}
+
+/// [`sign_in`] of the first account, whatever folder Kiln's environment names.
+pub fn sign_in_first(program: &str, first: &First) -> Result<SignIn> {
+    waiting(auth_first(program, &["login"], first))
+}
+
+fn waiting(mut cmd: Command) -> Result<SignIn> {
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
