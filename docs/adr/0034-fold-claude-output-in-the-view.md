@@ -8,7 +8,7 @@ In its normal mode Claude Code shortens commands, output and messages, and ignor
 
 ## Decision
 
-- Sessions in normal mode get `"verbose": true` in the settings file Kiln passes with `--settings`. The user's own Claude settings are not written.
+- When the folding switch is on, Sessions in normal mode get `"verbose": true` in the settings file Kiln passes with `--settings`. The user's own Claude settings are not written.
 - The terminal keeps everything Claude printed. Which parts are open, and the size of a box, is kept in memory with the terminal, shared by its views, is not saved, and never changes the terminal's text.
 - One row map in `core` turns drawn rows into terminal lines and back. Drawing, clicks, selection, Find, links, scrolling and the fixed prompt area all use it.
 - A part whose start or end is not clear is drawn in full.
@@ -33,6 +33,6 @@ Real Claude Code 2.1.358 against a stand-in model, in a Kiln terminal on Windows
 Seen, for the work that follows:
 
 - A running command taller than the pane left a second, partial copy in the scrollback.
-- A running header blinks. Thinking above it must not take the header and its output as its own.
+- A running header blinks. A finished command's header that stayed in scrollback without "●" never folds; it shows in full. Thinking above it must not take the header and its output as its own.
 
 Not tried: how it looks to the eye (flicker), a real model, macOS and Linux.
