@@ -161,6 +161,7 @@ fn panels(columns: &Columns, cx: &App) -> Div {
             Panel::Diff => "Diff",
             Panel::Todo => "Todo",
             Panel::Ghosts => "Ghosts",
+            Panel::Settings => "Settings",
         };
         let body = div()
             .h_full()

@@ -110,6 +110,23 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Takes up what was written beside the open page. An edit made on the page stays.
+    pub(crate) fn take_current(
+        &mut self,
+        current: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ghosts.on == self.baseline.ghosts.on {
+            self.ghosts.on = current.ghosts.on;
+        }
+        self.settings.ghosts.on = current.ghosts.on;
+        self.baseline.ghosts.on = current.ghosts.on;
+        self.take_models(&current.models, window, cx);
+        self.take_top_order(&current.top_bar.order);
+        cx.notify();
+    }
+
     /// Validate and save atomically; emits `Saved` on success, shows inline errors otherwise.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         self.errors.clear();
@@ -135,9 +152,17 @@ impl SettingsView {
         self.errors = errors;
 
         if self.errors.is_empty() && self.saving.banner.is_none() {
+            // Only what the page changed goes over what is current now.
+            let disk = Settings::load_from(&self.dirs).ok();
+            let draft = s;
+            let mut s = disk.clone().unwrap_or_else(|| draft.clone());
+            for (row, control) in registry::shown() {
+                if self.is_unsaved(row, control, cx) {
+                    (control.store)(self, &mut s, &mut Errors::new(), cx);
+                }
+            }
             // The start box writes these while the page is open; what the page itself changes
             // in them is on disk already.
-            let disk = Settings::load_from(&self.dirs).ok();
             if let Some(disk) = &disk {
                 s.pinned_folders.clone_from(&disk.pinned_folders);
                 s.folder_accounts.clone_from(&disk.folder_accounts);
@@ -147,7 +172,7 @@ impl SettingsView {
                 s.first_account_removed = disk.first_account_removed;
                 s.hidden_warnings = disk
                     .hidden_warnings
-                    .with_changes(&self.settings.hidden_warnings, &s.hidden_warnings);
+                    .with_changes(&self.settings.hidden_warnings, &draft.hidden_warnings);
             }
             match s.save_to(&self.dirs) {
                 Ok(()) => {
@@ -232,7 +257,7 @@ impl SettingsView {
     }
 
     /// Closes the page, asking first in the footer when something is unsaved.
-    pub(super) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.unsaved(cx) == 0 {
             cx.emit(SettingsEvent::Cancelled);
         } else {
@@ -313,7 +338,12 @@ impl SettingsView {
             .label("Save")
             .disabled(self.claude.checking_repos > 0)
             .on_click(cx.listener(|this, _, _, cx| this.request_save(cx)));
-        let buttons = div().flex().flex_none().items_center().gap(space::SM);
+        let buttons = div()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .items_center()
+            .gap(space::SM);
         let buttons = if self.saving.asking {
             let question = buttons
                 .child(div().text_size(text::SMALL).child("Save your changes?"))
@@ -333,7 +363,7 @@ impl SettingsView {
                         .label("Discard")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Cancelled))),
                 );
-            div().child(wipe_in("settings-ask", question))
+            div().min_w_0().child(wipe_in("settings-ask", question))
         } else {
             buttons.child(save).child(
                 Button::new("close")
@@ -347,6 +377,8 @@ impl SettingsView {
             .relative()
             .flex()
             .flex_none()
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap(space::MD)
             .px(space::XL)

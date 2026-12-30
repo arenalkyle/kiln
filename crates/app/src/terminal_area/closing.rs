@@ -45,6 +45,18 @@ impl TerminalArea {
         }
     }
 
+    /// Whether a tab of the main window is asking what to do with its unsaved changes.
+    pub(crate) fn asking_unsaved_in_main(&self, cx: &App) -> bool {
+        self.unsaved.iter().any(|&id| {
+            self.windows.window_of(id) == Some(MAIN_WINDOW)
+                && (self
+                    .files
+                    .get(&id)
+                    .is_some_and(|v| v.read(cx).prompt() == Some(crate::file_view::Prompt::Close))
+                    || self.docs.get(&id).is_some_and(|v| v.read(cx).asking()))
+        })
+    }
+
     /// Asks each unsaved tab what to do; false when there is none.
     pub(crate) fn ask_all_unsaved(&mut self, cx: &mut Context<Self>) -> bool {
         let unsaved: Vec<TerminalId> = self.unsaved.iter().copied().collect();

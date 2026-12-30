@@ -3,9 +3,10 @@ use kiln_core::recent_folders::FolderChange;
 use kiln_core::settings::ThemeChoice;
 use kiln_core::{Dirs, Settings, Workspace};
 
-use super::{AppView, ScreenKind};
+use super::AppView;
 use crate::background;
 use crate::bar_menu::{self, MenuEntry};
+use crate::panel_sides::Panel;
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::terminal_area::TerminalArea;
 use crate::terminal_view::TerminalFontSize;
@@ -89,7 +90,8 @@ impl AppView {
     /// settings one.
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ws) = &self.workspace else { return };
-        if self.screen == ScreenKind::Settings {
+        if self.settings_view.is_some() {
+            self.bump(Panel::Settings, cx);
             return;
         }
         let (dirs, settings, prefix) = (
@@ -105,8 +107,14 @@ impl AppView {
             &view,
             window,
             |this, _, ev: &SettingsEvent, window, cx| match ev {
-                SettingsEvent::Saved(s) => this.settings_saved((**s).clone(), window, cx),
-                SettingsEvent::Cancelled => this.close_settings(cx),
+                SettingsEvent::Saved(s) => {
+                    this.settings_saved((**s).clone(), window, cx);
+                    this.focus_terminal(window, cx);
+                }
+                SettingsEvent::Cancelled => {
+                    this.close_settings(cx);
+                    this.focus_terminal(window, cx);
+                }
                 SettingsEvent::AccountsChanged {
                     accounts,
                     folder_accounts,
@@ -123,14 +131,33 @@ impl AppView {
                     this.settings.first_account_removed = *first_account_removed;
                     this.accounts_changed(accounts.clone(), folder_accounts.clone(), cx);
                 }
-                SettingsEvent::AccountStepEnded => this.account_step_ended(cx),
+                SettingsEvent::AccountStepEnded => {
+                    this.account_step_ended(cx);
+                    if this.settings_view.is_none() {
+                        this.focus_terminal(window, cx);
+                    }
+                }
             },
         );
         self._subs.truncate(1);
         self._subs.push(sub);
+        self.bump(Panel::Settings, cx);
+        if !self.no_room_for_settings() {
+            self.reshare(Panel::Settings, true);
+            self.save_widths(cx);
+        }
         self.settings_view = Some(view);
-        self.screen = ScreenKind::Settings;
         cx.notify();
+    }
+
+    /// The title bar's button: it closes a column that shows, asking first over unsaved edits.
+    pub(crate) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.settings_view.clone() {
+            Some(page) if self.shown(Panel::Settings) => {
+                page.update(cx, |p, cx| p.request_close(window, cx));
+            }
+            _ => self.open_settings(window, cx),
+        }
     }
 
     pub(super) fn first_account_back(&mut self, why: &str, cx: &mut Context<Self>) {
@@ -272,6 +299,9 @@ impl AppView {
             Ok(settings) => {
                 let _ = kiln_core::savings::observe(&self.dirs, &settings);
                 self.apply_settings(settings, window, cx);
+                if let Some(page) = &self.settings_view {
+                    page.update(cx, |p, cx| p.take_current(&self.settings, window, cx));
+                }
             }
             Err(e) => {
                 if let Some(area) = &self.terminals {
@@ -365,9 +395,13 @@ impl AppView {
         if let Some(area) = &self.terminals {
             area.update(cx, |a, cx| a.drop_held_start(cx));
         }
+        if self.shown(Panel::Settings) {
+            self.reshare(Panel::Settings, false);
+            self.save_widths(cx);
+        }
         self.settings_view = None;
+        self.panels.settings_unsaved = false;
         self._subs.truncate(1);
-        self.screen = ScreenKind::Main;
         cx.notify();
     }
 }

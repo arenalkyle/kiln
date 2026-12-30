@@ -16,6 +16,7 @@ use kiln_core::windows::MAIN_WINDOW;
 use super::sessions::{
     active, area, fake_claude, hook_beside_this_test, wait_agent, wait_greeting,
 };
+use super::settings::resize;
 use super::{Harness, LOADED_TIMEOUT, ScreenKind};
 use crate::hide_form::HideForm;
 use crate::popups::Popups;
@@ -567,6 +568,7 @@ fn pop_ups_wait_out_settings_and_a_window_switch() {
     };
 
     // Raised while Settings cover the main window, or just before: still there after.
+    resize(&mut h, 600.0, 700.0);
     note(&mut h);
     let view = h.view.clone();
     h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));

@@ -74,6 +74,17 @@ impl SettingsView {
             .is_some_and(|p| p.sidebar.is_some())
     }
 
+    /// The settings as the page shows them.
+    pub fn shown_settings(&self, cx: &App) -> kiln_core::Settings {
+        self.draft(cx)
+    }
+
+    /// Whether the search box has the keyboard, drawn or not.
+    pub fn search_is_focused(&self, window: &Window, cx: &App) -> bool {
+        use gpui::Focusable;
+        self.search.focus_handle(cx).is_focused(window)
+    }
+
     /// Whether the row of `key`, in the section on screen, is inside the scrolled area.
     pub fn is_in_view(&self, key: &str) -> bool {
         SECTIONS

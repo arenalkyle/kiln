@@ -28,6 +28,26 @@ fn jobs(m: &Models) -> [&str; 6] {
     [&m.search, &m.run, &m.build, &m.review, &m.hard, &m.retro]
 }
 
+impl SettingsView {
+    /// Takes up models chosen beside the page, in the boxes the page has not edited.
+    pub(in crate::settings_view) fn take_models(
+        &mut self,
+        current: &Models,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let boxes = self.tokens.jobs.iter().zip(jobs(&self.baseline.models));
+        for ((input, was), now) in boxes.zip(jobs(current)) {
+            if input.read(cx).value().trim() == was {
+                let now = now.to_owned();
+                input.update(cx, |i, cx| i.set_value(now, window, cx));
+            }
+        }
+        self.settings.models = current.clone();
+        self.baseline.models = current.clone();
+    }
+}
+
 fn lines(models: &BTreeMap<String, u64>) -> String {
     let lines: Vec<String> = models.iter().map(|(m, n)| format!("{m} = {n}")).collect();
     lines.join("\n")
@@ -108,7 +128,12 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             changes: Part::Text,
             control: Some(Control {
                 labelled: false,
-                draw: |view, _, _| div().w(px(160.0)).child(Input::new(&view.tokens.chars)),
+                draw: |view, _, _| {
+                    div()
+                        .w(px(160.0))
+                        .max_w_full()
+                        .child(Input::new(&view.tokens.chars))
+                },
                 store: |view, s, errors, cx| match view.tokens.chars.read(cx).value().trim().parse()
                 {
                     Ok(n) if TRIM_OUTPUT_CHARS_RANGE.contains(&n) => s.trim_output_chars = n,
@@ -133,7 +158,12 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             changes: Part::StatusBar,
             control: Some(Control {
                 labelled: false,
-                draw: |view, _, _| div().w(px(160.0)).child(Input::new(&view.tokens.limit)),
+                draw: |view, _, _| {
+                    div()
+                        .w(px(160.0))
+                        .max_w_full()
+                        .child(Input::new(&view.tokens.limit))
+                },
                 store: |view, s, errors, cx| match view.tokens.limit.read(cx).value().trim().parse()
                 {
                     Ok(n) if FRESH_SUGGEST_TOKENS_RANGE.contains(&n) => s.fresh_suggest_tokens = n,
