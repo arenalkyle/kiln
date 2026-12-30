@@ -30,14 +30,15 @@ pub struct LineAt {
 /// The logical line through the cell at viewport `row` and `col`.
 ///
 /// At `out.text`: Tabs and empty cells separate words like spaces.
-pub fn line_at(model: &TermModel, row: usize, col: usize) -> Option<LineAt> {
+pub fn line_at(model: &TermModel, row: i32, col: usize) -> Option<LineAt> {
     let size = model.size();
-    if row >= size.lines + model.display_offset() || col >= size.cols {
-        return None;
-    }
     let grid = model.term().grid();
     let offset = model.display_offset() as i32;
-    let at = Line(row as i32 - offset);
+    let at = Line(row - offset);
+    let lines = -(grid.history_size() as i32)..size.lines as i32;
+    if !lines.contains(&at.0) || col >= size.cols {
+        return None;
+    }
     let wraps = |line: Line| {
         grid[Point::new(line, Column(size.cols - 1))]
             .flags

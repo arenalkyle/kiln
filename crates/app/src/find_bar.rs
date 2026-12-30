@@ -16,6 +16,7 @@ use gpui_component::input::{Escape, Input, InputEvent, InputState, SelectAll};
 use gpui_component::{ActiveTheme, IconName, Sizable};
 use kiln_core::terminal::TermMode;
 use kiln_core::terminal::find::{Counts, Finder, Needle};
+use kiln_core::terminal::fold_box;
 use kiln_core::terminal::prompt_box;
 
 use crate::motion;
@@ -150,7 +151,11 @@ impl TerminalView {
                     None => finder.search(m),
                 }
                 let pinned = claude.then(|| prompt_box::pinned(m)).flatten();
-                finder.reveal(m, COVERED_ROWS, pinned)
+                // A folded pane opens the part that hides the match.
+                match finder.current_at(m).filter(|_| claude && m.folds()) {
+                    Some((line, right)) => fold_box::reveal(m, line, right, COVERED_ROWS, pinned),
+                    None => finder.reveal(m, COVERED_ROWS, pinned),
+                }
             })
         };
         bar.read(cx.background_executor().now());

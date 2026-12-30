@@ -65,6 +65,9 @@ impl Trial {
                 .map(|r| match r {
                     Some(FoldRow::Line(l)) => m.line_text(*l),
                     Some(FoldRow::More { hidden, .. }) => format!("     … +{hidden} lines"),
+                    Some(FoldRow::Edge { up, more, .. }) => {
+                        format!("{} {more} more", if *up { "↑" } else { "↓" })
+                    }
                     None => String::new(),
                 })
                 .collect()
@@ -233,6 +236,66 @@ fn a_click_opens_a_part_a_drag_and_a_double_click_leave_it() {
     press(&mut h, 1);
     press(&mut h, 2);
     assert_eq!(more(&h), Some(row), "a double click leaves the part");
+}
+
+#[test]
+fn a_box_takes_the_wheel_and_its_edge_and_find_opens_it() {
+    let mut h = Harness::new("fold-box");
+    h.open_workspace();
+    let (view, term) = super::scroll::open(&mut h, None);
+    term.set_claude_seen(true);
+    term.set_full_output();
+    let output: String = (2..=200).map(|i| format!("     n{i}\r\n")).collect();
+    let text = format!("\x1b[H\x1b[2J\x1b[3J● Bash(seq)\r\n  ⎿  n1\r\n{output}● done\r\n❯ next");
+    super::scroll::feed(&mut h, &view, &term, &text);
+    let rows = |h: &Harness| view.read_with(&h.cx, |v, _| v.folding.borrow().rows.clone());
+    let edge = |h: &Harness, upper: bool| {
+        rows(h).iter().enumerate().find_map(|(at, r)| match r {
+            Some(FoldRow::Edge { up, more, .. }) if *up == upper => Some((at, *more)),
+            _ => None,
+        })
+    };
+    let (top, height) = view.read_with(&h.cx, |v, _| v.rows_at());
+    let left = view.read_with(&h.cx, |v, _| v.gutter()).left() - px(100.0);
+    let on = |row: usize| {
+        let row = u16::try_from(row).expect("a row of the pane");
+        point(left, top + px(height * (f32::from(row) + 0.5)))
+    };
+    let click = |h: &mut Harness, row: usize| {
+        super::scroll::down(h, on(row));
+        super::scroll::up(h, on(row));
+    };
+    let folded = rows(&h)
+        .iter()
+        .position(|r| matches!(r, Some(FoldRow::More { .. })))
+        .expect("folded");
+    click(&mut h, folded);
+    let text_rows = |h: &Harness| {
+        let (upper, lower) = (edge(h, true).expect("up"), edge(h, false).expect("down"));
+        lower.0 - upper.0 - 1
+    };
+    let tall = text_rows(&h);
+    let upper = edge(&h, true).expect("a box").0;
+    super::scroll::wheel(&mut h, on(upper + 1), -3.0, false);
+    assert_eq!(edge(&h, true), Some((upper, 3)), "the wheel moves the box");
+    assert_eq!(term.with_model(|m| m.display_offset()), 0);
+
+    let lower = edge(&h, false).expect("a box").0;
+    super::scroll::down(&mut h, on(lower));
+    super::scroll::drag_to(&mut h, on(lower - 3));
+    super::scroll::up(&mut h, on(lower - 3));
+    assert_eq!(text_rows(&h), tall - 3, "the edge is dragged, not clicked");
+
+    let lower = edge(&h, false).expect("a box").0;
+    click(&mut h, lower);
+    assert_eq!(edge(&h, false), None, "a click on the edge folds");
+
+    h.press(super::find::FIND);
+    h.type_text("n150");
+    let shows = rows(&h).iter().any(|r| {
+        matches!(r, Some(FoldRow::Line(l)) if term.with_model(|m| m.line_text(*l)).ends_with("n150"))
+    });
+    assert!(shows, "the hit's part opens at it");
 }
 
 #[test]

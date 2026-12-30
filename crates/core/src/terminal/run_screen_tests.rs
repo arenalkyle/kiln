@@ -373,7 +373,7 @@ fn a_claude_wrongly_listed_gone_counts_again() {
 #[test]
 fn copy_is_exact_on_both_sides_of_a_run() {
     use super::super::select::{SelectAt, SelectBy};
-    fn pick(model: &mut TermModel, row: usize) {
+    fn pick(model: &mut TermModel, row: i32) {
         let at = |col, right_half| SelectAt {
             row,
             col,
@@ -399,7 +399,7 @@ fn copy_is_exact_on_both_sides_of_a_run() {
     assert!(f.model.held());
     let top = f.model.history_size();
     f.model.scroll_lines(i32::try_from(top).unwrap());
-    let row = (0..SIZE.lines).find(|&r| {
+    let row = (0..i32::try_from(SIZE.lines).unwrap()).find(|&r| {
         pick(&mut f.model, r);
         f.model.selection_text().as_deref() == Some("shell é")
     });

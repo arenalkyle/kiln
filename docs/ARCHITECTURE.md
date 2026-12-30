@@ -69,7 +69,7 @@ Paths are under `crates/` unless they start with `docs/` or `.`.
 
 - `TerminalArea` (`app/src/terminal_area.rs`) owns layout, cards, polls and outlives the windows. Its events are `AreaEvent`.
 - Terminals: `TerminalService` and `TerminalHandle` (`core/src/terminal/mod.rs`).
-- Folding Claude's full output (ADR-0034): parts, pane rows and what is open in `core/src/terminal/fold.rs`; a pane row to screen line without folding is `row_map.rs`.
+- Folding Claude's full output (ADR-0034): parts, pane rows and what is open in `core/src/terminal/fold.rs`, the box of a long opened part (and opening the part of a Find hit) in `fold_box.rs`; a pane row to screen line without folding is `row_map.rs`.
 - Start a Session: `start_session`, `start_session_with`, `spawn_session` (`app/src/terminal_area/launch.rs`), then `prepare_session` and `start_session` (`core/src/session/launch.rs`).
 - Paste into a Session: `TerminalHandle::paste`. A card answer is queued in `DeliveryStore` and sent by `Pump` (`core/src/review/deliver.rs`), driven by `pump_deliveries`; `type_into_claude` types a line directly. `decide` in `deliver.rs` says when it is safe.
 - Background poll: `start_polling`, `apply_poll` (`app/src/terminal_area/poll.rs`).

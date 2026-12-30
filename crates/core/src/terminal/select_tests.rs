@@ -11,7 +11,7 @@ fn model(cols: usize, fed: &str) -> TermModel {
     m
 }
 
-fn at(row: usize, col: usize, right_half: bool) -> SelectAt {
+fn at(row: i32, col: usize, right_half: bool) -> SelectAt {
     SelectAt {
         row,
         col,
@@ -20,7 +20,7 @@ fn at(row: usize, col: usize, right_half: bool) -> SelectAt {
 }
 
 /// Drags from the left half of `from` to the right half of `to` (row, column).
-fn drag(m: &mut TermModel, from: (usize, usize), to: (usize, usize)) -> Option<String> {
+fn drag(m: &mut TermModel, from: (i32, usize), to: (i32, usize)) -> Option<String> {
     m.start_selection(at(from.0, from.1, false), SelectBy::Character);
     m.extend_selection(at(to.0, to.1, true));
     m.selection_text()
@@ -95,8 +95,8 @@ fn every_row_of_the_table_copies_exactly() {
     type Row = (
         &'static str,
         &'static str,
-        (usize, usize),
-        (usize, usize),
+        (i32, usize),
+        (i32, usize),
         &'static str,
     );
     let rows: &[Row] = &[

@@ -5,7 +5,7 @@ use super::{Harness, LOADED_TIMEOUT};
 use crate::terminal_view::TerminalView;
 use gpui::{Entity, Focusable};
 
-const FIND: &str = if cfg!(target_os = "macos") {
+pub(super) const FIND: &str = if cfg!(target_os = "macos") {
     "cmd-f"
 } else {
     "ctrl-shift-f"
