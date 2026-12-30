@@ -330,7 +330,6 @@ fn only_a_session_with_the_switch_on_is_told_to_print_in_full() {
     assert!(verbose(&full));
     assert_ne!(full, short);
     assert!(!verbose(&short));
-    // Without Kiln's classic renderer Claude may draw full screen.
     if std::env::var_os(kiln_core::settings::ENV_CLASSIC_RENDERER).is_none() {
         assert!(!verbose(&file(true, false, false)));
     }

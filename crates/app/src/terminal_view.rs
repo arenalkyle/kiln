@@ -1173,7 +1173,6 @@ impl TerminalView {
 
     /// Extends the selection to `pos`, scrolling when it is above or below the terminal.
     fn drag_selection(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
-        // A drag away from the pressed cell selects; it opens nothing.
         let under = self.part_under(pos);
         self.folding
             .borrow_mut()
@@ -1198,7 +1197,7 @@ impl TerminalView {
         };
         if lines != 0 {
             self.router.pixel.reset();
-            self.handle.with_model(|t| t.scroll_lines(lines));
+            self.handle.with_model(|t| t.scroll_rows(lines));
         }
         let mut to = pos;
         match self.pinned() {
@@ -1472,7 +1471,6 @@ impl TerminalView {
                 .flatten();
             let mut folding = self.folding.borrow_mut();
             folding.press = press;
-            // A double click leaves the part as it was before its first click.
             let last = folding.last.take();
             if let Some(toggled) = last.filter(|_| ev.click_count == 2) {
                 self.handle.with_model(|t| fold::undo(t, toggled));

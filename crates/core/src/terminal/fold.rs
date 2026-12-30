@@ -9,7 +9,13 @@ use super::colors::Palette;
 use super::find::Mark;
 use super::prompt_box::prompt_area;
 use super::snapshot::{CursorSnap, RowSnap, Seg, Snapshot, row_snaps};
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::TermMode;
+use alacritty_terminal::vte::ansi::{Color, NamedColor};
+
+/// Marks the newest line of the scrollback while output is read. No program can set this colour.
+const MARK: Color = Color::Named(NamedColor::DimForeground);
 
 /// A part that can fold: its lines, and how many of them a folded one shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,7 +27,8 @@ pub struct Part {
 impl Part {
     /// The same for this part while output scrolls it up, until the scrollback is full.
     pub fn id(&self, model: &TermModel) -> i64 {
-        i64::from(self.lines.start) + i64::try_from(model.history_size()).unwrap_or(0)
+        let history = model.term().grid().history_size();
+        i64::from(self.lines.start) + i64::try_from(history).unwrap_or(0)
     }
 }
 
@@ -264,6 +271,108 @@ impl TermModel {
         self.fold.is_some() && !self.mode().contains(TermMode::ALT_SCREEN)
     }
 
+    /// [`Self::scroll_lines`] by rows of the folded pane.
+    pub fn scroll_rows(&mut self, delta: i32) {
+        if !self.folds() {
+            return self.scroll_lines(delta);
+        }
+        let items = items(self, self.open_parts());
+        let ending_on = |line: i32| {
+            items
+                .iter()
+                .position(|(_, last)| *last > line)
+                .unwrap_or(items.len())
+        };
+        let bottom = area(self).map_or(items.len(), |a| above(&items, a.end));
+        let offset = i32::try_from(self.display_offset()).unwrap_or(0);
+        let now = if offset == 0 {
+            bottom
+        } else {
+            ending_on(screen(self) - 1 - offset)
+        };
+        let top = self.size().lines.min(bottom);
+        let by = usize::try_from(delta.unsigned_abs()).unwrap_or(usize::MAX);
+        let to = if delta > 0 {
+            now.saturating_sub(by).max(top.min(now))
+        } else {
+            now.saturating_add(by)
+        };
+        let offset = if to >= bottom {
+            0
+        } else {
+            let last = to.checked_sub(1).and_then(|at| items.get(at));
+            last.map_or(0, |(_, line)| {
+                usize::try_from(screen(self) - 1 - line).unwrap_or(0)
+            })
+        };
+        scroll_to(self, offset);
+    }
+
+    /// Feeds the parser and moves the open parts' ids by the lines the full scrollback dropped.
+    /// All fold again when that cannot be told, as after the scrollback was cleared.
+    pub(super) fn keeping_open(&mut self, feed: impl FnOnce(&mut Self)) {
+        let watched = self.fold.as_ref().is_some_and(|open| !open.is_empty())
+            && !self.mode().contains(TermMode::ALT_SCREEN)
+            && self.term().grid().history_size() > 0;
+        if !watched {
+            return feed(self);
+        }
+        let newest = Point::new(Line(-1), Column(0));
+        let had = self.term().grid()[newest].underline_color();
+        let before = self.term().grid().history_size();
+        self.term_mut().grid_mut()[newest].set_underline_color(Some(MARK));
+        feed(self);
+        if self.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        let now = self.term().grid().history_size();
+        let found = (1..=i32::try_from(now).unwrap_or(0)).find(|&up| {
+            self.term().grid()[Point::new(Line(-up), Column(0))].underline_color() == Some(MARK)
+        });
+        let Some(up) = found else {
+            if let Some(open) = self.fold.as_mut() {
+                open.clear();
+            }
+            return;
+        };
+        self.term_mut().grid_mut()[Point::new(Line(-up), Column(0))].set_underline_color(had);
+        let pushed = i64::from(up - 1);
+        let grew = i64::try_from(now).unwrap_or(0) - i64::try_from(before).unwrap_or(0);
+        let dropped = pushed - grew;
+        if dropped > 0
+            && let Some(open) = self.fold.as_mut()
+        {
+            *open = open
+                .iter()
+                .map(|id| id - dropped)
+                .filter(|id| *id >= 0)
+                .collect();
+        }
+    }
+
+    /// Runs a resize, which rewraps lines, and keeps the same parts open by their order.
+    pub(super) fn reopening(&mut self, resize: impl FnOnce(&mut Self)) {
+        if self.fold.as_ref().is_none_or(HashSet::is_empty) {
+            return resize(self);
+        }
+        let open = |m: &Self| -> Vec<bool> {
+            parts(m)
+                .iter()
+                .map(|p| m.open_parts().contains(&p.id(m)))
+                .collect()
+        };
+        let before = open(self);
+        resize(self);
+        let after = parts(self);
+        let ids: HashSet<i64> = if after.len() == before.len() {
+            let kept = after.iter().zip(before).filter(|(_, open)| *open);
+            kept.map(|(p, _)| p.id(self)).collect()
+        } else {
+            HashSet::new()
+        };
+        self.fold = Some(ids);
+    }
+
     fn open_parts(&self) -> &HashSet<i64> {
         static NONE: std::sync::LazyLock<HashSet<i64>> = std::sync::LazyLock::new(HashSet::new);
         self.fold.as_ref().unwrap_or(&NONE)
@@ -469,6 +578,85 @@ mod tests {
         assert!(pane.iter().all(|t| !t.starts_with('+')), "{pane:?}");
         assert_eq!(m.display_offset(), 0);
         assert!(pane.contains(&"new 9".to_owned()), "{pane:?}");
+    }
+
+    fn open_flags(m: &TermModel) -> Vec<bool> {
+        parts(m)
+            .iter()
+            .map(|p| m.open_parts().contains(&p.id(m)))
+            .collect()
+    }
+
+    fn two_with_the_second_open(scrollback: usize) -> TermModel {
+        let filler: Vec<String> = (0..25).map(|i| format!("filler {i}")).collect();
+        let mut text = [filler, run(8), run(8)].concat();
+        text.push("❯ next".to_owned());
+        let size = GridSize {
+            cols: 40,
+            lines: 12,
+        };
+        let mut m = TermModel::new(size, scrollback);
+        m.feed(text.join("\r\n").as_bytes());
+        m.set_full_output(true);
+        let rows = layout(&m);
+        let at = rows
+            .iter()
+            .rposition(|r| matches!(r, Some(FoldRow::More { .. })))
+            .expect("folded");
+        toggle(&mut m, &rows, at).expect("a part");
+        m.scroll_to_bottom();
+        assert_eq!(open_flags(&m), [false, true]);
+        m
+    }
+
+    #[test]
+    fn an_opened_part_stays_the_same_one_when_full_scrollback_drops_lines() {
+        let mut m = two_with_the_second_open(40);
+        for i in 0..14 {
+            m.feed(format!("\r\nnew {i}").as_bytes());
+            assert_eq!(open_flags(&m), [false, true], "after line {i}");
+        }
+    }
+
+    #[test]
+    fn a_cleared_scrollback_leaves_no_other_part_open() {
+        let mut m = two_with_the_second_open(1000);
+        let again = [run(8), run(8), run(8)].concat().join("\r\n");
+        m.feed(format!("\x1b[H\x1b[2J\x1b[3J{again}\r\n❯ next").as_bytes());
+        assert_eq!(open_flags(&m), [false, false, false]);
+    }
+
+    #[test]
+    fn a_new_width_keeps_the_same_part_open() {
+        let mut m = two_with_the_second_open(1000);
+        for cols in [20, 60] {
+            m.resize(GridSize { cols, lines: 12 });
+            assert_eq!(open_flags(&m), [false, true], "{cols} columns");
+        }
+    }
+
+    #[test]
+    fn every_scrolled_row_changes_the_pane() {
+        let filler: Vec<String> = (0..25).map(|i| format!("filler {i}")).collect();
+        let after: Vec<String> = (0..15).map(|i| format!("after {i}")).collect();
+        let text = [filler, run(100), after].concat();
+        let mut m = filled(&text, 12);
+        let mut last = shown(&m);
+        for step in 0..20 {
+            m.scroll_rows(1);
+            let pane = shown(&m);
+            assert_ne!(pane, last, "step {step} up");
+            last = pane;
+        }
+        for step in 0..20 {
+            m.scroll_rows(-1);
+            let pane = shown(&m);
+            assert_ne!(pane, last, "step {step} down");
+            last = pane;
+        }
+        assert_eq!(m.display_offset(), 0);
+        m.scroll_rows(1000);
+        assert_eq!(shown(&m)[0], "filler 0");
     }
 
     #[test]

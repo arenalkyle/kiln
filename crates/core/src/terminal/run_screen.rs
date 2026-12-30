@@ -299,7 +299,6 @@ impl TermModel {
 
     /// The agent typed into this terminal is gone.
     pub(super) fn agent_gone(&mut self) {
-        // A `claude` typed by hand afterwards does not print in full.
         self.fold = None;
         match self.run {
             RunState::Unconfirmed { .. } => self.undo_run(),
@@ -373,7 +372,7 @@ impl TermModel {
     /// Applies output held back by a synchronized update to the screen it was meant for.
     fn flush_sync(&mut self) {
         if self.parser.sync_bytes_count() > 0 {
-            self.parser.stop_sync(&mut self.term);
+            self.keeping_open(|m| m.parser.stop_sync(&mut m.term));
         }
     }
 
@@ -420,7 +419,7 @@ impl TermModel {
     fn replay(&mut self, output: &[u8]) {
         self.parser = Processor::new();
         self.listener.muted.store(true, Ordering::Relaxed);
-        self.parser.advance(&mut self.term, output);
+        self.keeping_open(|m| m.parser.advance(&mut m.term, output));
         self.listener.muted.store(false, Ordering::Relaxed);
     }
 
