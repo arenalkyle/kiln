@@ -600,6 +600,8 @@ pub struct Settings {
     /// Ask Claude Code for its classic renderer in Kiln's terminals, so that the conversation is
     /// in Kiln's scrollback with a real scrollbar (on by default).
     pub claude_scrollback: bool,
+    /// Sessions print in full and the view folds it (ADR-0034; off by default).
+    pub claude_folding: bool,
     /// Alert when a Claude Session has had no message for this long; 0 turns it off.
     pub idle_alert_minutes: u32,
     /// Keep the computer awake while a Claude works.
@@ -689,6 +691,7 @@ impl Default for Settings {
             notifications: true,
             notify_when_finished: true,
             claude_scrollback: true,
+            claude_folding: false,
             idle_alert_minutes: DEFAULT_IDLE_ALERT_MINUTES,
             keep_awake: true,
             sounds: true,
@@ -830,6 +833,14 @@ impl Settings {
         }
         vec![(ENV_CLASSIC_RENDERER.to_owned(), "1".to_owned())]
     }
+
+    /// Whether a Session started now prints in full: the switch is on and its Claude is asked
+    /// for the normal mode, by Kiln or by a variable of the user's.
+    pub fn full_output(&self, set: impl Fn(&str) -> bool) -> bool {
+        self.claude_folding
+            && !set(ENV_NO_FLICKER)
+            && (self.claude_scrollback || set(ENV_CLASSIC_RENDERER))
+    }
 }
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -869,6 +880,18 @@ mod tests {
         assert_eq!(s.done_retention_days, 30);
         assert_eq!(s.reviewer_cli, ReviewerCli::None);
         assert_eq!(s.workspace_path, None);
+    }
+
+    #[test]
+    fn full_output_needs_the_switch_and_the_normal_mode() {
+        let mut s = Settings::default();
+        assert!(!s.full_output(|_| false), "off by default");
+        s.claude_folding = true;
+        assert!(s.full_output(|_| false));
+        assert!(!s.full_output(|k| k == ENV_NO_FLICKER));
+        s.claude_scrollback = false;
+        assert!(!s.full_output(|_| false));
+        assert!(s.full_output(|k| k == ENV_CLASSIC_RENDERER));
     }
 
     #[test]

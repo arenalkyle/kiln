@@ -254,7 +254,7 @@ impl WheelRouter {
                 model.history_size(),
             );
             if lines != 0 {
-                model.scroll_lines(lines);
+                model.scroll_rows(lines);
                 WheelOutcome::Scrolled(lines)
             } else {
                 WheelOutcome::None

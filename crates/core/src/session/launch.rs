@@ -93,8 +93,12 @@ fn takes_matcher(event: &str) -> bool {
 
 /// Contents of the `--settings` file: `kiln-hook` registered for [`AGENT_HOOK_EVENTS`] (only
 /// [`takes_matcher`] events carry one) and as the `statusLine`, with the user's other `statusLine`
-/// `keys`.
-pub fn agent_settings_json(hook: &Path, keys: &serde_json::Map<String, Value>) -> String {
+/// `keys`. With `full`, Claude prints in full (ADR-0034).
+pub fn agent_settings_json(
+    hook: &Path,
+    keys: &serde_json::Map<String, Value>,
+    full: bool,
+) -> String {
     let entry = hook_entry(hook, cfg!(windows));
     let mut hooks = serde_json::Map::new();
     for event in AGENT_HOOK_EVENTS {
@@ -106,7 +110,10 @@ pub fn agent_settings_json(hook: &Path, keys: &serde_json::Map<String, Value>) -
         hooks.insert(event.into(), Value::Array(vec![Value::Object(group)]));
     }
     let line = statusline::entry(hook, statusline::powershell_only(), keys);
-    let doc = json!({ "hooks": Value::Object(hooks), "statusLine": line });
+    let mut doc = json!({ "hooks": Value::Object(hooks), "statusLine": line });
+    if full {
+        doc["verbose"] = Value::Bool(true);
+    }
     serde_json::to_string_pretty(&doc).unwrap_or_default() + "\n"
 }
 
@@ -207,6 +214,8 @@ pub struct PreparedSession {
     pub notices: Vec<String>,
     /// The agent is Claude Code (by its program name).
     claude: bool,
+    /// Its `--settings` file asks for full output.
+    full_output: bool,
     log: PathBuf,
 }
 
@@ -465,6 +474,8 @@ pub fn prepare_session_opts(
     };
     let (mut browser, mut browser_error) = (None, None);
     let (mut kit_agents, mut kit_problem) = (Vec::new(), None);
+    let full_output =
+        claude && !opts.ghost && settings.full_output(|k| std::env::var_os(k).is_some());
     if opts.ghost {
         // The step writes the file and removes it again.
         let file = crate::ghost::settings_file(dirs, &id);
@@ -510,15 +521,20 @@ pub fn prepare_session_opts(
             Some(folder) if k == ENV_CLAUDE_DIR => Some(folder.clone().into_os_string()),
             _ => std::env::var_os(k),
         });
+        let base = if full_output {
+            "claude-settings-full"
+        } else {
+            "claude-settings"
+        };
         let name = if keys.is_empty() {
-            "claude-settings.json".to_owned()
+            format!("{base}.json")
         } else {
             let mut hasher = std::hash::DefaultHasher::new();
             Value::Object(keys.clone()).to_string().hash(&mut hasher);
-            format!("claude-settings-{:016x}.json", hasher.finish())
+            format!("{base}-{:016x}.json", hasher.finish())
         };
         let file = dirs.agent_dir().join(name);
-        let text = agent_settings_json(hook, &keys);
+        let text = agent_settings_json(hook, &keys, full_output);
         if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
             write_atomic(&file, text.as_bytes())?;
         }
@@ -627,6 +643,7 @@ pub fn prepare_session_opts(
         kit_problem,
         typed,
         claude,
+        full_output,
         notices,
         spawn: SpawnSpec {
             program: Some(program),
@@ -673,6 +690,9 @@ impl PreparedSession {
         });
         let closing = self.clone();
         terminal.on_kill(move || closing.record(&KilnEvent::TerminalClosed));
+        if self.full_output {
+            terminal.set_full_output();
+        }
         if let Some(line) = &self.typed {
             terminal.set_agent_phase(AgentPhase::Starting);
             type_line(terminal.clone(), line.clone());
@@ -928,7 +948,8 @@ mod tests {
 
     #[test]
     fn agent_settings_register_every_event_once() {
-        let text = agent_settings_json(Path::new("/opt/kiln/kiln-hook"), &Default::default());
+        let text =
+            agent_settings_json(Path::new("/opt/kiln/kiln-hook"), &Default::default(), false);
         let v: Value = serde_json::from_str(&text).unwrap();
         let hooks = v["hooks"].as_object().unwrap();
         assert_eq!(hooks.len(), AGENT_HOOK_EVENTS.len());

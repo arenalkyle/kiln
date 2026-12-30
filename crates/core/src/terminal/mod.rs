@@ -590,6 +590,11 @@ impl TerminalHandle {
             .change_screen(|m| m.claude_listed(before, seen, Instant::now()));
     }
 
+    /// The Claude about to be typed here was started with full output (ADR-0034).
+    pub fn set_full_output(&self) {
+        self.0.model.lock().set_full_output(true);
+    }
+
     pub(crate) fn set_agent_phase(&self, phase: AgentPhase) {
         *self.0.agent_phase.lock() = phase;
         if phase == AgentPhase::Exited {

@@ -56,6 +56,7 @@ pub(in crate::settings_view) struct State {
     pub(in crate::settings_view) agent: Entity<InputState>,
     pub(in crate::settings_view) browser_command: Entity<InputState>,
     claude_scrollback: bool,
+    claude_folding: bool,
     no_comment_repos: Vec<PathBuf>,
     /// Folders still being looked up in git; saving waits for them.
     pub(in crate::settings_view) checking_repos: usize,
@@ -78,6 +79,7 @@ impl State {
                     .placeholder("Off")
             }),
             claude_scrollback: s.claude_scrollback,
+            claude_folding: s.claude_folding,
             no_comment_repos: s.no_comment_repos.clone(),
             checking_repos: 0,
             agents_in_use: None,
@@ -143,6 +145,11 @@ impl SettingsView {
 
     pub fn set_claude_scrollback(&mut self, on: bool, cx: &mut Context<Self>) {
         self.claude.claude_scrollback = on;
+        cx.notify();
+    }
+
+    pub fn set_claude_folding(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.claude.claude_folding = on;
         cx.notify();
     }
 
@@ -327,6 +334,27 @@ pub(in crate::settings_view) const SECTION: Section = Section {
                 },
                 store: |view, s, _, _| s.claude_scrollback = view.claude.claude_scrollback,
                 reset: Some(|view, s, _, cx| view.set_claude_scrollback(s.claude_scrollback, cx)),
+            }),
+        },
+        Setting {
+            key: "claude_folding",
+            name: "Full output with folding",
+            description: "Claude Code prints commands, output and messages in full, and Kiln \
+                          folds them; a click opens one. Applies to Sessions started from now on.",
+            default: "Off",
+            control: Some(Control {
+                labelled: true,
+                draw: |view, row, cx| {
+                    switch(
+                        row,
+                        view.claude.claude_folding,
+                        true,
+                        cx,
+                        SettingsView::set_claude_folding,
+                    )
+                },
+                store: |view, s, _, _| s.claude_folding = view.claude.claude_folding,
+                reset: Some(|view, s, _, cx| view.set_claude_folding(s.claude_folding, cx)),
             }),
         },
         Setting {

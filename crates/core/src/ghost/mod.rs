@@ -641,8 +641,8 @@ pub(crate) fn settings_json(
         None => first_account(first)?.dir,
     };
     user_settings(&folder.join("settings.json"))?;
-    let mut doc: Value =
-        serde_json::from_str(&agent_settings_json(hook, &Map::new())).unwrap_or_else(|_| json!({}));
+    let mut doc: Value = serde_json::from_str(&agent_settings_json(hook, &Map::new(), false))
+        .unwrap_or_else(|_| json!({}));
     if let Some(doc) = doc.as_object_mut() {
         doc.remove("statusLine");
         doc.insert(
