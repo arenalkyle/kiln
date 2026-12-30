@@ -17,13 +17,14 @@ use crate::ticket::{
 use crate::workspace::Workspace;
 
 use super::account_for;
+use crate::accounts;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub ticket: String,
     pub priority: Option<Priority>,
     pub created: OffsetDateTime,
-    /// The account of the repository's folder; `None` is the first.
+    /// The account that serves the repository's folder; `None` is the first.
     pub account: Option<String>,
     pub repo: PathBuf,
     /// The Ticket whose branch this one starts from, while that one is not merged.
@@ -177,7 +178,9 @@ pub fn read(
             ticket: id,
             priority: found.priority,
             created: found.created,
-            account: account_for(settings, &repo.path),
+            // With no account at all the run itself fails, saying so.
+            account: accounts::serving(settings, account_for(settings, &repo.path).as_deref())
+                .unwrap_or_default(),
             repo: repo.path,
             below: below.filter(|_| group.is_none()),
             group,

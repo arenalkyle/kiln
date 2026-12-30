@@ -260,6 +260,37 @@ fn the_first_account_drops_a_further_accounts_login() {
 }
 
 #[test]
+fn a_removed_first_account_hands_its_calls_to_the_added_one() {
+    let dirs = Dirs::new("config", "data");
+    let mut settings = Settings {
+        first_account_removed: true,
+        ..Settings::default()
+    };
+    let call = |settings: &Settings| {
+        let mut cmd = Command::new("claude");
+        score::account_env(&mut cmd, settings, &dirs, None, None).map(|()| {
+            cmd.get_envs()
+                .find(|(k, _)| *k == ENV_CLAUDE_DIR)
+                .and_then(|(_, v)| v.map(std::path::PathBuf::from))
+        })
+    };
+    let error = call(&settings).unwrap_err();
+    assert!(
+        error.to_string().contains("Add an account first"),
+        "{error}"
+    );
+    settings.accounts.push(Account {
+        id: "work".into(),
+        dir: Some("elsewhere".into()),
+        ..Account::default()
+    });
+    assert_eq!(
+        call(&settings).unwrap(),
+        Some(dirs.data_dir().join("elsewhere"))
+    );
+}
+
+#[test]
 fn a_removed_account_is_an_error_and_calls_nothing() {
     let mut w = World::new();
     w.session(A, 0, 500);
@@ -289,6 +320,9 @@ fn a_second_retro_waits_its_turn() {
         assert!(error.to_string().contains("another one is running"));
     }
     assert_eq!(w.calls(), 0);
+    assert!(store::running(&w.dirs));
+    drop(held);
+    assert!(!store::running(&w.dirs));
 }
 
 #[test]

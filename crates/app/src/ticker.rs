@@ -250,11 +250,15 @@ impl Ticker {
         }
         let segments =
             status_bar_model::segments(&report, status.as_ref(), OffsetDateTime::now_utc());
-        let further = area.settings().map(|s| s.accounts.clone());
-        let Some(further) = further.filter(|a| !a.is_empty()) else {
+        let Some(settings) = area.settings().filter(|s| !s.accounts.is_empty()) else {
             return status_bar_model::visible(segments, area.status_bar_hidden());
         };
-        let (name, colour) = account_label(area.account_names(), &further, account.as_deref());
+        let (name, colour) = account_label(
+            area.account_names(),
+            &settings.first_account_colour,
+            &settings.accounts,
+            account.as_deref(),
+        );
         status_bar_model::with_account(
             segments,
             area.status_bar_hidden(),
