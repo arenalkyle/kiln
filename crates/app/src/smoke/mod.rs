@@ -453,6 +453,13 @@ async fn setup(cx: &mut AsyncWindowContext, view: &Entity<AppView>, env: &SmokeE
         s.save(cx);
     })
     .unwrap_or_else(|e| fail(&e.to_string()));
+    // Save keeps Settings open, and a saved page closes without asking.
+    wait_for(cx, "settings saved", |cx| {
+        sv.read_with(cx, |s, cx| s.unsaved(cx)) == 0
+    })
+    .await;
+    sv.update_in(cx, |s, window, cx| s.request_close(window, cx))
+        .unwrap_or_else(|e| fail(&e.to_string()));
     wait_for(cx, "return to main", |cx| {
         view.read_with(cx, |v, _| v.screen()) == ScreenKind::Main
     })
