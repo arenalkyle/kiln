@@ -1,9 +1,10 @@
 //! The plan marker above a terminal and the Plan panel it opens (ADR-0033).
 
-use gpui::{Entity, point, px};
+use gpui::{Entity, Focusable, point, px};
 use kiln_core::layout::Axis;
 use kiln_core::session::Binding;
 use kiln_core::settings::Settings;
+use kiln_core::terminal::TerminalId;
 use kiln_core::ticket::create_ticket_with;
 use kiln_core::windows::MAIN_WINDOW;
 use kiln_core::workspace::Workspace;
@@ -34,6 +35,15 @@ fn marker_of(terminal: u64) -> Option<(String, gpui::Point<gpui::Pixels>)> {
         b.borrow()
             .get(&terminal)
             .map(|(text, bounds)| (text.clone(), bounds.center()))
+    })
+}
+
+fn has_keyboard(h: &mut Harness, area: &Entity<TerminalArea>, id: TerminalId) -> bool {
+    let area = area.clone();
+    h.update(|window, cx| {
+        area.read(cx)
+            .view(id)
+            .is_some_and(|v| v.focus_handle(cx).is_focused(window))
     })
 }
 
@@ -133,7 +143,7 @@ fn the_marker_opens_the_plan_and_closes_it() {
 
 #[test]
 fn pressing_the_marker_focuses_its_pane() {
-    let mut h = Harness::new("plan-marker-focus");
+    let mut h = Harness::sized("plan-marker-focus", 2400.);
     let ws = h.open_workspace();
     h.enable_tickets();
     let ticket = create_ticket_with(&ws, "Big", None, |t| {
@@ -144,8 +154,15 @@ fn pressing_the_marker_focuses_its_pane() {
     let terminal = start(&mut h, &area, Binding::Ticket(ticket.id.to_string()));
     let focus = |h: &Harness| area.read_with(&h.cx, |a, _| a.layout().focus());
     let first = focus(&h);
-    h.cx.update(|cx| area.update(cx, |a, cx| a.split(MAIN_WINDOW, Axis::Column, cx)));
+    let left = area
+        .read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW))
+        .expect("a tab");
+    h.cx.update(|cx| area.update(cx, |a, cx| a.split(MAIN_WINDOW, Axis::Row, cx)));
     h.wait_for("the second pane", |h| focus(h) != first);
+    let right = area
+        .read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW))
+        .expect("a tab");
+    h.wait_for("the keyboard", |h| has_keyboard(h, &area, right));
     marker::BOUNDS.with(|b| b.borrow_mut().clear());
     h.update(|window, _| window.refresh());
     h.settle();
@@ -154,4 +171,6 @@ fn pressing_the_marker_focuses_its_pane() {
     click(&mut h, marker_of(terminal).expect("marker").1);
     h.wait_for("the panel", |h| open(h));
     assert_eq!(focus(&h), first);
+    h.wait_for("the keyboard in the pane", |h| has_keyboard(h, &area, left));
+    assert!(!has_keyboard(&mut h, &area, right));
 }

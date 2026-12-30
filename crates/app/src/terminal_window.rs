@@ -977,11 +977,14 @@ fn plan_marker(
     let Some((area, pane)) = toggle else {
         return part.child(text);
     };
-    // `occlude` also hides the press from the pane, so it takes the focus here.
+    // `occlude` hides the press from the pane and its terminal, so it hands over the focus here.
     let pressed = area.clone();
     part.occlude()
         .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
-            pressed.update(cx, |a, acx| a.focus_pane(MAIN_WINDOW, pane, acx));
+            pressed.update(cx, |a, acx| {
+                a.focus_pane(MAIN_WINDOW, pane, acx);
+                a.focus_front(MAIN_WINDOW, acx);
+            });
         })
         .child(
             Button::new(SharedString::from(format!("plan-marker-{}", terminal.0)))
