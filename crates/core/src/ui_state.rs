@@ -350,6 +350,7 @@ impl PanelWidths {
             ("diff", DiffSidebarState::load(dirs).width),
             ("todo", SIDE_PANEL_DEFAULT_WIDTH),
             ("ghosts", SIDE_PANEL_DEFAULT_WIDTH),
+            ("plan", SIDE_PANEL_DEFAULT_WIDTH),
         ] {
             widths.entry(name.to_owned()).or_insert((width, width));
         }
@@ -643,7 +644,8 @@ mod tests {
                 ("tickets", 300.0),
                 ("diff", 360.0),
                 ("todo", 320.0),
-                ("ghosts", 320.0)
+                ("ghosts", 320.0),
+                ("plan", 320.0)
             ])
         );
         fs::create_dir_all(d.data_dir()).unwrap();
@@ -669,7 +671,8 @@ mod tests {
                     ("tickets", 640.0),
                     ("diff", diff),
                     ("todo", 320.0),
-                    ("ghosts", 320.0)
+                    ("ghosts", 320.0),
+                    ("plan", 320.0)
                 ]),
                 "version {version}"
             );

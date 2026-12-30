@@ -14,12 +14,13 @@ use crate::tokens::{HIT_TARGET, space, text};
 use crate::top_bar::{TOP_ITEMS, TopItem, label_of, moved, name_of, ordered, saved_order};
 
 /// Every panel with its name, in the order of the rows.
-const PANELS: [(Panel, &str); 5] = [
+const PANELS: [(Panel, &str); 6] = [
     (Panel::Sessions, "Session bar"),
     (Panel::Tickets, "Tickets"),
     (Panel::Diff, "Diff"),
     (Panel::Todo, "Todo"),
     (Panel::Ghosts, "Ghosts"),
+    (Panel::Plan, "Plan"),
 ];
 
 fn side_mut(sides: &mut PanelSides, panel: Panel) -> &mut Side {
@@ -29,6 +30,7 @@ fn side_mut(sides: &mut PanelSides, panel: Panel) -> &mut Side {
         Panel::Diff => &mut sides.diff,
         Panel::Todo => &mut sides.todo,
         Panel::Ghosts => &mut sides.ghosts,
+        Panel::Plan => &mut sides.plan,
         Panel::Settings => unreachable!("Settings has no side choice"),
     }
 }
