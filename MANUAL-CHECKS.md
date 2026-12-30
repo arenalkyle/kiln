@@ -739,6 +739,12 @@ In a throwaway repository on GitHub, with `gh` signed in and a card made for one
 2. The same at a PowerShell, `cmd` and bash prompt. macOS and Linux: also in zsh, which was not tried while building.
 3. In `vim`, `Ctrl+Left` moves by word and `Alt+Left` does not jump to the start of the line. `Alt+Shift+arrows` (macOS `Cmd+Alt+arrows`) still move between panes.
 
+## Delete to the start of the line
+
+1. On a Mac, in a live Claude Code prompt, type a line and press `Cmd+Backspace` with the cursor at the end. Pass: the text from the cursor back to the start of the line goes, the rest of the prompt stays, and Claude's prompt does not beep or show a stray character.
+2. On Windows and on Linux, the same prompt with `Ctrl+Shift+Backspace`. Pass: the same result. `Ctrl+Backspace` still deletes one word.
+3. At a PowerShell, `cmd`, bash and zsh prompt, `Ctrl+Backspace` still deletes a word; `Cmd+Backspace` sends nothing on macOS, and `Ctrl+Shift+Backspace` in a Windows or Linux shell deletes a word.
+
 ## 51.1 Claude accounts
 
 Needs the Accounts page of 51.2 and a second real Claude login.
