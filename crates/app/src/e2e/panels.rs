@@ -717,6 +717,28 @@ fn the_page_lays_itself_out_by_the_width_of_its_column() {
 }
 
 #[test]
+fn the_ticket_shortcuts_do_nothing_behind_a_full_page_settings() {
+    let mut h = Harness::sized("settings-shortcuts-behind", 600.0);
+    h.open_workspace();
+    h.enable_tickets();
+    set_tickets(&mut h, false);
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
+    h.settle();
+    let actions: [Box<dyn gpui::Action>; 2] = [
+        Box::new(crate::sidebar::FocusQuickCreate),
+        Box::new(crate::sidebar::FocusFilter),
+    ];
+    for action in actions {
+        h.update(|window, cx| window.dispatch_action(action, cx));
+        h.settle();
+    }
+    resize(&mut h, 1400.0, 700.0);
+    assert_eq!(width_of(&h, Panel::Tickets), None);
+    h.finish();
+}
+
+#[test]
 fn the_unsaved_file_question_shows_over_a_full_page_settings() {
     let mut h = Harness::sized("settings-unsaved-file", 600.0);
     h.open_workspace();

@@ -213,7 +213,10 @@ impl AppView {
 
     /// Opens the sidebar (when collapsed) and focuses `target` in it.
     pub(super) fn focus_sidebar(&mut self, target: FocusTarget, cx: &mut Context<Self>) {
-        if self.screen != ScreenKind::Main || !self.settings.tickets_enabled {
+        if self.screen != ScreenKind::Main
+            || !self.settings.tickets_enabled
+            || self.settings_full_page(cx)
+        {
             return;
         }
         self.set_sidebar_collapsed(false, cx);
