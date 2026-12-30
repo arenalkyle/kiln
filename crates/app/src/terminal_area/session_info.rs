@@ -9,8 +9,6 @@ pub(super) fn of_this_run(s: &SessionRecord, own: u32) -> bool {
 }
 
 pub(super) struct State {
-    /// Warnings the user has marked "Seen".
-    pub(super) seen_warnings: Seen,
     /// Where a clicked notification reports its terminal.
     pub(super) clicked: flume::Sender<Option<TerminalId>>,
 }
@@ -26,10 +24,7 @@ impl State {
             }
         })
         .detach();
-        Self {
-            seen_warnings: Seen::new(OffsetDateTime::now_utc()),
-            clicked,
-        }
+        Self { clicked }
     }
 }
 
@@ -83,32 +78,9 @@ impl TerminalArea {
         ))
     }
 
-    /// The warnings of `session` not marked "Seen", newest first.
-    pub fn unseen_warnings(&self, session: &str) -> Vec<&Warning> {
-        self.digests.get(session).map_or_else(Vec::new, |d| {
-            let unseen = d
-                .warnings
-                .iter()
-                .filter(|w| self.info.seen_warnings.unseen(w));
-            crate::warnings_model::merged(unseen.collect())
-        })
-    }
-
-    pub fn mark_warning_seen(&mut self, id: &str, cx: &mut Context<Self>) {
-        let all = self.digests.values().flat_map(|d| &d.warnings);
-        self.info.seen_warnings.mark_row(id, all);
-        cx.notify();
-    }
-
     /// Every live Session's digest, as of the last poll.
     pub fn digests(&self) -> &HashMap<String, Digest> {
         &self.digests
-    }
-
-    /// Shows `message` in the notice line.
-    pub fn set_notice(&mut self, message: String, cx: &mut Context<Self>) {
-        self.notice = Some(message);
-        cx.notify();
     }
 
     /// A chip was clicked: select its Session's tab.
@@ -199,10 +171,6 @@ impl TerminalArea {
         self.workspace_key = workspace_key_of(&ws);
         self.context = Some((ws, settings));
         self.name_accounts();
-    }
-
-    pub fn notice(&self) -> Option<&str> {
-        self.notice.as_deref()
     }
 
     pub fn view(&self, id: TerminalId) -> Option<&Entity<TerminalView>> {

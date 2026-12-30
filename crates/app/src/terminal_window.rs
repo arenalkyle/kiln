@@ -125,7 +125,6 @@ struct Snap {
     focused_window: bool,
     /// The pane and zone a dragged tab would land in.
     drop: Option<(PaneId, DropZone)>,
-    notice: Option<String>,
 }
 
 pub struct TerminalWindow {
@@ -163,11 +162,12 @@ impl TerminalWindow {
         subs.push(
             cx.observe_window_activation(window, move |this, window, cx| {
                 let active = window.is_window_active();
-                this.area.update(cx, |a, _| {
+                this.area.update(cx, |a, cx| {
                     a.set_window_active(this.id, active);
                     if active {
                         a.window_activated(this.id);
                     }
+                    a.window_switched(cx);
                 });
             }),
         );
@@ -459,7 +459,6 @@ impl TerminalWindow {
                 .drop_preview()
                 .filter(|(w, ..)| *w == self.id && cx.has_active_drag())
                 .map(|(_, pane, zone)| (pane, zone)),
-            notice: a.notice().map(str::to_string),
             layout,
             views,
             docs,
@@ -1165,19 +1164,6 @@ impl Render for TerminalWindow {
             )
             .child(status)
             .children(under_button);
-        if let Some(n) = &snap.notice {
-            col = col.child(
-                div()
-                    .flex_none()
-                    .px(space::SM)
-                    .py(space::XS)
-                    .text_size(text::SMALL)
-                    .text_color(cx.theme().muted_foreground)
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(n.clone()),
-            );
-        }
         let boxed = self
             .quick_open
             .as_ref()

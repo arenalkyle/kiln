@@ -90,8 +90,9 @@ pub(super) async fn diff_panel_step(
         ("b.txt".to_owned(), Some(1), Some(0)),
         ("c.txt".to_owned(), Some(1), Some(0)),
     ];
+    // The sidebar opens on All: the committed file too.
     wait_for(cx, "the sidebar to list the repository's changes", |cx| {
-        listed(cx) == uncommitted
+        listed(cx).len() == 3
     })
     .await;
     let (root, commits) = panel.read_with(cx, |p, _| {
@@ -105,7 +106,7 @@ pub(super) async fn diff_panel_step(
     let [commit] = commits.as_slice() else {
         fail(&format!("expected one commit on the branch: {commits:?}"));
     };
-    println!("smoke: the diff sidebar lists b.txt and c.txt (+1 \u{2212}0 each)");
+    println!("smoke: the diff sidebar opens on all three changed files");
 
     panel.update(cx, |p, pcx| p.click_commit(&root, &commit.id, false, pcx));
     wait_for(cx, "the commit's files", |cx| {

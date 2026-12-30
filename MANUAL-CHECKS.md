@@ -124,6 +124,8 @@ Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` and `KILN_DATA_DIR` pointing 
 17. **`/clear`.** Run `/clear`. Pass: the screen is redrawn cleanly and no shell text appears.
 18. **Resume.** Exit, run `claude --resume` and pick the long conversation. Pass: its history is in the scrollback, without shell lines. Exit again.
 19. **Ctrl+C twice.** Exit Claude with Ctrl+C twice. Pass: the shell's earlier lines and history are back, the resume hint and the prompt stand below them, and a command answers on the row under it.
+20. **Claude's keys.** In a long `claude` conversation press Ctrl+O. Pass: the unfolded transcript opens; Ctrl+O again closes it. Scroll up and press Ctrl+O. Pass: the view goes to the bottom with the transcript open. Scroll up and press Ctrl+U. Pass: the view stays.
+21. **Alt+Enter and Ctrl+Enter.** In `claude`, type, press Alt+Enter, type: two lines, nothing sent. While Claude works, queue a message with Enter and press Ctrl+Enter. Pass: the queued message is sent right away. In a shell Ctrl+Enter runs the line.
 
 ### 4.1 Results
 
@@ -511,7 +513,7 @@ Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a C
 3. **Title bar right click (Windows).** Right-click the empty title bar. Pass: only Kiln's bar list shows, not the system menu over it.
 ## 17.2 Diff sidebar
 
-1. With `claude` or a shell working in two repositories, open **Diff**. Pass: one group per repository; a change made in either shows within a few seconds.
+1. Have `claude` edit files in two repositories, and change a third from a shell tab. Open **Diff** with the `claude` terminal focused. Pass: one group for each of the two, none for the third; a further change in either shows within a few seconds.
 2. Click a file, then click it again. Pass: it unfolds in place, the sidebar widens, and it folds back.
 3. On a branch with several commits, click one, then shift-click another. Pass: the range is highlighted and the files match it.
 4. On a branch with an open pull request (and `gh` signed in). Pass: the commit list is measured against the pull request's base.
@@ -568,6 +570,8 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 - [ ] **Click.** Click a notification with Kiln behind another window, and again with it minimised. Pass (Windows, Linux): Kiln comes forward on that Session. macOS: Kiln comes forward. On Windows and Wayland the taskbar may only flash.
 - [ ] **Switches.** Turn each Settings switch off. Pass: that kind stops.
 - [ ] **macOS.** Pass: macOS asks or lists Kiln under Notifications, and a notification appears from the installed `Kiln.app`.
+- [ ] **Hide form and another window.** On a warning's pop-up open "Don't show this again", type in the pattern, then switch to another program and back by keyboard. Note whether the form is still open with what you typed and where the keyboard is; pass: the pop-up has not left while the form is open.
+- [ ] **Inbox tab drawing.** Open the card panel's **Inbox** tab with a warning, a long error and a limit, in both themes and in a narrow window. Pass: each entry's text is readable to its end, nothing overlaps, and **Seen** and **Mark all seen** can be pressed.
 
 ## Sounds and the idle alert
 
@@ -738,6 +742,12 @@ In a throwaway repository on GitHub, with `gh` signed in and a card made for one
 1. In Claude, type two lines (`Shift+Enter` between them). `Alt+Left` and `Alt+Right` (macOS `Cmd+Left`, `Cmd+Right`) go to the start and end of the line the cursor is on; `Ctrl+Left` and `Ctrl+Right` (macOS `Option`) move by word.
 2. The same at a PowerShell, `cmd` and bash prompt. macOS and Linux: also in zsh, which was not tried while building.
 3. In `vim`, `Ctrl+Left` moves by word and `Alt+Left` does not jump to the start of the line. `Alt+Shift+arrows` (macOS `Cmd+Alt+arrows`) still move between panes.
+
+## Delete to the start of the line
+
+1. On a Mac, in a live Claude Code prompt, type a line and press `Cmd+Backspace` with the cursor at the end. Pass: the text from the cursor back to the start of the line goes, the rest of the prompt stays, and Claude's prompt does not beep or show a stray character.
+2. On Windows and on Linux, the same prompt with `Ctrl+Shift+Backspace`. Pass: the same result. `Ctrl+Backspace` still deletes one word.
+3. At a PowerShell, `cmd`, bash and zsh prompt, `Ctrl+Backspace` still deletes a word; `Cmd+Backspace` sends nothing on macOS, and `Ctrl+Shift+Backspace` in a Windows or Linux shell deletes a word.
 
 ## 51.1 Claude accounts
 

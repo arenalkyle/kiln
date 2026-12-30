@@ -324,7 +324,7 @@ impl Ticker {
                         Binding::Ticket(ticket) => a.open_ticket(ticket, acx),
                         Binding::External { id, url } => {
                             if let Err(e) = a.open_external_stub(id, url) {
-                                a.set_notice(format!("Stub: {e}"), acx);
+                                a.set_error(format!("Stub: {e}"), acx);
                             }
                         }
                         Binding::Scratch => {}
@@ -333,14 +333,14 @@ impl Ticker {
                         if let Some(path) = &html
                             && let Err(e) = a.open_file(path, acx)
                         {
-                            a.set_notice(format!("Working Doc: {e}"), acx);
+                            a.set_error(format!("Working Doc: {e}"), acx);
                         }
                     }
                     Place::Doc => {
                         if let Some(target) = doc_target(&binding)
                             && let Err(e) = a.open_working_doc(window_id, &target, true, acx)
                         {
-                            a.set_notice(format!("Working Doc: {e}"), acx);
+                            a.set_error(format!("Working Doc: {e}"), acx);
                         }
                     }
                     Place::Link | Place::Running => {}

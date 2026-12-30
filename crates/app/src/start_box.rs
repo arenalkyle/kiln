@@ -452,7 +452,7 @@ impl StartBox {
         {
             let message = "That account's folder is inside your own login's folder.";
             self.area
-                .update(cx, |a, cx| a.set_notice(message.into(), cx));
+                .update(cx, |a, cx| a.set_error(message.into(), cx));
             return;
         }
         let started = match self.first_of(account.as_deref(), cx) {
@@ -474,7 +474,7 @@ impl StartBox {
             }
             Err(e) => {
                 let message = format!("Could not sign in: {e}");
-                self.area.update(cx, |a, cx| a.set_notice(message, cx));
+                self.area.update(cx, |a, cx| a.set_error(message, cx));
             }
         }
         cx.notify();

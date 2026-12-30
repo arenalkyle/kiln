@@ -29,12 +29,15 @@ pub struct Commit {
 /// What a repository shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Selection {
-    #[default]
     Uncommitted,
     /// Every listed commit plus the uncommitted changes.
+    #[default]
     All,
     /// The commits from `oldest` to `newest` of the list, both included.
-    Commits { newest: String, oldest: String },
+    Commits {
+        newest: String,
+        oldest: String,
+    },
 }
 
 /// The two ends of a diff: commit or tree IDs.

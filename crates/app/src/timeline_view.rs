@@ -436,7 +436,7 @@ impl TimelineView {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.area.update(cx, |a, acx| {
                             if let Err(e) = a.open_file(&path, acx) {
-                                a.set_notice(e, acx);
+                                a.set_error(e, acx);
                             }
                         });
                     })),

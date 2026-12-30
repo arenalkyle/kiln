@@ -145,6 +145,9 @@ impl SettingsView {
                 s.first_account_colour
                     .clone_from(&disk.first_account_colour);
                 s.first_account_removed = disk.first_account_removed;
+                s.hidden_warnings = disk
+                    .hidden_warnings
+                    .with_changes(&self.settings.hidden_warnings, &s.hidden_warnings);
             }
             match s.save_to(&self.dirs) {
                 Ok(()) => {

@@ -227,7 +227,7 @@ pub(crate) fn resolve(raw: &str, base: &str) -> String {
     normalize_path(raw, "", base)
 }
 
-fn folder_change(words: &[String]) -> Option<&str> {
+pub(crate) fn folder_change(words: &[String]) -> Option<&str> {
     let name = words.first()?.to_ascii_lowercase();
     if ![
         "cd",
@@ -536,6 +536,7 @@ impl DigestTracker {
             let Some(found) = warnings::destructive(&parts, i, &dir, shell) else {
                 continue;
             };
+            let words = found.words_for(command);
             let open =
                 (state == WarningState::Asked).then(|| (key.clone(), format!("{tool}\0{input}")));
             self.warnings.push(Noted {
@@ -546,6 +547,7 @@ impl DigestTracker {
                     subagent: h.subagent,
                     kind: WarningKind::Destructive(found.kind),
                     command: found.command,
+                    words,
                     state,
                 },
                 affected: found.affected,

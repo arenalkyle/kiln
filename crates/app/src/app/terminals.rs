@@ -3,6 +3,7 @@ use kiln_core::windows::MAIN_WINDOW;
 
 use super::AppView;
 use crate::background;
+use crate::cards_model::PanelTarget;
 use crate::restore_bar::RestoreBar;
 use crate::session_bar::SessionBar;
 use crate::terminal_area::{AreaEvent, TerminalArea};
@@ -73,6 +74,10 @@ impl AppView {
         if matches!(ev, AreaEvent::ShowDiff) {
             self.set_diff_panel_collapsed(false, cx);
         }
+        if let AreaEvent::HideWarnings(choice) = ev {
+            let choice = choice.clone();
+            self.change_settings(|s| choice.add_to(&mut s.hidden_warnings), window, cx);
+        }
         if let AreaEvent::BarChoice(entry) = ev {
             self.choose_bar_entry(entry.clone(), window, cx);
         }
@@ -101,6 +106,9 @@ impl AppView {
         match (ev, panel) {
             (AreaEvent::ShowCard(id), Some(panel)) => {
                 panel.update(cx, |p, cx| p.show_card(id.clone(), cx));
+            }
+            (AreaEvent::ShowInbox, Some(panel)) => {
+                panel.update(cx, |p, cx| p.show(PanelTarget::Inbox, None, cx));
             }
             (AreaEvent::ShowSessionCard(session), Some(panel)) => {
                 panel.update(cx, |p, cx| p.show_asked(session.clone(), cx));

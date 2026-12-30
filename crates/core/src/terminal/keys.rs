@@ -90,6 +90,22 @@ pub fn line_key(key: &str, mods: KeyMods, cmd: bool, ctx: KeyContext) -> Option<
     (word && (ctx.mac || zsh)).then(|| vec![0x1b, if back { b'b' } else { b'f' }])
 }
 
+/// Delete from the cursor to the start of the line in Claude's prompt, which reads Ctrl+U for it:
+/// Cmd+Backspace on macOS, Ctrl+Shift+Backspace elsewhere. Ctrl+Backspace still deletes a word,
+/// and shells keep what they get today.
+pub fn delete_line_key(key: &str, mods: KeyMods, cmd: bool, ctx: KeyContext) -> Option<Vec<u8>> {
+    if key != "backspace" || !ctx.claude {
+        return None;
+    }
+    let KeyMods { ctrl, alt, shift } = mods;
+    let delete = if ctx.mac {
+        cmd && !ctrl && !alt && !shift
+    } else {
+        ctrl && shift && !cmd && !alt
+    };
+    delete.then(|| vec![0x15])
+}
+
 /// Whether a key press is left to the platform's text input, which delivers its text once, after
 /// dead keys, AltGr and an IME have had their say. Sending it from the key press as well would
 /// type it twice, and keeping it from the platform would break a dead key.
@@ -123,6 +139,8 @@ pub fn types_text(
 ///   keeps getting a plain Enter.
 /// - Ctrl+Backspace deletes a word. On Windows `^H` does that; elsewhere Claude Code and shells
 ///   read `^H` as Backspace, so they get Alt+Backspace. Full-screen programs keep `^H`.
+/// - Claude Code: Ctrl+Enter sends what is queued. It sends `ESC[13;5u`; a shell keeps getting a
+///   plain Enter.
 pub fn encode_terminal_key(
     key: &str,
     key_char: Option<&str>,
@@ -133,10 +151,19 @@ pub fn encode_terminal_key(
     if ctx.claude && key == "enter" && mods.shift && plain {
         return Some(b"\n".to_vec());
     }
+    if ctx.claude && key == "enter" && mods.ctrl && !mods.alt && !mods.shift {
+        return Some(b"\x1b[13;5u".to_vec());
+    }
     if key == "backspace" && mods.ctrl && !ctx.windows && (ctx.claude || !ctx.alt_screen) {
         return Some(vec![0x1b, 0x7f]);
     }
     encode_key(key, key_char, mods, ctx.app_cursor)
+}
+
+/// For a Ctrl key sent to Claude Code from a scrolled-up view: whether the view goes to the
+/// bottom, where what the key opens or changes is. `None` for any other key, AltGr included.
+pub fn ctrl_key_shows_bottom(key: &str, mods: KeyMods) -> Option<bool> {
+    (mods.ctrl && !mods.alt).then_some(matches!(key, "b" | "g" | "o" | "r" | "t" | "x"))
 }
 
 /// A key that works the clipboard instead of reaching the program.
@@ -216,6 +243,7 @@ pub fn encode_key(
         }
     };
     let out = match key {
+        "enter" if mods.alt && !mods.ctrl => b"\x1b\r".to_vec(),
         "enter" => b"\r".to_vec(),
         "backspace" => {
             if mods.ctrl {
@@ -356,6 +384,39 @@ mod tests {
     }
 
     #[test]
+    fn enter_alt_enter_and_ctrl_enter_differ() {
+        let enter = |mods, claude| {
+            let ctx = KeyContext {
+                claude,
+                ..KeyContext::default()
+            };
+            encode_terminal_key("enter", None, mods, ctx).unwrap()
+        };
+        let ctrl = KeyMods { ctrl: true, ..NONE };
+        let alt = KeyMods { alt: true, ..NONE };
+        for claude in [true, false] {
+            assert_eq!(enter(NONE, claude), b"\r");
+            assert_eq!(enter(alt, claude), b"\x1b\r");
+        }
+        assert_eq!(enter(ctrl, true), b"\x1b[13;5u");
+        assert_eq!(enter(ctrl, false), b"\r", "a shell as before");
+    }
+
+    #[test]
+    fn only_some_ctrl_keys_show_the_bottom() {
+        let ctrl = KeyMods { ctrl: true, ..NONE };
+        for key in ["b", "g", "o", "r", "t", "x"] {
+            assert_eq!(ctrl_key_shows_bottom(key, ctrl), Some(true), "{key}");
+            assert_eq!(ctrl_key_shows_bottom(key, NONE), None, "{key}");
+        }
+        for key in ["u", "a", "enter", "backspace", "left"] {
+            assert_eq!(ctrl_key_shows_bottom(key, ctrl), Some(false), "{key}");
+        }
+        let alt_gr = KeyMods { alt: true, ..ctrl };
+        assert_eq!(ctrl_key_shows_bottom("o", alt_gr), None);
+    }
+
+    #[test]
     fn ctrl_backspace_deletes_a_word_on_every_platform() {
         let send = |windows, claude, alt_screen| {
             let ctx = KeyContext {
@@ -370,6 +431,51 @@ mod tests {
         assert_eq!(send(false, false, false), [0x1b, 0x7f]);
         assert_eq!(send(false, true, true), [0x1b, 0x7f]);
         assert_eq!(send(false, false, true), [0x08], "an editor keeps ^H");
+    }
+
+    #[test]
+    fn delete_to_line_start_is_ctrl_u_in_claude_only() {
+        let send = |mac, cmd, mods, claude| {
+            let ctx = KeyContext {
+                mac,
+                claude,
+                ..KeyContext::default()
+            };
+            delete_line_key("backspace", mods, cmd, ctx)
+        };
+        assert_eq!(send(true, true, NONE, true), Some(vec![0x15]));
+        assert_eq!(send(false, false, CTRL_SHIFT, true), Some(vec![0x15]));
+        assert_eq!(
+            send(false, false, CTRL, true),
+            None,
+            "Ctrl+Backspace is a word"
+        );
+        assert_eq!(
+            send(true, true, NONE, false),
+            None,
+            "a shell keeps Cmd+Backspace"
+        );
+        assert_eq!(send(false, false, CTRL_SHIFT, false), None);
+        assert_eq!(send(true, true, CTRL, true), None);
+        assert_eq!(
+            send(false, true, CTRL_SHIFT, true),
+            None,
+            "Win or Super is not Cmd"
+        );
+    }
+
+    #[test]
+    fn ctrl_backspace_keeps_its_bytes_on_windows_and_linux() {
+        let send = |windows| {
+            let ctx = KeyContext {
+                windows,
+                claude: true,
+                ..KeyContext::default()
+            };
+            encode_terminal_key("backspace", None, CTRL, ctx).unwrap()
+        };
+        assert_eq!(send(true), [0x08]);
+        assert_eq!(send(false), [0x1b, 0x7f]);
     }
 
     #[test]

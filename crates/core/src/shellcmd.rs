@@ -38,6 +38,13 @@ pub struct Part {
     pub negated: bool,
     /// Run under `timeout`, which may kill it without a word.
     pub timed: bool,
+    /// Standard input is a pipe, its own or that of a group or loop it is in.
+    pub piped: bool,
+    /// A substitution in it, or in a part before it, holds a pipe.
+    pub substituted_pipe: bool,
+    /// Its words may not tell what it acts on: not all of them are [`simple`], or a bracket
+    /// or block cuts it.
+    pub unclear: bool,
     /// The bodies of the heredocs fed to it.
     pub heredoc: String,
 }
@@ -49,6 +56,10 @@ pub fn parts(command: &str, shell: Shell) -> Vec<Part> {
         unwrap(&mut part);
         match inner_script(&part.words).or_else(|| fed_script(&part)) {
             Some((script, inner_shell)) => {
+                // `cmd` and PowerShell join their words, which loses the quoting around them.
+                let joined = inner_shell == Shell::PowerShell
+                    && part.words.iter().any(|w| w.contains(char::is_whitespace))
+                    && part.words.last() != Some(&script);
                 let mut inner = split(&script, inner_shell);
                 for p in &mut inner {
                     unwrap(p);
@@ -57,6 +68,9 @@ pub fn parts(command: &str, shell: Shell) -> Vec<Part> {
                     p.merged |= part.merged;
                     p.negated |= part.negated;
                     p.timed |= part.timed;
+                    p.piped |= part.piped;
+                    p.substituted_pipe |= part.substituted_pipe;
+                    p.unclear |= part.unclear || joined;
                 }
                 if let Some(last) = inner.last_mut() {
                     last.next = part.next;
@@ -174,45 +188,127 @@ fn unwrap(part: &mut Part) {
     words.drain(..i.min(words.len()));
 }
 
-struct Splitter {
+/// Whether a word, as written, is what the program gets: plain text, quoted only around text
+/// the shell takes as it stands, or an absolute or `~/` path with unquoted wildcards.
+fn simple(word: &[char], shell: Shell) -> bool {
+    let posix = shell == Shell::Posix;
+    let special = |c: char| "~*?[]{}()<>|&;,!#@%^$`".contains(c) || posix && c == '\\';
+    if !word.iter().any(|c| matches!(c, '\'' | '"')) {
+        // A leading `~` is the home folder.
+        let home =
+            matches!(word, ['~'] | ['~', '/', ..]) || !posix && word.starts_with(&['~', '\\']);
+        let drive = matches!(word, [d, ':', '/' | '\\', ..] if d.is_ascii_alphabetic());
+        let absolute = home
+            || word.first() == Some(&'/')
+            || !posix && (drive || word.starts_with(&['\\', '\\']));
+        return word[usize::from(home)..]
+            .iter()
+            .all(|&c| !special(c) || absolute && "*?[]".contains(c));
+    }
+    let mut quote = None;
+    for (i, &c) in word.iter().enumerate() {
+        if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '\'' | '"') {
+            // PowerShell reads a doubled quote as the quote itself.
+            if !posix && i > 0 && word[i - 1] == c {
+                return false;
+            }
+            quote = Some(c);
+        } else if special(c) {
+            return false;
+        }
+    }
+    quote.is_none()
+}
+
+struct Splitter<'a> {
+    chars: &'a [char],
+    shell: Shell,
+    /// Where the character being read is, and where the word being read starts.
+    at: usize,
+    start: usize,
     parts: Vec<Part>,
     part: Part,
     word: String,
     in_word: bool,
     /// The next word is a redirect target.
     target: bool,
+    /// A pipe leads to the part being read.
+    after_pipe: bool,
+    /// A substitution read so far holds a pipe.
+    substituted_pipe: bool,
+    /// For each open bracket, and each open loop or branch: whether a pipe feeds it.
+    groups: Vec<bool>,
+    blocks: Vec<bool>,
 }
 
-impl Splitter {
+impl Splitter<'_> {
+    fn begin_word(&mut self) {
+        if !self.in_word {
+            self.start = self.at;
+            self.in_word = true;
+        }
+    }
+
     fn push(&mut self, c: char) {
+        self.begin_word();
         self.word.push(c);
-        self.in_word = true;
     }
 
     fn end_word(&mut self) {
         if std::mem::take(&mut self.in_word) {
             let word = std::mem::take(&mut self.word);
             if !std::mem::take(&mut self.target) {
+                let written = &self.chars[self.start..self.at];
+                self.part.unclear |= !simple(written, self.shell);
                 self.part.words.push(word);
             }
         }
     }
 
+    fn piped(&self) -> bool {
+        self.after_pipe || self.groups.last() == Some(&true) || self.blocks.last() == Some(&true)
+    }
+
     fn end_part(&mut self, op: Option<Op>) {
         self.end_word();
         self.target = false;
+        let piped = self.piped();
         let mut part = std::mem::take(&mut self.part);
         if part.words.is_empty() {
             if let (Some(last), Some(op)) = (self.parts.last_mut(), op)
                 && op != Op::Seq
             {
                 last.next = Some(op);
+                self.after_pipe = op == Op::Pipe;
             }
             return;
         }
         part.next = op;
+        part.piped |= piped;
+        part.substituted_pipe |= self.substituted_pipe;
+        self.after_pipe = op == Some(Op::Pipe);
+        let keyword = part
+            .words
+            .iter()
+            .find(|w| !matches!(w.as_str(), "do" | "then" | "else" | "!"));
+        match keyword.map(String::as_str) {
+            Some("for" | "while" | "until" | "if" | "case") => self.blocks.push(part.piped),
+            Some("done" | "fi" | "esac") => {
+                self.blocks.pop();
+            }
+            _ => {}
+        }
         self.parts.push(part);
     }
+}
+
+/// Whether `chars[i]` is a `|` that is not half of `||`.
+fn lone_pipe(chars: &[char], i: usize) -> bool {
+    chars[i] == '|'
+        && chars.get(i + 1) != Some(&'|')
+        && i.checked_sub(1).is_none_or(|p| chars[p] != '|')
 }
 
 fn split(command: &str, shell: Shell) -> Vec<Part> {
@@ -220,16 +316,25 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
     let at = |i: usize| chars.get(i).copied();
     let escape = if shell == Shell::Posix { '\\' } else { '`' };
     let mut s = Splitter {
+        chars: &chars,
+        shell,
+        at: 0,
+        start: 0,
         parts: Vec::new(),
         part: Part::default(),
         word: String::new(),
         in_word: false,
         target: false,
+        after_pipe: false,
+        substituted_pipe: false,
+        groups: Vec::new(),
+        blocks: Vec::new(),
     };
     let mut heredocs: Vec<(String, usize)> = Vec::new();
     let mut depth = 0u32;
     let mut i = 0;
     while let Some(c) = at(i) {
+        s.at = i;
         i += 1;
         if c == escape {
             match at(i) {
@@ -264,11 +369,18 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
         }
         match c {
             '\'' | '"' => {
-                s.in_word = true;
+                s.begin_word();
+                // Double quotes run the substitutions in them.
+                let mut substitutes = false;
                 while let Some(q) = at(i) {
                     i += 1;
                     if q == c {
                         break;
+                    }
+                    if c == '"' {
+                        substitutes |=
+                            (q == '$' && at(i) == Some('(')) || (q == '`' && shell == Shell::Posix);
+                        s.substituted_pipe |= substitutes && lone_pipe(&chars, i - 1);
                     }
                     if q == escape && c == '"' && matches!(at(i), Some('"' | '\\' | '$' | '`')) {
                         s.push(chars[i]);
@@ -288,7 +400,10 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
                 depth -= 1;
                 s.push(c);
             }
-            _ if depth > 0 => s.push(c),
+            _ if depth > 0 => {
+                s.substituted_pipe |= lone_pipe(&chars, i - 1);
+                s.push(c);
+            }
             '$' if shell == Shell::PowerShell && at(i) == Some('{') => {
                 s.push(c);
                 while let Some(q) = at(i) {
@@ -299,9 +414,21 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
                     }
                 }
             }
-            '{' | '}' if shell == Shell::PowerShell => s.end_part(Some(Op::Seq)),
-            '{' | '}' if !s.in_word && at(i).is_none_or(|n| " \t\r\n;&|<>)".contains(n)) => {
+            '{' | '}'
+                if shell == Shell::PowerShell
+                    || !s.in_word && at(i).is_none_or(|n| " \t\r\n;&|<>)".contains(n)) =>
+            {
+                // `% {` after a pipe: the block is fed as its command is.
+                let piped = s.piped();
+                // The block cuts the command short of the words after it.
+                let posix = shell == Shell::Posix;
+                s.part.unclear |= (c == '{' || posix) && (s.in_word || !s.part.words.is_empty());
                 s.end_part(Some(Op::Seq));
+                if c == '{' {
+                    s.groups.push(piped);
+                } else {
+                    s.groups.pop();
+                }
             }
             '#' if !s.in_word => {
                 while at(i).is_some_and(|c| c != '\n') {
@@ -309,7 +436,17 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
                 }
             }
             ' ' | '\t' | '\r' => s.end_word(),
-            '(' | ')' => s.end_word(),
+            '(' => {
+                s.end_word();
+                s.part.unclear = true;
+                s.groups.push(s.piped());
+            }
+            ')' => {
+                s.end_word();
+                s.part.unclear = true;
+                s.part.piped |= s.piped();
+                s.groups.pop();
+            }
             '\n' => {
                 s.end_part(Some(Op::Seq));
                 for (end, owner) in heredocs.drain(..) {
@@ -396,6 +533,10 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
                     s.part.redirected |= to_stderr;
                     s.part.merged |= fd.as_deref() == Some("2");
                 } else {
+                    // `>|` writes over a file; it is not a pipe.
+                    if at(i) == Some('|') {
+                        i += 1;
+                    }
                     s.part.redirected |= fd.as_deref().is_none_or(|fd| fd == "1");
                     s.part.stderr_lost |= fd.as_deref() == Some("2");
                     s.target = true;
@@ -404,6 +545,7 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
             c => s.push(c),
         }
     }
+    s.at = chars.len();
     s.end_part(None);
     s.parts
 }

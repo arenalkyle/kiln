@@ -44,6 +44,7 @@ mod copy;
 mod drafts;
 mod evidence;
 mod export;
+mod inbox;
 mod list;
 mod panel_view;
 mod pr;
@@ -174,6 +175,7 @@ pub struct CardsPanel {
     /// The text of Script cards, read off the UI thread.
     scripts: HashMap<String, Result<Vec<Step>, String>>,
     drafts: drafts::State,
+    hiding: Option<inbox::Hiding>,
     /// What each proposal card shows, with the card's `meta` it was read from.
     previews: HashMap<String, (serde_json::Value, Preview)>,
     /// The preview of each card whose end was on screen.
@@ -222,6 +224,7 @@ impl CardsPanel {
             lost: Vec::new(),
             scripts: HashMap::new(),
             drafts: drafts::State::default(),
+            hiding: None,
             previews: HashMap::new(),
             seen: HashMap::new(),
             scrolls: HashMap::new(),

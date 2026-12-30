@@ -183,6 +183,7 @@ impl SettingsView {
         }
         Self::watch_search(&view.search, cx);
         view.add_prefix_rows(window, cx);
+        view.add_pattern_rows(window, cx);
         view.measure_baseline(cx);
         view.watch_rows(window, cx);
         Self::watch_phone(cx);

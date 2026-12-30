@@ -212,6 +212,7 @@ impl AppView {
                 a.set_cwd(root);
                 a.set_context(ws, settings);
             });
+            area.update(cx, |a, acx| a.clear_hidden(acx));
         }
     }
 
@@ -275,7 +276,7 @@ impl AppView {
             Err(e) => {
                 if let Some(area) = &self.terminals {
                     let message = format!("Could not save settings: {e}");
-                    area.update(cx, |a, cx| a.set_notice(message, cx));
+                    area.update(cx, |a, cx| a.set_error(message, cx));
                 }
             }
         }
@@ -324,7 +325,7 @@ impl AppView {
                 this.writes.finish(id);
                 if let (Err(e), Some(area)) = (saved, &this.terminals) {
                     let message = format!("Could not save the folder: {e}");
-                    area.update(cx, |a, cx| a.set_notice(message, cx));
+                    area.update(cx, |a, cx| a.set_error(message, cx));
                 }
             });
         })
@@ -352,7 +353,7 @@ impl AppView {
                 this.writes.finish(id);
                 if let (Err(e), Some(area)) = (saved, &this.terminals) {
                     let message = format!("Could not save the mute setting: {e}");
-                    area.update(cx, |a, cx| a.set_notice(message, cx));
+                    area.update(cx, |a, cx| a.set_error(message, cx));
                 }
             });
         })

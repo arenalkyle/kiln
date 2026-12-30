@@ -13,6 +13,7 @@ use kiln_core::clock::{self, Clock};
 use kiln_core::digest::{Digest, DigestCache, DigestTracker};
 use kiln_core::events::{Entry, HookKind, Record, format_ts, read_log};
 use kiln_core::live::{LiveCard, changed_files};
+use kiln_core::patterns::HiddenWarnings;
 use kiln_core::session::{Binding, SessionRecord, short_id};
 use kiln_core::usage::UsageStore;
 use kiln_core::warnings::Warning;
@@ -328,7 +329,17 @@ fn warning_text(w: &Warning) -> String {
     w.text(|other| short_id(other).to_owned())
 }
 
-fn warning_json(w: &Warning) -> Result<Value> {
+/// Its line, saying when the user chose not to be shown it.
+fn warning_line(w: &Warning, hidden: &HiddenWarnings) -> String {
+    let mark = if hidden.hides(&w.words) {
+        " (hidden)"
+    } else {
+        ""
+    };
+    format!("{}{mark}", warning_text(w))
+}
+
+fn warning_json(w: &Warning, hidden: &HiddenWarnings) -> Result<Value> {
     Ok(json!({
         "id": w.id,
         "at": stamp(w.ts)?,
@@ -338,6 +349,7 @@ fn warning_json(w: &Warning) -> Result<Value> {
         "other_session": w.kind.other(),
         "path": w.kind.path(),
         "subagent": w.subagent,
+        "hidden": hidden.hides(&w.words),
         "text": warning_text(w),
     }))
 }
@@ -368,7 +380,7 @@ fn warnings(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
         let items = digest
             .warnings
             .iter()
-            .map(warning_json)
+            .map(|w| warning_json(w, &s.settings.hidden_warnings))
             .collect::<Result<Vec<_>>>()?;
         return print_json(&json!({ "session": record.id, "warnings": items }));
     }
@@ -376,12 +388,13 @@ fn warnings(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
         println!("no warnings");
     }
     for w in &digest.warnings {
-        println!("{}  {}", stamp(w.ts)?, warning_text(w));
+        let line = warning_line(w, &s.settings.hidden_warnings);
+        println!("{}  {line}", stamp(w.ts)?);
     }
     Ok(())
 }
 
-fn card_json(card: &LiveCard) -> Result<Value> {
+fn card_json(card: &LiveCard, hidden: &HiddenWarnings) -> Result<Value> {
     let live = &card.live;
     let mut out = serde_json::Map::new();
     let mut put = |key: &str, value: Value| {
@@ -453,7 +466,7 @@ fn card_json(card: &LiveCard) -> Result<Value> {
         let items = card
             .warnings
             .iter()
-            .map(warning_json)
+            .map(|w| warning_json(w, hidden))
             .collect::<Result<Vec<_>>>()?;
         put("warnings", json!(items));
     }
@@ -478,7 +491,7 @@ fn card(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
     let mut card = LiveCard::new(&record, &digest, changed);
     (card.clock, card.context_percentage) = clock_and_context(dirs, &record, now);
     if json {
-        return print_json(&card_json(&card)?);
+        return print_json(&card_json(&card, &s.settings.hidden_warnings)?);
     }
     let ticket = card.ticket.as_deref().unwrap_or("Scratch");
     println!(
@@ -497,7 +510,7 @@ fn card(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
         println!("permission: {} {}", p.tool, p.text);
     }
     for w in &card.warnings {
-        println!("warning: {}", warning_text(w));
+        println!("warning: {}", warning_line(w, &s.settings.hidden_warnings));
     }
     if let Some(asked) = &live.asked {
         println!("asked: {asked}");

@@ -261,13 +261,12 @@ impl TerminalArea {
     }
 
     /// Warns once per window that an account's 5-hour limit is nearly used up, after a poll: by
-    /// a desktop notification, or on the notice line when none is sent. With more than one
+    /// a desktop notification, or by a pop-up when none is sent; the inbox keeps it either way. With more than one
     /// account the warning names it.
     pub fn check_limit(&mut self, cx: &mut Context<Self>) {
         let now = OffsetDateTime::now_utc().unix_timestamp();
         let names = self.account_names().to_vec();
         let several = names.len() > 1;
-        let mut lines = Vec::new();
         for AccountName { id, name, .. } in names {
             let limits = self.usage().of(id.as_deref()).limits;
             let alert = self.notifications.limits.entry(id).or_default();
@@ -279,16 +278,16 @@ impl TerminalArea {
             if several {
                 title = format!("{name}: {title}");
             }
-            if self.may_notify() {
-                self.show_notice(None, title, body, false, cx);
-            } else if body.is_empty() {
-                lines.push(title);
+            let line = if body.is_empty() {
+                title.clone()
             } else {
-                lines.push(format!("{title}. {body}"));
+                format!("{title}. {body}")
+            };
+            let notify = self.may_notify();
+            if notify {
+                self.show_notice(None, title, body, false, cx);
             }
-        }
-        if !lines.is_empty() {
-            self.set_notice(lines.join(" \u{b7} "), cx);
+            self.set_limit(line, !notify, cx);
         }
     }
 

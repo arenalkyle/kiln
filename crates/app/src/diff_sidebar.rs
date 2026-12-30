@@ -1,6 +1,6 @@
-//! The diff sidebar (17.2): one group per repository the Sessions work in, a selector
-//! (Uncommitted, All, single commits or a shift-clicked range), the changed files, their changes
-//! unfolded in place, and Review when a reviewer is chosen. The data comes from the background
+//! The diff sidebar (17.2): one group per worktree the focused Session edited in, a selector
+//! (Uncommitted, All, single commits or a shift-clicked range), the changed files by folder, their
+//! changes unfolded in place, and Review when a reviewer is chosen. The data comes from the background
 //! poll ([`crate::diff_poll`]); this view only paints it. All rows are one virtualised list.
 
 use std::collections::{HashMap, HashSet};
@@ -56,6 +56,8 @@ pub enum Row {
     Commit(usize, usize),
     MoreCommits(usize),
     Clean(usize),
+    /// The folder of the files below it, named by the first of them.
+    Folder(usize, usize),
     File(usize, usize),
     /// A row of an unfolded file's patch.
     Diff(usize, usize, PatchRow, Option<(usize, usize)>),
@@ -71,10 +73,23 @@ pub enum DiffNote {
     More,
 }
 
+/// The folder of a file, by its path in the repository; empty at the top.
+fn folder_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// `path` as a row under `folder` names it.
+fn in_folder<'a>(path: &'a str, folder: &str) -> &'a str {
+    path.strip_prefix(folder)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(path)
+}
+
 /// The rows for `repos`.
 pub fn build_rows(
     repos: &[RepoView],
     unfolded: &HashSet<(PathBuf, String)>,
+    folded: &HashSet<(PathBuf, String)>,
     all_commits: &HashSet<PathBuf>,
     columns: Option<usize>,
     reviewed: impl Fn(&Path) -> bool,
@@ -98,9 +113,21 @@ pub fn build_rows(
         if repo.files.is_empty() {
             rows.push(Row::Clean(r));
         }
-        for (f, file) in repo.files.iter().enumerate() {
+        // By folder, the top-level files first; within one, the order of the paths stays.
+        let mut order: Vec<usize> = (0..repo.files.len()).collect();
+        order.sort_by_key(|&f| folder_of(&repo.files[f].change.path));
+        let mut group = "";
+        for f in order {
+            let path = &repo.files[f].change.path;
+            let folder = folder_of(path);
+            if folder != group {
+                group = folder;
+                rows.push(Row::Folder(r, f));
+            }
+            if !folder.is_empty() && folded.contains(&(repo.root.clone(), folder.to_owned())) {
+                continue;
+            }
             rows.push(Row::File(r, f));
-            let path = &file.change.path;
             if !unfolded.contains(&(repo.root.clone(), path.clone())) {
                 continue;
             }
@@ -244,11 +271,17 @@ pub struct DiffSidebar {
     generation: u64,
     polled_at: Instant,
     loaded: bool,
+    /// The terminal in front at the last poll.
+    focused: Option<kiln_core::terminal::TerminalId>,
+    /// Why `repos` is empty.
+    empty: &'static str,
     repos: Vec<RepoView>,
     rows: Vec<Row>,
     selections: HashMap<PathBuf, Selection>,
     anchors: HashMap<PathBuf, String>,
     unfolded: HashSet<(PathBuf, String)>,
+    /// The folded folders, by repository and path.
+    folded: HashSet<(PathBuf, String)>,
     all_commits: HashSet<PathBuf>,
     reviewing: Option<PathBuf>,
     /// What came of the last review of a repository; true for a failure.
@@ -288,11 +321,14 @@ impl DiffSidebar {
                 .checked_sub(CLOSED_EVERY)
                 .unwrap_or_else(Instant::now),
             loaded: false,
+            focused: None,
+            empty: "",
             repos: Vec::new(),
             rows: Vec::new(),
             selections: HashMap::new(),
             anchors: HashMap::new(),
             unfolded: HashSet::new(),
+            folded: HashSet::new(),
             all_commits: HashSet::new(),
             reviewing: None,
             notes: HashMap::new(),
@@ -320,7 +356,11 @@ impl DiffSidebar {
                     } else {
                         CLOSED_EVERY
                     };
-                    if this.state.is_some() && this.polled_at.elapsed() >= every {
+                    let focused = this.area.read(cx).active_terminal(MAIN_WINDOW);
+                    if this.visible && focused.is_some() && focused != this.focused {
+                        this.focused = focused;
+                        this.refresh(cx);
+                    } else if this.state.is_some() && this.polled_at.elapsed() >= every {
                         this.poll(cx);
                     }
                 });
@@ -392,6 +432,7 @@ impl DiffSidebar {
             terminals: area.service().clone(),
             ids: area.windows().terminal_ids(),
             sessions: area.sessions().to_vec(),
+            focused: area.active_terminal(MAIN_WINDOW),
             events_dir: self.dirs.events_dir(),
             reviews_file: self.dirs.reviews_file(),
             open: self.visible,
@@ -406,11 +447,13 @@ impl DiffSidebar {
                 .spawn(async move { diff_poll::poll(state, &input) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let empty = state.empty_text();
                 this.state = Some(state);
                 if let Some(repos) = repos
                     && generation == this.generation
                 {
-                    let changed = !this.loaded || this.repos != repos;
+                    let changed = !this.loaded || this.repos != repos || this.empty != empty;
+                    this.empty = empty;
                     this.loaded = true;
                     this.repos = repos;
                     this.ask_pr_bases(cx);
@@ -484,6 +527,7 @@ impl DiffSidebar {
         self.rows = build_rows(
             &self.repos,
             &self.unfolded,
+            &self.folded,
             &self.all_commits,
             columns,
             |root| notes.contains_key(root) || reviewing == Some(root),
@@ -626,6 +670,15 @@ impl DiffSidebar {
         }
         self.rebuild(cx);
         self.refresh(cx);
+    }
+
+    /// Folds or unfolds one folder of a repository.
+    pub fn toggle_folder(&mut self, root: &Path, folder: &str, cx: &mut Context<Self>) {
+        let key = (root.to_path_buf(), folder.to_owned());
+        if !self.folded.remove(&key) {
+            self.folded.insert(key);
+        }
+        self.rebuild(cx);
     }
 
     /// Shows one file of the selected range in a tab.
@@ -935,6 +988,35 @@ impl DiffSidebar {
                 };
                 base.text_color(muted).child(what).into_any_element()
             }
+            Row::Folder(r, f) => {
+                let repo = &self.repos[r];
+                let folder = folder_of(&repo.files[f].change.path).to_owned();
+                let open = !self.folded.contains(&(repo.root.clone(), folder.clone()));
+                let root = repo.root.clone();
+                let name = format!("{folder}/");
+                base.id(("folder", ix))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.list_hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_folder(&root, &folder, cx);
+                    }))
+                    .child(IconSwap::new(
+                        ("folder-chevron", ix),
+                        if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        },
+                    ))
+                    .child(
+                        grow()
+                            .text_color(muted)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(text::CAPTION)
+                            .child(name),
+                    )
+                    .into_any_element()
+            }
             Row::File(r, f) => {
                 let repo = &self.repos[r];
                 let change = &repo.files[f].change;
@@ -944,9 +1026,11 @@ impl DiffSidebar {
                     'R' => theme.warning,
                     _ => theme.foreground,
                 };
+                let folder = folder_of(&change.path);
+                let short = in_folder(&change.path, folder);
                 let name = match &change.old_path {
-                    Some(old) => format!("{old} \u{2192} {}", change.path),
-                    None => change.path.clone(),
+                    Some(old) => format!("{} \u{2192} {short}", in_folder(old, folder)),
+                    None => short.to_owned(),
                 };
                 let open = self
                     .unfolded
@@ -955,6 +1039,7 @@ impl DiffSidebar {
                 let (tab_root, tab_path) = (root.clone(), path.clone());
                 let also = self.also(repo, &change.path, cx);
                 base.id(("file", ix))
+                    .when(!folder.is_empty(), |d| d.pl(space::LG))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.list_hover))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1109,8 +1194,7 @@ impl Render for DiffSidebar {
         let body = if !self.loaded {
             busy_after(note("Loading changes\u{2026}"), "diff-sidebar-busy").into_any_element()
         } else if self.repos.is_empty() {
-            note("A Session's changes appear here once it works in a git repository.")
-                .into_any_element()
+            note(self.empty).into_any_element()
         } else {
             uniform_list(
                 "diff-sidebar-rows",
@@ -1125,8 +1209,8 @@ impl Render for DiffSidebar {
         };
         let count = match self.repos.len() {
             0 => String::new(),
-            1 => "1 repository".to_owned(),
-            n => format!("{n} repositories"),
+            1 => "1 worktree".to_owned(),
+            n => format!("{n} worktrees"),
         };
         div()
             .id("diff-panel")
@@ -1255,7 +1339,14 @@ mod tests {
     fn rows_list_the_selector_commits_and_files_and_cap_a_large_patch() {
         let none = HashSet::new();
         let many = repo(COMMITS_SHOWN + 2, &[]);
-        let rows = build_rows(&[many], &HashSet::new(), &none, None, |_| false);
+        let rows = build_rows(
+            &[many],
+            &HashSet::new(),
+            &HashSet::new(),
+            &none,
+            None,
+            |_| false,
+        );
         assert_eq!(
             rows.iter().filter(|r| matches!(r, Row::Commit(..))).count(),
             COMMITS_SHOWN
@@ -1270,7 +1361,7 @@ mod tests {
             .iter()
             .map(|p| (PathBuf::from("/r"), (*p).to_owned()))
             .collect();
-        let rows = build_rows(&[big], &open, &HashSet::new(), None, |_| true);
+        let rows = build_rows(&[big], &open, &HashSet::new(), &none, None, |_| true);
         assert_eq!(
             rows[..5],
             [
@@ -1286,6 +1377,48 @@ mod tests {
             PATCH_CAP
         );
         assert_eq!(rows.last(), Some(&Row::DiffNote(0, 1, DiffNote::More)));
+    }
+
+    #[test]
+    fn files_group_by_folder_under_the_commits_and_fold_alone() {
+        let files = ["a/b/deep", "a/near", "top"];
+        let none = HashSet::new();
+        let rows = |folded: &HashSet<(PathBuf, String)>| {
+            let repos = [repo(1, &files)];
+            build_rows(
+                &repos,
+                &HashSet::new(),
+                folded,
+                &HashSet::new(),
+                None,
+                |_| false,
+            )
+        };
+        let top = [
+            Row::Repo(0),
+            Row::Mode(0),
+            Row::Commit(0, 0),
+            Row::File(0, 2),
+        ];
+        let all = rows(&none);
+        assert_eq!(all[..4], top);
+        assert_eq!(
+            all[4..],
+            [
+                Row::Folder(0, 1),
+                Row::File(0, 1),
+                Row::Folder(0, 0),
+                Row::File(0, 0),
+            ]
+        );
+        let folded = HashSet::from([(PathBuf::from("/r"), "a".to_owned())]);
+        assert_eq!(
+            rows(&folded)[4..],
+            [Row::Folder(0, 1), Row::Folder(0, 0), Row::File(0, 0)]
+        );
+        assert_eq!(folder_of("a/b/deep"), "a/b");
+        assert_eq!(in_folder("a/b/deep", "a/b"), "deep");
+        assert_eq!(in_folder("old/name", "a"), "old/name");
     }
 
     #[test]

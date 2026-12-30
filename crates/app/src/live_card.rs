@@ -830,8 +830,10 @@ impl LivePanel {
             ));
         }
         let area = self.area.read(cx);
+        let hidden = area.hidden_warnings();
         let warnings: Vec<String> = warnings_model::merged(card.warnings.iter().collect())
             .into_iter()
+            .filter(|w| !hidden.hides(&w.words))
             .map(|w| w.text(|other| area.session_name(other)))
             .collect();
         if !warnings.is_empty() {

@@ -30,7 +30,8 @@ use kiln_core::settings::{
 use kiln_core::terminal::colors::Palette;
 use kiln_core::terminal::find::Mark;
 use kiln_core::terminal::keys::{
-    ClipKey, KeyContext, KeyMods, clipboard_key, encode_terminal_key, is_zsh, line_key, types_text,
+    ClipKey, KeyContext, KeyMods, clipboard_key, ctrl_key_shows_bottom, delete_line_key,
+    encode_terminal_key, is_zsh, line_key, types_text,
 };
 use kiln_core::terminal::linktext::{CharCell, LineAt, line_at};
 use kiln_core::terminal::mouse::{self, Cell as MCell, MouseAction, MouseButtonKind, MouseMods};
@@ -244,7 +245,7 @@ impl EventEmitter<TerminalChanged> for TerminalView {}
 impl EventEmitter<OpenPath> for TerminalView {}
 impl EventEmitter<TerminalNotice> for TerminalView {}
 
-/// Something to tell the user in the notice line.
+/// Something that failed, to tell the user.
 pub struct TerminalNotice(pub String);
 
 /// The bytes and extension of a pasted picture's file: its own format, but BMP, which Windows
@@ -659,7 +660,7 @@ impl TerminalView {
             return;
         }
         if let Some(bytes) = self.line_bytes(&ks.key, mods, m.platform) {
-            self.send(&bytes, cx);
+            self.send_key(&ks.key, mods, &bytes, cx);
             cx.stop_propagation();
             return;
         }
@@ -681,7 +682,7 @@ impl TerminalView {
             self.encode(&ks.key, key_char, mods)
         };
         if let Some(bytes) = bytes {
-            self.send(&bytes, cx);
+            self.send_key(&ks.key, mods, &bytes, cx);
             // Or the platform delivers the same key again as text, through the input handler.
             cx.stop_propagation();
         }
@@ -704,6 +705,9 @@ impl TerminalView {
     }
 
     fn line_bytes(&self, key: &str, mods: KeyMods, cmd: bool) -> Option<Vec<u8>> {
+        if key == "backspace" {
+            return delete_line_key(key, mods, cmd, self.key_context());
+        }
         if !matches!(key, "left" | "right") {
             return None;
         }
@@ -730,6 +734,23 @@ impl TerminalView {
             "escape" => prompt_box::prompt_is_empty(m),
             _ => false,
         })
+    }
+
+    /// [`Self::send`] for a pressed key. In Claude Code a Ctrl key decides by itself where the
+    /// view goes: see [`ctrl_key_shows_bottom`].
+    fn send_key(&mut self, key: &str, mods: KeyMods, bytes: &[u8], cx: &mut Context<Self>) {
+        let bottom = ctrl_key_shows_bottom(key, mods).filter(|_| self.handle.runs_claude());
+        let Some(bottom) = bottom else {
+            return self.send(bytes, cx);
+        };
+        self.composing.clear();
+        if bottom {
+            self.go_live();
+        } else {
+            self.handle.with_model(|t| t.clear_selection());
+        }
+        self.handle.write_user(bytes);
+        cx.notify();
     }
 
     /// What the user typed: see [`Self::before_input`].

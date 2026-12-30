@@ -42,6 +42,8 @@ pub enum PanelTarget {
     Tickets,
     /// What the retro read and what repeats.
     Retro,
+    /// The unseen warnings, errors and limits.
+    Inbox,
 }
 
 impl PanelTarget {
