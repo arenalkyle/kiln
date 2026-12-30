@@ -8,7 +8,8 @@ use super::super::snapshot::snapshot;
 use super::*;
 
 /// Screens recorded from Claude Code 2.1.358, with paths, plan and lists made neutral. The first
-/// line is `cols rows cursor_row cursor_col shown|hidden`, then `row|text`.
+/// line is `cols rows cursor_row cursor_col shown|hidden`, then `row|text`. The text
+/// has no attributes; `new_session` adds the inverse cell that Claude draws as its cursor.
 fn screen(recording: &str) -> TermModel {
     let mut lines = recording.lines();
     let head: Vec<&str> = lines.next().unwrap().split(' ').collect();
@@ -106,6 +107,46 @@ fn a_new_sessions_prompt_area_reaches_the_bottom_edge() {
         m.line_text(14).starts_with(RULE),
         "the gap ends above the box"
     );
+}
+
+#[test]
+fn a_new_session_with_claudes_own_cursor_has_its_area_on_the_bottom_edge() {
+    let m = recorded!("new_session");
+    assert!(!m.mode().contains(TermMode::SHOW_CURSOR));
+    assert_eq!(found(&m), Some((10, 17)));
+    assert!(!asks(&m));
+    assert!(prompt_is_empty(&m));
+    assert_eq!(prompt_area(&m), Some(10..17));
+    let map = RowMap::claude(&m);
+    assert!(m.line_text(16).contains("auto mode on"));
+    assert_eq!(map.row(16), 29, "the mode line is on the last row");
+    assert!(m.line_text(0).contains("Claude Code v2.1.358"));
+    assert_eq!(map.row(0), 0, "the conversation stays at the top");
+    assert_eq!(map.row(9), 9);
+    for row in 10..23 {
+        assert_eq!(map.line(row), None, "row {row}");
+    }
+    assert_eq!(map.line(23), Some(10));
+}
+
+#[test]
+fn a_hidden_cursor_needs_an_inverse_cell_inside_the_box() {
+    let rule = "─".repeat(20);
+    let block = "\x1b[7m \x1b[27m";
+    for (name, above, typed, under, cursor, expected) in [
+        ("inside", "", block, "", "l", Some((1, 5))),
+        ("none", "", "", "", "l", None),
+        ("only above", block, "", "", "l", None),
+        ("only under", "", "", block, "l", None),
+        ("visible", "", "", "", "h", Some((1, 5))),
+    ] {
+        let mut m = TermModel::new(GridSize { cols: 20, lines: 8 }, 100);
+        m.feed(
+            format!("{above}\r\n{rule}\r\n❯ {typed}\r\n{rule}\r\n  footer{under}\x1b[3;3H\x1b[?25{cursor}")
+                .as_bytes(),
+        );
+        assert_eq!(found(&m), expected, "{name}");
+    }
 }
 
 #[test]
