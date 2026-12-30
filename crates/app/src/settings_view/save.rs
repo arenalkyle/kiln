@@ -232,7 +232,7 @@ impl SettingsView {
     }
 
     /// Closes the page, asking first in the footer when something is unsaved.
-    pub(super) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.unsaved(cx) == 0 {
             cx.emit(SettingsEvent::Cancelled);
         } else {
@@ -313,7 +313,12 @@ impl SettingsView {
             .label("Save")
             .disabled(self.claude.checking_repos > 0)
             .on_click(cx.listener(|this, _, _, cx| this.request_save(cx)));
-        let buttons = div().flex().flex_none().items_center().gap(space::SM);
+        let buttons = div()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .items_center()
+            .gap(space::SM);
         let buttons = if self.saving.asking {
             let question = buttons
                 .child(div().text_size(text::SMALL).child("Save your changes?"))
@@ -333,7 +338,7 @@ impl SettingsView {
                         .label("Discard")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Cancelled))),
                 );
-            div().child(wipe_in("settings-ask", question))
+            div().min_w_0().child(wipe_in("settings-ask", question))
         } else {
             buttons.child(save).child(
                 Button::new("close")
@@ -347,6 +352,8 @@ impl SettingsView {
             .relative()
             .flex()
             .flex_none()
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap(space::MD)
             .px(space::XL)

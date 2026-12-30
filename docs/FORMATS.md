@@ -954,7 +954,7 @@ Merge, Discard, allowing a refused command and letting a Ghost work on a Ticket 
   "version": 6,
   "split_diff": false,
   "diff_wrap": false,
-  "panel_widths": { "tickets": [300.0, 300.0], "diff": [480.0, 960.0], "todo": [320.0, 320.0], "ghosts": [320.0, 320.0] },
+  "panel_widths": { "tickets": [300.0, 300.0], "diff": [480.0, 960.0], "todo": [320.0, 320.0], "ghosts": [320.0, 320.0], "settings": [300.0, 300.0] },
   "window": { "x": 410.0, "y": 140.0, "width": 1100.0, "height": 760.0, "maximized": false, "display": "1f0c…" },
   "sidebar": { "collapsed": false, "width": 300.0 },
   "diff_sidebar": { "collapsed": true, "width": 360.0 },
@@ -973,9 +973,9 @@ Merge, Discard, allowing a refused command and letting a Ghost work on a Ticket 
 - `sidebar.collapsed`: whether the ticket sidebar is hidden. Default `false`.
 - `sidebar.width`: sidebar width in logical pixels, at least 200 on read and write, with no upper limit in the file. Default `300`.
 - `diff_sidebar.collapsed` and `diff_sidebar.width`: the same for the right-hand diff sidebar. Defaults `true` and `360`; the same lower limit. A width belongs to its panel, whichever side `[panel_sides]` puts it on.
-- `panel_widths`: per panel `name -> [width, had]` in logical pixels: its width and the width it had before sharing. Both at least 200, no upper limit. `tickets`, `diff`, `todo` and `ghosts` are always there after loading; a missing or unusable entry is `[w, w]` with `w` from `sidebar.width`, `diff_sidebar.width`, `320` and `320`.
+- `panel_widths`: per panel `name -> [width, had]` in logical pixels: its width and the width it had before sharing. Both at least 200, no upper limit. `tickets`, `diff`, `todo` and `ghosts` are always there after loading; a missing or unusable entry is `[w, w]` with `w` from `sidebar.width`, `diff_sidebar.width`, `320` and `320`. `settings` (the Settings column) is there once it has been opened as a column; without it the column is 300 wide.
 - `diff_wrap`: whether the Diff wraps long lines. Default `false`.
-- `panel_order`: `tickets`, `diff`, `todo` and `ghosts`, the one opened longest ago first; in a window too narrow for all, that decides which gives way. Absent or unknown names: those count as the oldest, in the order above.
+- `panel_order`: `tickets`, `diff`, `todo`, `ghosts` and `settings`, the one opened longest ago first; in a window too narrow for all, that decides which gives way. Absent or unknown names: those count as the oldest, in the order above. Older builds skip `settings`. Whether Settings is open is not saved.
 - `tabs`: the document, diff, File and graph tabs open in any window, in order; reopened in the main window at start. A `doc` or `file` tab whose file is gone is skipped; with Tickets off, `doc` and `graph` tabs are not opened but stay listed. Terminals are never listed. `title` and exactly one of `doc` (the file the viewer shows), `file` (the text file a File tab edits; unsaved edits are never stored), `graph` (the ID of the Ticket whose graph the tab draws; zoom and position are not stored) or `diff`: `{ "session", "file" }` for one Session's diff, or `{ "ticket", "repo", "file" }` for the whole-Ticket diff (`repo` only when needed, `ticket` ignored when `session` is present), or `{ "repo", "file", "from", "to" }` for a diff sidebar range (`from` and `to` are commit or tree IDs; no `to` means the working tree). A diff whose snapshot or repository is gone shows the reason in the tab. Entries that do not parse are skipped.
 
 ## Restore file

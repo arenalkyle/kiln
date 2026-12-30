@@ -16,15 +16,17 @@ pub enum Panel {
     Diff,
     Todo,
     Ghosts,
+    Settings,
 }
 
 /// The order on either side, from the window's edge towards the terminals.
-const OUTER_FIRST: [Panel; 5] = [
+const OUTER_FIRST: [Panel; 6] = [
     Panel::Sessions,
     Panel::Tickets,
     Panel::Diff,
     Panel::Todo,
     Panel::Ghosts,
+    Panel::Settings,
 ];
 
 impl Panel {
@@ -35,13 +37,14 @@ impl Panel {
             Self::Diff => sides.diff,
             Self::Todo => sides.todo,
             Self::Ghosts => sides.ghosts,
+            Self::Settings => Side::Right,
         }
     }
 
     /// The width of its resize handle; 0 where it has none.
     pub fn divider(self) -> f32 {
         match self {
-            Self::Tickets | Self::Diff | Self::Todo | Self::Ghosts => DIVIDER,
+            Self::Tickets | Self::Diff | Self::Todo | Self::Ghosts | Self::Settings => DIVIDER,
             Self::Sessions => 0.0,
         }
     }
@@ -54,6 +57,7 @@ impl Panel {
             Self::Diff => "diff",
             Self::Todo => "todo",
             Self::Ghosts => "ghosts",
+            Self::Settings => "settings",
         }
     }
 }
@@ -174,6 +178,10 @@ pub fn fits(window: f32, bar: f32, open: usize) -> usize {
         .rev()
         .find(|&k| SIDEBAR_MIN_WIDTH * k as f32 <= limit(window, bar, k))
         .unwrap_or(open.min(1))
+}
+
+pub fn full_page(window: f32, bar: f32) -> bool {
+    limit(window, bar, 1) < SIDEBAR_MIN_WIDTH
 }
 
 pub fn opened(open: &[(Panel, Share)], new: Panel, saved: f32, limit: f32) -> Vec<(Panel, Share)> {
@@ -309,7 +317,13 @@ pub fn drawn(open: &[(Panel, Share)], limit: f32) -> Vec<(Panel, f32)> {
 mod tests {
     use super::*;
 
-    const PANELS: [Panel; 4] = [Panel::Tickets, Panel::Diff, Panel::Todo, Panel::Ghosts];
+    const PANELS: [Panel; 5] = [
+        Panel::Tickets,
+        Panel::Diff,
+        Panel::Todo,
+        Panel::Ghosts,
+        Panel::Settings,
+    ];
 
     fn sides(bits: u8) -> PanelSides {
         let side = |bit: u8| {
@@ -407,6 +421,24 @@ mod tests {
     }
 
     #[test]
+    fn settings_is_on_the_right_next_to_the_terminals_whatever_the_sides() {
+        let open = wide(&PANELS.map(|p| (p, 300.0)));
+        for bits in 0..32 {
+            let columns = arrange(&sides(bits), None, &open, 10_000.0);
+            assert_eq!(names(&columns.right).last(), Some(&Panel::Settings));
+        }
+    }
+
+    #[test]
+    fn settings_is_a_full_page_where_no_column_of_200_fits() {
+        assert!(!full_page(1400.0, 68.0));
+        assert!(!full_page(68.0 + TERMINAL_MIN + DIVIDER + 200.0, 68.0));
+        assert!(full_page(68.0 + TERMINAL_MIN + DIVIDER + 199.0, 68.0));
+        assert!(full_page(399.0, 0.0));
+        assert!(!full_page(f32::INFINITY, 0.0));
+    }
+
+    #[test]
     fn a_handle_drags_from_either_edge() {
         assert_eq!(dragged_width(Side::Left, 368.0, 2000.0, 68.0), 300.0);
         assert_eq!(dragged_width(Side::Right, 1700.0, 2000.0, 0.0), 300.0);
@@ -419,7 +451,13 @@ mod tests {
         let saved = ["diff", "soon", "tickets", "diff", "sessions"].map(String::from);
         assert_eq!(
             opening_order(&saved),
-            [Panel::Todo, Panel::Ghosts, Panel::Diff, Panel::Tickets]
+            [
+                Panel::Todo,
+                Panel::Ghosts,
+                Panel::Settings,
+                Panel::Diff,
+                Panel::Tickets
+            ]
         );
     }
 

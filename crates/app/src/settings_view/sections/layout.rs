@@ -29,6 +29,7 @@ fn side_mut(sides: &mut PanelSides, panel: Panel) -> &mut Side {
         Panel::Diff => &mut sides.diff,
         Panel::Todo => &mut sides.todo,
         Panel::Ghosts => &mut sides.ghosts,
+        Panel::Settings => unreachable!("Settings has no side choice"),
     }
 }
 
@@ -174,6 +175,7 @@ fn draw_top_bar(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>
             list.child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(space::SM)
                     .child(
@@ -207,6 +209,7 @@ fn draw_sides(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>) 
                 .fold(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(space::SM)
                         .child(div().w(px(96.0)).text_size(text::SMALL).child(name)),

@@ -161,7 +161,7 @@ fn an_error_opens_its_section_and_scrolls_to_it() {
     let mut h = Harness::new("settings-error");
     h.open_workspace();
     let page = open(&mut h);
-    resize(&mut h, 1000.0, 320.0);
+    resize(&mut h, 600.0, 500.0);
     assert!(!listed(&mut h, &page).contains(&"idle_alert_minutes"));
     h.update(|window, cx| {
         page.update(cx, |p, cx| {
@@ -284,7 +284,7 @@ fn the_preview_follows_focus_pointer_and_unsaved_value() {
     let mut h = Harness::new("settings-preview");
     h.open_workspace();
     let page = open(&mut h);
-    resize(&mut h, 1200.0, 700.0);
+    resize(&mut h, 1200.0, 2000.0);
     assert_eq!(page.read_with(&h.cx, |p, _| p.previewed()), None);
 
     h.cx.update(|cx| page.update(cx, |p, cx| p.set_tickets_enabled(true, cx)));

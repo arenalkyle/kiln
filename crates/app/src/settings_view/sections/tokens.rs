@@ -108,7 +108,12 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             changes: Part::Text,
             control: Some(Control {
                 labelled: false,
-                draw: |view, _, _| div().w(px(160.0)).child(Input::new(&view.tokens.chars)),
+                draw: |view, _, _| {
+                    div()
+                        .w(px(160.0))
+                        .max_w_full()
+                        .child(Input::new(&view.tokens.chars))
+                },
                 store: |view, s, errors, cx| match view.tokens.chars.read(cx).value().trim().parse()
                 {
                     Ok(n) if TRIM_OUTPUT_CHARS_RANGE.contains(&n) => s.trim_output_chars = n,
@@ -133,7 +138,12 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             changes: Part::StatusBar,
             control: Some(Control {
                 labelled: false,
-                draw: |view, _, _| div().w(px(160.0)).child(Input::new(&view.tokens.limit)),
+                draw: |view, _, _| {
+                    div()
+                        .w(px(160.0))
+                        .max_w_full()
+                        .child(Input::new(&view.tokens.limit))
+                },
                 store: |view, s, errors, cx| match view.tokens.limit.read(cx).value().trim().parse()
                 {
                     Ok(n) if FRESH_SUGGEST_TOKENS_RANGE.contains(&n) => s.fresh_suggest_tokens = n,

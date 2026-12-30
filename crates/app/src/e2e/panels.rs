@@ -2,17 +2,21 @@
 //! for every open panel.
 
 use gpui::{
-    Focusable, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
-    Point, point, px,
+    Entity, Focusable, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PlatformInput, Point, point, px,
 };
 use kiln_core::settings::{PanelSides, Side};
 use kiln_core::ui_state::PanelWidths;
+use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
+use super::sessions::{active, area};
 use super::settings::resize;
 use super::shots::{fixture, sample_repo};
 use crate::panel_sides::{Columns, DIVIDER, Panel, TERMINAL_MIN, limit};
 use crate::session_bar::{Launch, rows};
+use crate::settings_view::SettingsView;
+use crate::top_bar::TopItem;
 
 fn columns(h: &Harness) -> Columns {
     h.view.read_with(&h.cx, |v, _| v.columns_for_test())
@@ -558,4 +562,156 @@ fn a_panel_that_gives_way_is_hidden_and_passes_the_keyboard_to_the_terminal() {
     h.settle();
     assert!(width_of(&h, Panel::Diff).is_none());
     assert_eq!(visible(&h), (false, false), "closed for room");
+}
+
+fn open_tab(h: &mut Harness) {
+    let area = area(h);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
+    h.settle();
+}
+
+fn cols(h: &mut Harness) -> usize {
+    let area = area(h);
+    let (_, terminal) = active(h, &area);
+    terminal.with_model(|m| m.size().cols)
+}
+
+fn press_settings_button(h: &mut Harness) {
+    let at = h
+        .view
+        .read_with(&h.cx, |v, _| v.top_bounds.borrow()[&TopItem::Settings])
+        .center();
+    drag(h, at, at);
+}
+
+fn settings_page(h: &Harness) -> Option<Entity<SettingsView>> {
+    h.view.read_with(&h.cx, |v, _| v.settings_view().cloned())
+}
+
+fn edit(h: &mut Harness) {
+    let page = settings_page(h).expect("settings view");
+    h.update(|window, cx| page.update(cx, |p, cx| p.set_agent_command("other", window, cx)));
+    h.settle();
+}
+
+#[test]
+fn settings_is_a_column_beside_narrower_terminals_and_a_page_without_room() {
+    let mut h = Harness::sized("settings-column", 1400.0);
+    h.open_workspace();
+    open_tab(&mut h);
+    let wide = cols(&mut h);
+
+    press_settings_button(&mut h);
+    let last = columns(&h).right.last().map(|c| (c.panel, c.width));
+    assert_eq!(last, Some((Panel::Settings, 300.0)));
+    h.wait_for("narrower terminals", |h| cols(h) < wide);
+    let page = settings_page(&h).expect("settings view");
+    let footer = page.read_with(&h.cx, |p, _| p.footer_bounds());
+    assert_eq!(footer.size.width, px(299.0), "{footer:?}");
+
+    resize_panel(&mut h, Panel::Settings, 420.0);
+    assert_eq!(width_of(&h, Panel::Settings), Some(420.0));
+
+    resize(&mut h, 600.0, 700.0);
+    assert_eq!(width_of(&h, Panel::Settings), None);
+    let footer = page.read_with(&h.cx, |p, _| p.footer_bounds());
+    assert_eq!(footer.size.width, px(600.0), "a full page: {footer:?}");
+
+    resize(&mut h, 1400.0, 700.0);
+    assert_eq!(width_of(&h, Panel::Settings), Some(420.0));
+    h.finish();
+}
+
+#[test]
+fn the_settings_button_closes_the_column_and_asks_over_unsaved_edits() {
+    let mut h = Harness::sized("settings-button", 1400.0);
+    h.open_workspace();
+    open_tab(&mut h);
+    press_settings_button(&mut h);
+    assert!(settings_page(&h).is_some());
+    press_settings_button(&mut h);
+    assert!(settings_page(&h).is_none(), "the second press closes");
+    assert_eq!(width_of(&h, Panel::Settings), None);
+
+    press_settings_button(&mut h);
+    edit(&mut h);
+    press_settings_button(&mut h);
+    let page = settings_page(&h).expect("still open");
+    assert!(page.read_with(&h.cx, |p, _| p.asking()));
+
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
+    h.settle();
+    assert!(settings_page(&h).is_some(), "opening never closes");
+
+    let area = area(&mut h);
+    let (id, _) = active(&mut h, &area);
+    h.update(|window, cx| {
+        let view = area.read(cx).view(id).expect("view").clone();
+        window.focus(&view.focus_handle(cx), cx);
+    });
+    h.settle();
+    h.press("escape");
+    h.press(if cfg!(target_os = "macos") {
+        "cmd-s"
+    } else {
+        "ctrl-s"
+    });
+    let page = settings_page(&h).expect("the terminal keeps Esc and Ctrl+S");
+    assert!(page.read_with(&h.cx, |p, _| p.asking()));
+    h.finish();
+}
+
+#[test]
+fn unsaved_settings_stay_while_other_panels_give_way() {
+    let mut h = Harness::sized("settings-gives-way", 1000.0);
+    h.open_workspace();
+    h.enable_tickets();
+    set_tickets(&mut h, false);
+    press_settings_button(&mut h);
+    open_diff(&mut h);
+    set_tickets(&mut h, true);
+    assert_eq!(
+        width_of(&h, Panel::Settings),
+        None,
+        "saved: the oldest hides"
+    );
+
+    press_settings_button(&mut h);
+    assert!(width_of(&h, Panel::Settings).is_some(), "shown again");
+    edit(&mut h);
+    set_tickets(&mut h, false);
+    set_tickets(&mut h, true);
+    open_diff(&mut h);
+    h.cx.update(|cx| {
+        h.view
+            .update(cx, |v, cx| v.set_diff_panel_collapsed(true, cx))
+    });
+    h.settle();
+    open_diff(&mut h);
+    assert!(width_of(&h, Panel::Settings).is_some(), "not pushed out");
+    let shown = columns(&h)
+        .all()
+        .filter(|c| c.panel != Panel::Sessions)
+        .count();
+    assert_eq!(shown, 2);
+    h.finish();
+}
+
+#[test]
+fn the_page_lays_itself_out_by_the_width_of_its_column() {
+    let mut h = Harness::sized("settings-column-layout", 2200.0);
+    h.open_workspace();
+    h.settle();
+    press_settings_button(&mut h);
+    let page = settings_page(&h).expect("settings view");
+    let left = |h: &Harness| {
+        let footer = page.read_with(&h.cx, |p, _| p.footer_bounds());
+        let content = page.read_with(&h.cx, |p, _| p.content_bounds());
+        content.left() - footer.left()
+    };
+    assert_eq!(left(&h), px(0.0), "sections on top in a narrow column");
+    resize_panel(&mut h, Panel::Settings, 900.0);
+    assert!(left(&h) >= px(200.0), "sections beside in a wide one");
+    h.finish();
 }

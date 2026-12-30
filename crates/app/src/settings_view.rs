@@ -65,7 +65,7 @@ struct ChosenSection(usize);
 
 impl Global for ChosenSection {}
 
-/// Under this window width the list of sections is a row on top.
+/// Under this width of the page the list of sections is a row on top.
 const NARROW_BELOW: f32 = 820.0;
 /// The width of the list of sections at the side.
 const LIST_WIDTH: f32 = 200.0;
@@ -105,6 +105,10 @@ pub struct SettingsView {
     /// The row to open and scroll to on the next draw.
     reveal: Option<&'static str>,
     focus: FocusHandle,
+    /// The width of the column, or of the window when the page fills it.
+    width: f32,
+    full: bool,
+    had_focus: bool,
 }
 
 fn take_name(list: &mut Vec<String>, saved: &[String], name: &str) {
@@ -166,6 +170,9 @@ impl SettingsView {
             reveal: None,
             saving: save::State::new(&settings, window, cx),
             focus: cx.focus_handle(),
+            width: 0.0,
+            full: false,
+            had_focus: true,
             baseline: settings.clone(),
             settings,
         };
@@ -190,10 +197,19 @@ impl SettingsView {
         view.watch_accounts(window, cx);
         view.watch_retro(cx);
         view.watch_ghost_rules(cx);
-        cx.on_focus_lost(window, |this, window, cx| this.focus_search(window, cx))
-            .detach();
+        cx.on_focus_lost(window, |this, window, cx| {
+            if this.had_focus || this.full {
+                this.focus_search(window, cx);
+            }
+        })
+        .detach();
         view.focus_search(window, cx);
         view
+    }
+
+    pub(crate) fn set_room(&mut self, width: f32, full: bool) {
+        self.width = width;
+        self.full = full;
     }
 
     /// Redraws the page, and with it the count of changes, when `input` changes.
@@ -212,9 +228,9 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.open_revealed(window, cx);
         self.watch_rows(window, cx);
-        let width = window.viewport_size().width.as_f32();
-        let narrow = width < NARROW_BELOW;
-        let beside = width >= PANEL_FROM;
+        self.had_focus = self.focus.contains_focused(window, cx);
+        let narrow = self.width < NARROW_BELOW;
+        let beside = self.width >= PANEL_FROM;
         let draft = self.draft(cx);
         let header = self.header(cx);
         let body = self.body(narrow, beside, &draft, cx);

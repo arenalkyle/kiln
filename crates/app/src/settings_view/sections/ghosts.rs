@@ -426,7 +426,7 @@ fn draw_repo(view: &SettingsView, i: usize, cx: &mut Context<SettingsView>) -> D
         .child(small(repo.path.display().to_string()))
         .child(
             line()
-                .child(div().w(px(200.0)).child(Input::new(&row.name)))
+                .child(div().w(px(200.0)).max_w_full().child(Input::new(&row.name)))
                 .child(remove),
         )
         .child(line().child(stops).child(green))

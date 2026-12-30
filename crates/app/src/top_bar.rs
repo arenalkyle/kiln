@@ -283,7 +283,7 @@ impl AppView {
                 self.set_ghosts_open(open, window, cx);
             }
             TopItem::Mute => self.toggle_mute(cx),
-            TopItem::Settings => self.open_settings(window, cx),
+            TopItem::Settings => self.toggle_settings(window, cx),
         }
     }
 
@@ -336,6 +336,7 @@ impl AppView {
             TopItem::Settings => {
                 ToolbarButton::new("open-settings", "icons/settings.svg", label_of(item))
                     .compact(true)
+                    .active(columns.contains(Panel::Settings))
             }
         };
         button.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {

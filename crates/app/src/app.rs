@@ -263,8 +263,12 @@ impl AppView {
         self.terminals.as_ref()
     }
 
+    /// `Settings` while the page is open, as a column or over the whole window.
     pub fn screen(&self) -> ScreenKind {
-        self.screen
+        match self.screen {
+            ScreenKind::Main if self.settings_view.is_some() => ScreenKind::Settings,
+            screen => screen,
+        }
     }
 
     pub fn workspace(&self) -> Option<&Workspace> {
@@ -379,11 +383,12 @@ impl Render for AppView {
             self.renders += 1;
         }
         self.claim_first_run_focus(window, cx);
+        let (columns, stretches) = self.lay_out(window, cx);
+        let full = self.settings_full_page(cx);
         if let Some(area) = &self.terminals {
-            let covered = !matches!(self.screen, ScreenKind::Main);
+            let covered = full || self.screen == ScreenKind::FirstRun;
             area.update(cx, |a, cx| a.cover_main(covered, cx));
         }
-        let (columns, stretches) = self.lay_out(window, cx);
         let mut heading = div()
             .flex()
             .flex_1()
@@ -395,8 +400,8 @@ impl Render for AppView {
         let mut actions = None;
         let body = match self.screen {
             ScreenKind::FirstRun => div().size_full().child(self.first_run.clone()),
-            ScreenKind::Settings => self.settings_body(),
-            ScreenKind::Main => {
+            _ if full => self.settings_body(),
+            _ => {
                 let compact = window.viewport_size().width.as_f32() < COMPACT_BELOW;
                 heading = heading.child(self.path_label(cx));
                 actions = Some(self.top_actions(&columns, compact, cx));
