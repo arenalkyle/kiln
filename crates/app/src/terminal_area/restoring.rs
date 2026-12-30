@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::Context;
+use kiln_core::Dirs;
 use kiln_core::layout::{Node, PaneId, Tab, TabSpec};
 use kiln_core::restore::{
     CacheState, Item, Offer, Place, RestoreStore, SavedTab, SavedWindow, Start, Step, TabKind,
@@ -302,7 +303,8 @@ impl TerminalArea {
         let chosen = chosen.clone();
         cx.spawn(async move |this, cx| {
             let shown = offer.clone();
-            let fresh = cx
+            let picked = chosen.clone();
+            let (fresh, claude) = cx
                 .background_executor()
                 .spawn(async move {
                     let open = sessions
@@ -310,10 +312,14 @@ impl TerminalArea {
                         .filter_map(|s| conversation(&dirs, s).id)
                         .collect();
                     let file = shown.file.clone();
-                    Offer::build(&dirs, file, &open, OffsetDateTime::now_utc())
+                    let claude = claude_among(&dirs, &shown, &picked);
+                    let fresh = Offer::build(&dirs, file, &open, OffsetDateTime::now_utc());
+                    (fresh, claude)
                 })
                 .await;
-            let _ = this.update(cx, |a, acx| a.restore_steps(&offer, fresh, &chosen, acx));
+            let _ = this.update(cx, |a, acx| {
+                a.restore_steps(&offer, fresh, claude, &chosen, acx);
+            });
         })
         .detach();
     }
@@ -322,6 +328,7 @@ impl TerminalArea {
         &mut self,
         shown: &Offer,
         offer: Offer,
+        claude: Option<bool>,
         chosen: &BTreeSet<usize>,
         cx: &mut Context<Self>,
     ) {
@@ -333,6 +340,14 @@ impl TerminalArea {
             self.restore.offer = Some(Arc::new(offer));
             self.set_notice("The offer has changed: look again".into(), cx);
             return;
+        }
+        if let Some(first_only) = claude {
+            let again = chosen.clone();
+            if self.hold_for_account(first_only, None, cx, move |a, cx| a.restore_run(&again, cx)) {
+                self.restore.progress = None;
+                self.restore.offer = Some(Arc::new(offer));
+                return;
+            }
         }
         let steps = plan(&offer, chosen);
         let full = !self
@@ -604,6 +619,26 @@ impl TerminalArea {
         }
         self.after_change(cx);
     }
+}
+
+/// Of the `chosen` items that start Claude, whether one resumes a conversation of the first
+/// account; `None` when none starts it.
+fn claude_among(dirs: &Dirs, offer: &Offer, chosen: &BTreeSet<usize>) -> Option<bool> {
+    let tabs = offer.file.tabs();
+    let claude: Vec<usize> = chosen
+        .iter()
+        .copied()
+        .filter(|i| offer.items[*i].kind != TabKind::Shell)
+        .collect();
+    let first = claude.iter().any(|i| {
+        let session = tabs[*i]
+            .session
+            .as_deref()
+            .and_then(|s| SessionId::parse(s).ok());
+        offer.items[*i].conversation.is_some()
+            && session.and_then(|id| account_of(dirs, &id)).is_none()
+    });
+    (!claude.is_empty()).then_some(first)
 }
 
 /// Whether what was shown of an item, and so what a click on it costs or does, no longer holds.

@@ -68,7 +68,7 @@ pub(super) fn restart(h: &mut Harness, ws: Workspace) {
 }
 
 /// Starts Claude and a shell beside it, records a conversation for the Session, and quits.
-fn a_run_with_claude_and_a_shell(h: &mut Harness) -> (Workspace, RestoreFile) {
+pub(super) fn a_run_with_claude_and_a_shell(h: &mut Harness) -> (Workspace, RestoreFile) {
     hook_beside_this_test();
     let ws = h.open_workspace();
     let fake = fake_claude(h);

@@ -15,8 +15,9 @@ use crate::settings_view::SettingsView;
 
 const SIGNED_IN: &str = "a@example.com · Max plan · Signed in";
 
-/// What `claude auth login` of the fake does.
-enum SignIn {
+/// What `claude auth login` of the fake does. Its `auth logout` adds a line to `calls` beside it,
+/// and fails while a file `fail-logout` is there or no config folder is named.
+pub(super) enum SignIn {
     Succeeds,
     Fails,
     Waits,
@@ -35,6 +36,7 @@ fn fake_claude(h: &Harness, login: SignIn) -> PathBuf {
             "@echo off\r\n\
              if \"%2\"==\"status\" goto status\r\n\
              if \"%2\"==\"logout\" goto logout\r\n\
+             if not \"%2\"==\"login\" exit /b 0\r\n\
              {login}\r\n\
              :status\r\n\
              if not defined CLAUDE_CONFIG_DIR goto out\r\n\
@@ -44,6 +46,9 @@ fn fake_claude(h: &Harness, login: SignIn) -> PathBuf {
              :out\r\n\
              echo {{\"loggedIn\":false}}\r\nexit /b 1\r\n\
              :logout\r\n\
+             if not defined CLAUDE_CONFIG_DIR exit /b 1\r\n\
+             if exist \"%~dp0fail-logout\" exit /b 1\r\n\
+             echo logout>> \"%~dp0calls\"\r\n\
              del \"%CLAUDE_CONFIG_DIR%\\signed-in\"\r\n"
         );
         ("claude.cmd", script)
@@ -58,7 +63,10 @@ fn fake_claude(h: &Harness, login: SignIn) -> PathBuf {
              status) if [ -f \"$CLAUDE_CONFIG_DIR/signed-in\" ]; then\n\
              echo '{{\"loggedIn\":true,\"email\":\"a@example.com\",\"subscriptionType\":\"max\"}}'\n\
              else echo '{{\"loggedIn\":false}}'; exit 1; fi ;;\n\
-             logout) rm \"$CLAUDE_CONFIG_DIR/signed-in\" ;;\n\
+             logout) [ -n \"$CLAUDE_CONFIG_DIR\" ] || exit 1\n\
+             [ -f \"$(dirname \"$0\")/fail-logout\" ] && exit 1\n\
+             echo logout >> \"$(dirname \"$0\")/calls\"\n\
+             rm \"$CLAUDE_CONFIG_DIR/signed-in\" ;;\n\
              login) {login} ;;\nesac\n"
         );
         ("claude", script)
@@ -73,7 +81,7 @@ fn fake_claude(h: &Harness, login: SignIn) -> PathBuf {
     path
 }
 
-fn open(h: &mut Harness) -> Entity<SettingsView> {
+pub(super) fn open(h: &mut Harness) -> Entity<SettingsView> {
     let view = h.view.clone();
     h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
     let page = h
@@ -88,7 +96,7 @@ fn open(h: &mut Harness) -> Entity<SettingsView> {
 
 /// The Accounts section over a Workspace whose agent is the fake `claude`, with a first account
 /// in the test's own folder.
-fn accounts(name: &str, login: SignIn) -> (Harness, Entity<SettingsView>) {
+pub(super) fn accounts(name: &str, login: SignIn) -> (Harness, Entity<SettingsView>) {
     let mut h = Harness::new(name);
     h.open_workspace();
     let fake = fake_claude(&h, login);
@@ -103,24 +111,30 @@ fn accounts(name: &str, login: SignIn) -> (Harness, Entity<SettingsView>) {
     let page = open(&mut h);
     let first = First::named(h.root.join("first"));
     fs::create_dir_all(&first.dir).expect("first account");
+    // The terminals too, so that no test reads or writes the user's own Claude folder.
+    let area = h
+        .view
+        .read_with(&h.cx, |v, _| v.terminals().cloned())
+        .expect("terminals");
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_first_account(first.clone())));
     h.cx.update(|cx| page.update(cx, |p, _| p.set_first_account(first)));
     (h, page)
 }
 
-fn rows(h: &mut Harness, page: &Entity<SettingsView>) -> Vec<Row> {
+pub(super) fn rows(h: &mut Harness, page: &Entity<SettingsView>) -> Vec<Row> {
     h.cx.update(|cx| page.read(cx).account_rows(cx))
 }
 
-fn add(h: &mut Harness, page: &Entity<SettingsView>) {
+pub(super) fn add(h: &mut Harness, page: &Entity<SettingsView>) {
     h.update(|window, cx| page.update(cx, |p, cx| p.add_account(window, cx)));
     h.settle();
 }
 
-fn saved(h: &Harness) -> Settings {
+pub(super) fn saved(h: &Harness) -> Settings {
     Settings::load_from(&h.dirs).expect("settings")
 }
 
-fn folders(h: &Harness) -> usize {
+pub(super) fn folders(h: &Harness) -> usize {
     fs::read_dir(h.dirs.data_dir().join("accounts")).map_or(0, Iterator::count)
 }
 
@@ -140,7 +154,7 @@ fn signing_in_leaves_the_name_empty() {
     h.cx.update(|cx| {
         page.update(cx, |p, cx| {
             p.set_account_name(&account.id, "Work", cx);
-            p.set_account_colour(&account.id, "pink", cx);
+            p.set_account_colour(Some(&account.id), "pink", cx);
         });
     });
     let account = saved(&h).accounts.remove(0);
@@ -205,7 +219,7 @@ fn a_failed_sign_in_leaves_nothing_behind() {
     h.finish();
 }
 
-fn press_tabs(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
+pub(super) fn press_tabs(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
     let of = page.clone();
     h.update(|window, cx| of.update(cx, |p, cx| p.focus_row("accounts", window, cx)));
     h.settle();
@@ -215,13 +229,13 @@ fn press_tabs(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
 }
 
 /// Presses the button `tabs` steps after the section's row.
-fn press_button(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
+pub(super) fn press_button(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
     press_tabs(h, page, tabs);
     h.press("space");
     release(h, "space");
 }
 
-fn keyboard_on_row(h: &mut Harness, page: &Entity<SettingsView>) -> bool {
+pub(super) fn keyboard_on_row(h: &mut Harness, page: &Entity<SettingsView>) -> bool {
     let of = page.clone();
     let mut on = false;
     h.update(|window, cx| on = of.read(cx).row_has_focus("accounts", window, cx));
@@ -235,7 +249,8 @@ fn a_button_that_goes_leaves_the_keyboard_on_its_row() {
     h.wait_for("the new account", |h| {
         rows(h, &page).get(1).is_some_and(|r| r.line == SIGNED_IN)
     });
-    let remove = 1 + 1 + 1 + COLOURS.len() + 2;
+    // Each row: the name, the colours, "Sign in again", "Remove".
+    let remove = 2 * (COLOURS.len() + 3);
     press_button(&mut h, &page, remove);
     assert!(rows(&mut h, &page)[1].confirming);
     assert!(keyboard_on_row(&mut h, &page), "after Remove");
