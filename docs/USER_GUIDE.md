@@ -10,7 +10,7 @@ Tickets are **off** by default. Switch on **Show Tickets** in Settings to get th
 
 The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** and **Done**; click a heading to collapse it. A Todo Ticket is badged **Ready** or **Blocked**. The sidebar creates, filters, edits and closes Tickets. A Ticket has at most one Working Doc, opened with **Working Doc** (or **Create Working Doc**); HTML docs open in their own window, and **Open as file** beside the button shows the source. **Open in editor** uses your system's default application.
 
-A parent Ticket with sub-Tickets or acceptance criteria (task lines under an "Acceptance criteria" heading) is a **Plan**, and its sub-Tickets are its Phases. A Session on it shows a marker above its terminal, such as "Phase 3 of 8 · 2 of 5"; a click opens the **Plan** panel with every Phase and its criteria. Click a criterion there or in the Ticket view to tick it, or let the agent run `kiln ac <ID> <n>`.
+A parent Ticket with sub-Tickets or acceptance criteria (task lines under an "Acceptance criteria" heading) is a **Plan**, and its sub-Tickets are its Phases. A Session on it, or on one of its sub-Tickets (a Phase), shows a marker above its terminal, such as "Phase 3 of 8 · 2 of 5"; a click opens the **Plan** panel with every Phase and its criteria. Click a criterion there or in the Ticket view to tick it, or let the agent run `kiln ac <ID> <n>`.
 
 ## Title bar
 
@@ -286,9 +286,9 @@ Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, theme, shell, statu
 
 Settings opens as a column beside the terminals, which keep running; where there is no room for it, it covers them as a page. Theme, terminal text size, status bar items and their text size, panel sides and the top bar's buttons show on the real window before **Save**, and **Discard** puts them back. Every other setting applies on Save.
 
-**Terminal text size** sets the text of every terminal, 9 to 28 points, 14 by default, with the minus and plus buttons. Save to apply it: every open terminal takes the new size at once and keeps its scrollback. Text outside the terminals does not change.
+**Terminal text size** sets the text of every terminal, 9 to 28 points, 14 by default, with the minus and plus buttons. It shows live before **Save**, and **Discard** puts it back; Save applies it to every open terminal, which keeps its scrollback. Text outside the terminals does not change.
 
-**Theme** is System (the default, which follows a change while Kiln runs), Light or Dark. It applies when you save, to every window. Terminals stay dark in both.
+**Theme** is System (the default, which follows a change while Kiln runs), Light or Dark. It shows live before **Save**, and Save applies it to every window. Terminals stay dark in both.
 
 **Shell** is the system's (PowerShell, else `cmd`, on Windows; your login shell elsewhere), one of those found on this PC, or a command of your own. It is used by new terminals only; open ones keep theirs. Saving a shell that is not there gives an error.
 
