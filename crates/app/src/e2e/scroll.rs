@@ -11,6 +11,7 @@ use gpui::{
 };
 use kiln_core::layout::{Axis, TabSpec};
 use kiln_core::terminal::TerminalHandle;
+use kiln_core::terminal::row_map::RowMap;
 use kiln_core::windows::MAIN_WINDOW;
 
 use super::sessions::screen_rows;
@@ -632,6 +633,36 @@ fn prompt_stays_pinned_while_scrolled_up() {
     assert_eq!(offset(), 0, "a question");
     wheel(&mut h, over_text, 12.0, false);
     assert_eq!(pinned(&h), None, "no box while it asks");
+    h.finish();
+}
+
+/// Claude's prompt area is drawn on the bottom edge and the conversation stays at the top; a
+/// shell draws the same screen as the terminal has it.
+#[test]
+fn claudes_prompt_area_is_drawn_on_the_bottom_edge() {
+    let mut h = Harness::new("scroll-prompt-area");
+    h.open_workspace();
+    let (view, t) = open(&mut h, Some(waiting_tab()));
+    hold_claude(&mut h);
+    wait_until_waiting(&mut h, &t);
+    let (cols, rows) = t.with_model(|m| (m.size().cols, m.size().lines));
+    let rows = i32::try_from(rows).unwrap();
+    let rule = "─".repeat(cols);
+    let screen = format!(
+        "\x1b[2J\x1b[3J\x1b[H\x1b[?25hwelcome\r\n\r\n{rule}\r\n❯ \r\n{rule}\r\n  footer\x1b[2A\r\x1b[2C"
+    );
+    let placed = |h: &Harness| view.read_with(&h.cx, |v, _| v.placed());
+
+    t.set_claude_seen(true);
+    feed(&mut h, &view, &t, &screen);
+    let map = placed(&h);
+    assert_eq!(map.row(5), rows - 1, "the footer is on the last row");
+    assert_eq!(map.row(0), 0, "the conversation stays at the top");
+    assert_eq!(map.line(2), None, "the empty rows are above the box");
+
+    t.set_claude_seen(false);
+    feed(&mut h, &view, &t, "");
+    assert_eq!(placed(&h), RowMap::default(), "a shell");
     h.finish();
 }
 

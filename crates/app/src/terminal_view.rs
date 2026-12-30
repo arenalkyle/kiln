@@ -36,11 +36,12 @@ use kiln_core::terminal::keys::{
 use kiln_core::terminal::linktext::{CharCell, LineAt, line_at};
 use kiln_core::terminal::mouse::{self, Cell as MCell, MouseAction, MouseButtonKind, MouseMods};
 use kiln_core::terminal::prompt_box;
+use kiln_core::terminal::row_map::RowMap;
 use kiln_core::terminal::scroll::{
     RelativeDrag, RelativeThumb, Thumb, WheelOutcome, WheelRouter, wheel_reports,
 };
 use kiln_core::terminal::select::{SelectAt, SelectBy};
-use kiln_core::terminal::snapshot::{Snapshot, snapshot_live};
+use kiln_core::terminal::snapshot::{Snapshot, snapshot, snapshot_live};
 use kiln_core::terminal::type_path::type_paths;
 use kiln_core::terminal::{
     CursorShape, GridSize, Rgb, TermMode, TermModel, TerminalHandle, default_shell,
@@ -233,6 +234,9 @@ pub struct TerminalView {
     seen_output: Option<u64>,
     #[cfg(test)]
     jump_at: Rc<Cell<Bounds<Pixels>>>,
+    /// Which row showed which line in the last frame.
+    #[cfg(test)]
+    placed: Rc<Cell<RowMap>>,
     /// The arrow keys the last click in Claude's prompt sent.
     #[cfg(test)]
     pub moved: Vec<u8>,
@@ -328,6 +332,8 @@ impl TerminalView {
             seen_output: None,
             #[cfg(test)]
             jump_at: Rc::default(),
+            #[cfg(test)]
+            placed: Rc::default(),
             #[cfg(test)]
             moved: Vec::new(),
             asked: false,
@@ -769,6 +775,11 @@ impl TerminalView {
     #[cfg(test)]
     pub fn origin_x(&self) -> Pixels {
         self.metrics.get().origin.x
+    }
+
+    #[cfg(test)]
+    pub fn placed(&self) -> RowMap {
+        self.placed.get()
     }
 
     /// The top of the grid and the height of a row, as of the last frame.
@@ -1455,6 +1466,8 @@ impl Render for TerminalView {
         let find_bar = self.render_find(window, cx);
         let find = self.find.as_ref().map(|f| (f.needle.clone(), f.mark));
         let jump = self.render_jump(window, cx);
+        #[cfg(test)]
+        let placed = self.placed.clone();
 
         let terminal = div()
             .id(SharedString::from(format!(
@@ -1539,7 +1552,23 @@ impl Render for TerminalView {
                             width: bounds.size.width.as_f32(),
                             height: bounds.size.height.as_f32(),
                         });
-                        let snap = handle.snapshot(frac > 0.0, &pal);
+                        let claude = handle.runs_claude() && frac == 0.0;
+                        let (snap, marks) = handle.with_model(|m| {
+                            let mut snap = snapshot(m, frac > 0.0, &pal);
+                            let mut marks =
+                                find.as_ref().map_or_else(Vec::new, |(needle, mark)| {
+                                    needle.borrow_mut().visible(m, *mark)
+                                });
+                            let map = if claude {
+                                RowMap::claude(m)
+                            } else {
+                                RowMap::default()
+                            };
+                            map.place(&mut snap, &mut marks);
+                            #[cfg(test)]
+                            placed.set(map);
+                            (snap, marks)
+                        });
                         let height = bounds.size.height.as_f32();
                         let thumb = handle.with_model(|t| {
                             Thumb::new(
@@ -1554,9 +1583,6 @@ impl Render for TerminalView {
                                 relative_thumb(t.mode(), height, relative_drag)
                                     .map(|t| (t.top, t.height))
                             })
-                        });
-                        let marks = find.as_ref().map_or_else(Vec::new, |(needle, mark)| {
-                            handle.with_model(|m| needle.borrow_mut().visible(m, *mark))
                         });
                         Prepared {
                             pinned,
