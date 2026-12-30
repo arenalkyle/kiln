@@ -174,7 +174,7 @@ pub(crate) struct Found {
     pub(crate) kind: Destructive,
     pub(crate) command: String,
     pub(crate) words: Vec<String>,
-    /// Its targets come through a pipe.
+    /// A pipe comes before it, or `xargs` runs it.
     pub(crate) piped: bool,
     pub(crate) affected: Option<Affected>,
 }
@@ -205,8 +205,6 @@ pub(crate) fn destructive(parts: &[Part], at: usize, dir: &str, shell: Shell) ->
     }
     let mut command = part.words.join(" ");
     let mut affected = None;
-    // A removal that names no target takes them from its input.
-    let mut unnamed = false;
     let kind = match name.as_str() {
         "git" => {
             affected = git_destroys(args, dir)?;
@@ -221,7 +219,7 @@ pub(crate) fn destructive(parts: &[Part], at: usize, dir: &str, shell: Shell) ->
             if fed {
                 targets.retain(|t| t != "{}");
             } else if targets.is_empty() {
-                unnamed = true;
+                // A removal that names no target takes them from its input.
                 targets = piped_from(parts, at).unwrap_or_default();
             }
             lost(&targets, dir).then_some(Destructive::Files)?
@@ -239,7 +237,11 @@ pub(crate) fn destructive(parts: &[Part], at: usize, dir: &str, shell: Shell) ->
         command = command.chars().take(COMMAND_MAX - 1).collect();
         command.push('…');
     }
-    let piped = part.piped && (fed || unnamed || args.iter().any(|a| a.contains('$')));
+    // What a pipe hands on cannot be told from the words, so any pipe before it counts.
+    let piped = fed
+        || part.piped
+        || part.substituted_pipe
+        || parts[..at].iter().any(|p| p.next == Some(Op::Pipe));
     Some(Found {
         kind,
         command,

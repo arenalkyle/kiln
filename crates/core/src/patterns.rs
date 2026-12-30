@@ -134,8 +134,11 @@ fn written(word: &str) -> String {
 /// `pattern` trimmed, or why it cannot be saved.
 pub fn check(pattern: &str) -> Result<&str, &'static str> {
     match tokens(pattern).first() {
+        // A path with a `*` in it, such as `./*.sh`, is a program as run.
         Some(Some(first))
-            if !first.is_empty() && !first.contains('*') && !first.starts_with('-') =>
+            if !first.is_empty()
+                && (!first.contains('*') || first.contains(['/', '\\']))
+                && !first.starts_with('-') =>
         {
             Ok(pattern.trim())
         }
@@ -170,8 +173,8 @@ fn git_subcommand(words: &[String]) -> Option<usize> {
     None
 }
 
-/// The words kept for a command whose targets come through a pipe: an empty word, which no
-/// program is, then the whole command as run.
+/// The words kept for a command with a pipe before it or run by `xargs`: an empty word, which
+/// no program is, then the whole command as run.
 pub(crate) fn piped_words(command: &str) -> Vec<String> {
     vec![String::new(), command.to_owned()]
 }
@@ -183,7 +186,8 @@ fn whole_command(words: &[String]) -> Option<&str> {
     }
 }
 
-/// Whether `words` are those of a command fed by a pipe, hidden only as a whole.
+/// Whether `words` are those of a command after a pipe or under `xargs`, hidden only as a
+/// whole.
 pub fn is_piped(words: &[String]) -> bool {
     whole_command(words).is_some()
 }
@@ -236,7 +240,8 @@ fn glob(pattern: &[Option<String>], words: &[String]) -> bool {
 }
 
 /// Whether `pattern` matches the words of one part of a command, as run or without the options
-/// before the subcommand. A command fed by a pipe is matched only by its whole command.
+/// before the subcommand. A command after a pipe or under `xargs` is matched only by its whole
+/// command.
 pub fn matches(pattern: &str, words: &[String]) -> bool {
     let Ok(trimmed) = check(pattern) else {
         return false;
@@ -254,7 +259,7 @@ pub fn matches(pattern: &str, words: &[String]) -> bool {
 }
 
 /// The pattern offered for a command: program, subcommand and `*`, else the command as run.
-/// For a command fed by a pipe, the whole of it.
+/// For a command after a pipe or under `xargs`, the whole of it.
 pub fn propose(words: &[String]) -> String {
     if let Some(command) = whole_command(words) {
         return written_command(command);
@@ -394,21 +399,106 @@ mod tests {
     }
 
     #[test]
-    fn a_command_not_fed_by_a_pipe_is_offered_as_before() {
-        assert_eq!(propose(&warned("xargs -a list rm -rf")), "rm -rf");
-        assert_eq!(propose(&warned("xargs rm -rf < list")), "rm -rf");
-        assert_eq!(
-            propose(&warned("git status | cat; rm -rf src")),
-            "rm -rf src"
-        );
-        assert_eq!(
-            propose(&warned("(ls a | cat); xargs -a list rm -rf")),
-            "rm -rf"
-        );
-        assert_eq!(
-            propose(&warned("ls | cat && git reset --hard")),
-            "git reset *"
-        );
+    fn a_deletion_after_a_pipe_or_under_xargs_is_offered_whole() {
+        use Shell::{Posix, PowerShell};
+        // `X` is what the second command swaps for `/`.
+        for (command, offer, shell) in [
+            (
+                "Get-ChildItem X | Remove-Item -Recurse -Force -WarningAction SilentlyContinue",
+                "Get-ChildItem X | Remove-Item -Recurse -Force -WarningAction SilentlyContinue",
+                PowerShell,
+            ),
+            (
+                "Get-ChildItem X | Remove-Item -Recurse -Force -ErrorVariable err",
+                "Get-ChildItem X | Remove-Item -Recurse -Force -ErrorVariable err",
+                PowerShell,
+            ),
+            (
+                "Get-ChildItem X | Remove-Item -Recurse -Force *>$null",
+                "Get-ChildItem X | Remove-Item -Recurse -Force *>$null",
+                PowerShell,
+            ),
+            (
+                "gci X | % { Write-Host $($_.Name.Trim()); ri -Recurse $_ }",
+                "gci X | % { Write-Host $($_.Name.Trim()); ri -Recurse $_ }",
+                PowerShell,
+            ),
+            (
+                "ls X | { n=$((1+2)); xargs rm -rf; }",
+                "ls X | { n=$((1+2)); xargs rm -rf; }",
+                Posix,
+            ),
+            (
+                "ls X | { case $x in\n a) echo;;\n esac\n xargs rm -rf; }",
+                "ls X | { case $x in␊ a) echo;;␊ esac␊ xargs rm -rf; }",
+                Posix,
+            ),
+            ("ls X | rm -rf `cat`", "ls X | rm -rf `cat`", Posix),
+            (
+                r"printf 'X\0' | find -files0-from - -delete",
+                r"printf 'X\0' | find -files0-from - -delete",
+                Posix,
+            ),
+            (
+                "git diff --name-only X | git checkout --pathspec-from-file=-",
+                "git diff --name-only X | git checkout --pathspec-from-file=-",
+                Posix,
+            ),
+            (
+                "f() { xargs rm -rf; }; ls X | f",
+                "f() { xargs rm -rf; }; ls X | f",
+                Posix,
+            ),
+            (
+                "ls X | while read d; do cd \"$d\"; rm -rf ./*; done",
+                "ls X | while read d; do cd \"$d\"; rm -rf ./*; done",
+                Posix,
+            ),
+            ("ls X | xargs rm -rf", "ls X | xargs rm -rf", Posix),
+            ("ls X |& xargs rm -rf", "ls X |& xargs rm -rf", Posix),
+            (
+                "echo $(ls X | cat); rm -rf y",
+                "echo $(ls X | cat); rm -rf y",
+                Posix,
+            ),
+            ("ls X | cat; rm -rf src", "ls X | cat; rm -rf src", Posix),
+            (
+                "x=\"$(ls X | cat)\"; rm -rf y",
+                "x=\"$(ls X | cat)\"; rm -rf y",
+                Posix,
+            ),
+            ("xargs -a X rm -rf", "xargs -a X rm -rf", Posix),
+            ("xargs rm -rf < X", "xargs rm -rf < X", Posix),
+            ("./*.sh X | xargs rm -rf", "./*.sh X | xargs rm -rf", Posix),
+        ] {
+            let of = |x: &str| command.replace('X', x);
+            let words = warned_in(&of("build"), shell);
+            let pattern = propose(&words);
+            assert_eq!(pattern, offer.replace('X', "build"), "{command}");
+            assert_eq!(check(&pattern), Ok(pattern.as_str()), "{command}");
+            assert!(matches(&pattern, &words), "{command}");
+            assert!(!matches(&pattern, &warned_in(&of("/"), shell)), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_command_with_no_pipe_before_and_no_xargs_is_offered_as_before() {
+        for (command, offer) in [
+            ("rm -rf src; ls | cat", "rm -rf src"),
+            ("rm -rf src | cat", "rm -rf src"),
+            ("(rm -rf src) |& cat", "rm -rf src"),
+            ("a || rm -rf b", "rm -rf b"),
+            ("x=$(a || b); rm -rf src", "rm -rf src"),
+            ("echo \"$(a || b)\" \"c|d\"; rm -rf src", "rm -rf src"),
+            ("echo 'a|b' \"c|d\" e\\|f; rm -rf src", "rm -rf src"),
+            ("echo >| log; rm -rf src # a|b", "rm -rf src"),
+            ("cat <<E\na|b\nE\nrm -rf src", "rm -rf src"),
+            ("git reset --hard && ls | cat", "git reset *"),
+        ] {
+            let words = warned(command);
+            assert_eq!(propose(&words), offer, "{command}");
+            assert!(matches(offer, &words), "{command}");
+        }
     }
 
     #[test]

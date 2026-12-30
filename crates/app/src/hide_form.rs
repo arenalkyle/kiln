@@ -41,7 +41,7 @@ pub enum HideEvent {
 pub struct HideForm {
     /// `None` for the same-file warning, which has no command.
     pattern: Option<Entity<InputState>>,
-    /// The warning is about a command fed by a pipe.
+    /// The warning is about a command after a pipe or under `xargs`.
     piped: bool,
     error: Option<&'static str>,
     focus: FocusHandle,

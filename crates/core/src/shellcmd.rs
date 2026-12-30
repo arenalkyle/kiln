@@ -40,6 +40,8 @@ pub struct Part {
     pub timed: bool,
     /// Standard input is a pipe, its own or that of a group or loop it is in.
     pub piped: bool,
+    /// A substitution in it, or in a part before it, holds a pipe.
+    pub substituted_pipe: bool,
     /// The bodies of the heredocs fed to it.
     pub heredoc: String,
 }
@@ -60,6 +62,7 @@ pub fn parts(command: &str, shell: Shell) -> Vec<Part> {
                     p.negated |= part.negated;
                     p.timed |= part.timed;
                     p.piped |= part.piped;
+                    p.substituted_pipe |= part.substituted_pipe;
                 }
                 if let Some(last) = inner.last_mut() {
                     last.next = part.next;
@@ -186,6 +189,8 @@ struct Splitter {
     target: bool,
     /// A pipe leads to the part being read.
     after_pipe: bool,
+    /// A substitution read so far holds a pipe.
+    substituted_pipe: bool,
     /// For each open bracket, and each open loop or branch: whether a pipe feeds it.
     groups: Vec<bool>,
     blocks: Vec<bool>,
@@ -226,6 +231,7 @@ impl Splitter {
         }
         part.next = op;
         part.piped |= piped;
+        part.substituted_pipe |= self.substituted_pipe;
         self.after_pipe = op == Some(Op::Pipe);
         let keyword = part
             .words
@@ -242,6 +248,13 @@ impl Splitter {
     }
 }
 
+/// Whether `chars[i]` is a `|` that is not half of `||`.
+fn lone_pipe(chars: &[char], i: usize) -> bool {
+    chars[i] == '|'
+        && chars.get(i + 1) != Some(&'|')
+        && i.checked_sub(1).is_none_or(|p| chars[p] != '|')
+}
+
 fn split(command: &str, shell: Shell) -> Vec<Part> {
     let chars: Vec<char> = command.chars().collect();
     let at = |i: usize| chars.get(i).copied();
@@ -253,6 +266,7 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
         in_word: false,
         target: false,
         after_pipe: false,
+        substituted_pipe: false,
         groups: Vec::new(),
         blocks: Vec::new(),
     };
@@ -295,10 +309,17 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
         match c {
             '\'' | '"' => {
                 s.in_word = true;
+                // Double quotes run the substitutions in them.
+                let mut substitutes = false;
                 while let Some(q) = at(i) {
                     i += 1;
                     if q == c {
                         break;
+                    }
+                    if c == '"' {
+                        substitutes |=
+                            (q == '$' && at(i) == Some('(')) || (q == '`' && shell == Shell::Posix);
+                        s.substituted_pipe |= substitutes && lone_pipe(&chars, i - 1);
                     }
                     if q == escape && c == '"' && matches!(at(i), Some('"' | '\\' | '$' | '`')) {
                         s.push(chars[i]);
@@ -318,7 +339,10 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
                 depth -= 1;
                 s.push(c);
             }
-            _ if depth > 0 => s.push(c),
+            _ if depth > 0 => {
+                s.substituted_pipe |= lone_pipe(&chars, i - 1);
+                s.push(c);
+            }
             '$' if shell == Shell::PowerShell && at(i) == Some('{') => {
                 s.push(c);
                 while let Some(q) = at(i) {
@@ -443,6 +467,10 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
                     s.part.redirected |= to_stderr;
                     s.part.merged |= fd.as_deref() == Some("2");
                 } else {
+                    // `>|` writes over a file; it is not a pipe.
+                    if at(i) == Some('|') {
+                        i += 1;
+                    }
                     s.part.redirected |= fd.as_deref().is_none_or(|fd| fd == "1");
                     s.part.stderr_lost |= fd.as_deref() == Some("2");
                     s.target = true;
