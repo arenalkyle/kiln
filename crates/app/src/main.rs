@@ -34,6 +34,7 @@ mod notifications;
 mod notifier;
 mod page_shots_view;
 mod phone;
+mod plan_panel;
 mod popups;
 mod processes_panel;
 mod quick_open;
@@ -68,9 +69,9 @@ use gpui_platform::application;
 #[cfg(windows)]
 use kiln_app_model::console;
 use kiln_app_model::{
-    cards_model, chips, diff_poll, ghosts_model, panel_sides, popups_model, result_view,
-    status_bar_model, terminal_header, ticker_model, tickets_model, warnings_model, wide_view,
-    writes,
+    cards_model, chips, diff_poll, ghosts_model, panel_sides, plan_model, popups_model,
+    result_view, status_bar_model, terminal_header, ticker_model, tickets_model, warnings_model,
+    wide_view, writes,
 };
 use kiln_core::Dirs;
 use kiln_core::instance::{self, Claim};
@@ -91,6 +92,7 @@ fn init_app(cx: &mut App) {
     sidebar::bind_keys(cx);
     cards_panel::bind_keys(cx);
     todo_panel::bind_keys(cx);
+    plan_panel::bind_keys(cx);
     quick_open::bind_keys(cx);
     search_panel::bind_keys(cx);
     background::init(cx);

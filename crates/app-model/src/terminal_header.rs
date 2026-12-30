@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use kiln_core::Workspace;
 use kiln_core::folders::ProcessTable;
 use kiln_core::gitinfo::probe;
+use kiln_core::plan::Plan;
 use kiln_core::terminal::{TerminalHandle, TerminalId};
 use kiln_core::ticket::Ticket;
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
@@ -123,13 +124,22 @@ fn found_doc(ws: &Workspace, target: &DocTarget) -> Option<WorkingDoc> {
     })
 }
 
-/// The quiet line above a terminal (P4.2.2): its folder, then its branch.
+/// The quiet line above a terminal (P4.2.2): its folder, its branch, then the plan marker.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PlaceLine {
     pub folder: Option<String>,
     pub branch: Option<String>,
     /// The folder's full path.
     pub tooltip: Option<String>,
+    /// The Session's plan marker (ADR-0033).
+    pub plan: Option<String>,
+}
+
+impl PlaceLine {
+    pub fn with_plan(mut self, plan: Option<&Plan>) -> Self {
+        self.plan = plan.map(Plan::marker);
+        self
+    }
 }
 
 /// Empty until the folder is known: the line is there all the same.
@@ -141,6 +151,7 @@ pub fn place_line(header: Option<&Header>, home: Option<&Path>) -> PlaceLine {
         folder: Some(short_folder(folder, home)),
         branch: header.branch.as_ref().map(|b| format!("\u{2387} {b}")),
         tooltip: Some(folder.display().to_string()),
+        plan: None,
     }
 }
 
@@ -176,6 +187,38 @@ pub fn short_folder(folder: &Path, home: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_line_carries_the_three_marker_texts() {
+        let list = |lines: &str| {
+            kiln_core::ticket::criteria(&format!("## Acceptance criteria\n{lines}\n"))
+        };
+        let phase = |ticked: usize| kiln_core::plan::Phase {
+            id: "kiln-1.1".parse().expect("an id"),
+            title: "One".into(),
+            state: kiln_core::ticket::State::Done,
+            criteria: list(&["- [x] c\n".repeat(ticked), "- [ ] c\n".repeat(5 - ticked)].concat()),
+        };
+        let mut plan = Plan {
+            id: "kiln-1".parse().expect("an id"),
+            title: "Big".into(),
+            criteria: Vec::new(),
+            phases: vec![phase(2); 8],
+            current: Some(2),
+        };
+        let text = |plan: &Plan| PlaceLine::default().with_plan(Some(plan)).plan;
+        assert_eq!(text(&plan).as_deref(), Some("Phase 3 of 8 \u{b7} 2 of 5"));
+        plan.current = Some(7);
+        for p in &mut plan.phases {
+            p.criteria.clear();
+        }
+        assert_eq!(text(&plan).as_deref(), Some("Phase 8 of 8"));
+        plan.phases.clear();
+        plan.current = None;
+        plan.criteria = phase(2).criteria;
+        assert_eq!(text(&plan).as_deref(), Some("2 of 5"));
+        assert_eq!(PlaceLine::default().with_plan(None).plan, None);
+    }
 
     fn path(text: &str) -> PathBuf {
         PathBuf::from(text.replace('/', MAIN_SEPARATOR_STR))

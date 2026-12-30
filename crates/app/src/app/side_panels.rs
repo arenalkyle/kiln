@@ -7,6 +7,7 @@ use super::{AppView, ScreenKind};
 use crate::diff_sidebar::DiffSidebar;
 use crate::ghosts_panel::{GhostsEvent, GhostsPanel};
 use crate::panel_sides::Panel;
+use crate::plan_panel::{ClosePlan, PlanPanel};
 #[cfg(test)]
 use crate::restore_bar::RestoreBar;
 use crate::sidebar::{FocusTarget, TicketsSidebar};
@@ -16,6 +17,7 @@ use crate::todo_panel::{CloseTodo, TodoPanel};
 pub(super) struct State {
     pub(super) todo_subs: Option<[Subscription; 2]>,
     pub(super) ghosts_subs: Option<[Subscription; 2]>,
+    pub(super) plan_sub: Option<Subscription>,
     /// The Workspace the diff panel, Todo panel and ticket sidebar were made for.
     pub(super) sidebar_root: Option<PathBuf>,
     pub(super) diff_sub: Option<Subscription>,
@@ -92,6 +94,16 @@ impl AppView {
                 }),
             ]);
             self.ghosts_panel = Some(ghosts);
+            let plan = {
+                let area = area.clone();
+                cx.new(|cx| PlanPanel::new(area, cx))
+            };
+            self.side_panels.plan_sub = Some(cx.subscribe_in(
+                &plan,
+                window,
+                |this, _, _: &ClosePlan, window, cx| this.set_plan_open(false, window, cx),
+            ));
+            self.plan_panel = Some(plan);
         }
         if let Some(todo) = &self.todo_panel {
             let side = self.panel_sides().todo;
@@ -100,6 +112,10 @@ impl AppView {
         if let Some(ghosts) = &self.ghosts_panel {
             let side = self.panel_sides().ghosts;
             ghosts.update(cx, |p, cx| p.set_side(side, cx));
+        }
+        if let Some(plan) = &self.plan_panel {
+            let side = self.panel_sides().plan;
+            plan.update(cx, |p, cx| p.set_side(side, cx));
         }
         if !self.settings.tickets_enabled {
             self.sidebar = None;
@@ -156,6 +172,31 @@ impl AppView {
                 self.reshare(Panel::Ghosts, open);
             }
             self.ghosts_open = open;
+            if present {
+                self.save_widths(cx);
+            }
+        }
+        if !open {
+            self.focus_terminal(window, cx);
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn plan_panel(&self) -> Option<&Entity<PlanPanel>> {
+        self.plan_panel.as_ref()
+    }
+
+    pub fn set_plan_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open {
+            self.bump(Panel::Plan, cx);
+        }
+        if self.plan_open != open {
+            let present = self.plan_panel.is_some();
+            if present {
+                self.reshare(Panel::Plan, open);
+            }
+            self.plan_open = open;
             if present {
                 self.save_widths(cx);
             }

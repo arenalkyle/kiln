@@ -16,16 +16,18 @@ pub enum Panel {
     Diff,
     Todo,
     Ghosts,
+    Plan,
     Settings,
 }
 
 /// The order on either side, from the window's edge towards the terminals.
-const OUTER_FIRST: [Panel; 6] = [
+const OUTER_FIRST: [Panel; 7] = [
     Panel::Sessions,
     Panel::Tickets,
     Panel::Diff,
     Panel::Todo,
     Panel::Ghosts,
+    Panel::Plan,
     Panel::Settings,
 ];
 
@@ -37,6 +39,7 @@ impl Panel {
             Self::Diff => sides.diff,
             Self::Todo => sides.todo,
             Self::Ghosts => sides.ghosts,
+            Self::Plan => sides.plan,
             Self::Settings => Side::Right,
         }
     }
@@ -44,7 +47,12 @@ impl Panel {
     /// The width of its resize handle; 0 where it has none.
     pub fn divider(self) -> f32 {
         match self {
-            Self::Tickets | Self::Diff | Self::Todo | Self::Ghosts | Self::Settings => DIVIDER,
+            Self::Tickets
+            | Self::Diff
+            | Self::Todo
+            | Self::Ghosts
+            | Self::Plan
+            | Self::Settings => DIVIDER,
             Self::Sessions => 0.0,
         }
     }
@@ -57,6 +65,7 @@ impl Panel {
             Self::Diff => "diff",
             Self::Todo => "todo",
             Self::Ghosts => "ghosts",
+            Self::Plan => "plan",
             Self::Settings => "settings",
         }
     }
@@ -317,11 +326,12 @@ pub fn drawn(open: &[(Panel, Share)], limit: f32) -> Vec<(Panel, f32)> {
 mod tests {
     use super::*;
 
-    const PANELS: [Panel; 5] = [
+    const PANELS: [Panel; 6] = [
         Panel::Tickets,
         Panel::Diff,
         Panel::Todo,
         Panel::Ghosts,
+        Panel::Plan,
         Panel::Settings,
     ];
 
@@ -339,6 +349,7 @@ mod tests {
             diff: side(2),
             todo: side(3),
             ghosts: side(4),
+            plan: side(5),
             ..PanelSides::default()
         }
     }
@@ -356,7 +367,7 @@ mod tests {
     #[test]
     fn every_combination_of_sides_gives_each_open_panel_once_in_order() {
         let open = wide(&PANELS.map(|p| (p, 300.0)));
-        for bits in 0..32 {
+        for bits in 0..64 {
             let sides = sides(bits);
             let columns = arrange(&sides, Some(68.0), &open, 10_000.0);
             for panel in OUTER_FIRST {
@@ -423,7 +434,7 @@ mod tests {
     #[test]
     fn settings_is_on_the_right_next_to_the_terminals_whatever_the_sides() {
         let open = wide(&PANELS.map(|p| (p, 300.0)));
-        for bits in 0..32 {
+        for bits in 0..64 {
             let columns = arrange(&sides(bits), None, &open, 10_000.0);
             assert_eq!(names(&columns.right).last(), Some(&Panel::Settings));
         }
@@ -454,6 +465,7 @@ mod tests {
             [
                 Panel::Todo,
                 Panel::Ghosts,
+                Panel::Plan,
                 Panel::Settings,
                 Panel::Diff,
                 Panel::Tickets

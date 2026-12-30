@@ -6,6 +6,11 @@ impl TerminalArea {
         self.headers.get(&id)
     }
 
+    /// The plan of the Session in terminal `id`, as of the last poll.
+    pub fn plan(&self, id: TerminalId) -> Option<&Plan> {
+        self.polling.plans.get(&id)
+    }
+
     /// What the Sessions left running (38.2).
     pub fn left_running(&self) -> &Running {
         &self.running
