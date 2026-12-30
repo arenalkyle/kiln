@@ -16,12 +16,13 @@ use kiln_core::windows::MAIN_WINDOW;
 use kiln_core::workspace::Workspace;
 
 use super::Harness;
-use super::sessions::area;
+use super::sessions::{area, click};
 use crate::background;
 use crate::close_prompt::Target;
 use crate::ghosts_model::{Group, Passed, Row, Snapshot};
 use crate::ghosts_panel::{GhostsEvent, GhostsPanel};
 use crate::terminal_area::TerminalArea;
+use crate::tokens::HIT_TARGET;
 
 fn row(n: usize) -> Row {
     Row {
@@ -329,26 +330,47 @@ fn a_model_chosen_in_the_panel_is_saved_alone() {
     assert_eq!(models(&h), pair("haiku", "opus"));
 }
 
-#[test]
-fn a_narrow_panel_holds_the_whole_header() {
-    let mut h = Harness::sized("ghosts-narrow", 480.0);
-    h.open_workspace();
-    let panel = open_panel(&mut h);
-    h.settle();
-    let at = |name: &str| {
+/// The panel's bounds, and the header controls' with their bounds, as drawn now.
+fn header_controls(
+    h: &Harness,
+    panel: &Entity<GhostsPanel>,
+) -> (
+    gpui::Bounds<gpui::Pixels>,
+    Vec<(&'static str, gpui::Bounds<gpui::Pixels>)>,
+) {
+    let at = |name: &'static str| {
         panel
             .read_with(&h.cx, |p, _| p.mark_bounds(name))
             .unwrap_or_else(|| panic!("{name} is drawn"))
     };
-    let outer = at("ghosts-panel");
-    assert!(outer.size.width <= px(200.0), "{outer:?}");
-    for name in [
+    let names = [
+        "ghosts-title",
         "ghosts-switch",
+        "ghosts-views",
+        "ghosts-view-list",
+        "ghosts-view-tree",
+        "ghosts-close",
         "ghosts-build",
         "ghosts-review",
-        "ghosts-close",
-    ] {
-        let inner = at(name);
+    ];
+    (at("ghosts-panel"), names.map(|n| (n, at(n))).to_vec())
+}
+
+/// How many lines the controls sit on: centres closer than 1 px share a line.
+fn lines(controls: &[(&str, gpui::Bounds<gpui::Pixels>)]) -> usize {
+    let mut centres: Vec<f32> = controls
+        .iter()
+        .map(|(_, b)| f32::from(b.center().y))
+        .collect();
+    centres.sort_by(f32::total_cmp);
+    1 + centres.windows(2).filter(|w| w[1] - w[0] >= 1.0).count()
+}
+
+fn assert_header_bounds(
+    outer: gpui::Bounds<gpui::Pixels>,
+    controls: &[(&str, gpui::Bounds<gpui::Pixels>)],
+) {
+    for (name, inner) in controls {
         assert!(
             inner.size.width > px(0.0)
                 && inner.left() >= outer.left()
@@ -358,6 +380,123 @@ fn a_narrow_panel_holds_the_whole_header() {
             "{name} {inner:?} in {outer:?}"
         );
     }
+    for (name, inner) in controls.iter().filter(|(n, _)| *n != "ghosts-title") {
+        assert!(
+            (inner.size.height - HIT_TARGET).abs() < px(0.5),
+            "{name} is 28 px high: {inner:?}"
+        );
+    }
+    let at = |name: &str| controls.iter().find(|(n, _)| *n == name).map(|(_, b)| *b);
+    let title = at("ghosts-title").expect("title is drawn");
+    let build = at("ghosts-build").expect("build is drawn");
+    assert!(
+        (title.left() - build.left()).abs() < px(1.0),
+        "one left edge: {title:?} {build:?}"
+    );
+}
+
+#[test]
+fn the_header_is_two_rows_at_320_px() {
+    let mut h = Harness::new("ghosts-header-320");
+    h.open_workspace();
+    let panel = open_panel(&mut h);
+    h.settle();
+    let (outer, controls) = header_controls(&h, &panel);
+    assert!(
+        outer.size.width <= px(320.0) && outer.size.width >= px(318.0),
+        "{outer:?}"
+    );
+    assert_header_bounds(outer, &controls);
+    assert_eq!(lines(&controls), 2, "{controls:?}");
+    let at = |name: &str| controls.iter().find(|(n, _)| *n == name).map(|(_, b)| *b);
+    let list = at("ghosts-view-list").expect("List is drawn");
+    let tree = at("ghosts-view-tree").expect("Tree is drawn");
+    assert!(
+        (list.right() - tree.left()).abs() < px(0.5),
+        "{list:?} {tree:?}"
+    );
+}
+
+#[test]
+fn the_header_wraps_to_three_rows_at_200_px() {
+    let mut h = Harness::sized("ghosts-header-200", 480.0);
+    h.open_workspace();
+    let panel = open_panel(&mut h);
+    h.settle();
+    let (outer, controls) = header_controls(&h, &panel);
+    assert!(
+        outer.size.width <= px(200.0) && outer.size.width >= px(198.0),
+        "{outer:?}"
+    );
+    assert_header_bounds(outer, &controls);
+    assert_eq!(lines(&controls), 3, "{controls:?}");
+}
+
+#[test]
+fn list_and_tree_are_one_choice() {
+    let mut h = Harness::new("ghosts-views-choice");
+    h.open_workspace();
+    let panel = open_panel(&mut h);
+    h.settle();
+    let choose = |h: &mut Harness, name: &str| {
+        let at = panel
+            .read_with(&h.cx, |p, _| p.mark_bounds(name))
+            .expect("the view button is drawn");
+        click(h, at.center());
+        h.settle();
+        panel.read_with(&h.cx, |p, _| p.shows_tree())
+    };
+    assert!(!panel.read_with(&h.cx, |p, _| p.shows_tree()));
+    assert!(choose(&mut h, "ghosts-view-tree"));
+    assert!(choose(&mut h, "ghosts-view-tree"));
+    assert!(!choose(&mut h, "ghosts-view-list"));
+    assert!(!choose(&mut h, "ghosts-view-list"));
+}
+
+#[test]
+fn stop_all_is_drawn_only_while_a_ghost_works() {
+    let mut h = Harness::new("ghosts-stop-all-shown");
+    h.open_workspace();
+    let area = area(&mut h);
+    let show = |h: &mut Harness, rows: Vec<Row>| {
+        let view = Snapshot {
+            rows,
+            ..Snapshot::default()
+        };
+        h.update(|_, cx| area.update(cx, |a, cx| a.set_ghosts(view, cx)));
+        h.settle();
+    };
+    show(&mut h, Vec::new());
+    let panel = open_panel(&mut h);
+    h.settle();
+    let drawn = |h: &Harness| {
+        panel
+            .read_with(&h.cx, |p, _| p.mark_bounds("ghosts-stop-all"))
+            .is_some()
+    };
+    assert!(!drawn(&h));
+    show(&mut h, vec![row(1)]);
+    assert!(drawn(&h));
+    let (outer, controls) = header_controls(&h, &panel);
+    let stop = panel
+        .read_with(&h.cx, |p, _| p.mark_bounds("ghosts-stop-all"))
+        .expect("Stop all is drawn");
+    assert!(
+        controls.iter().all(|(_, b)| stop.top() > b.bottom()),
+        "{stop:?} {controls:?}"
+    );
+    assert!(
+        outer.bottom() - stop.bottom() < px(8.0),
+        "{stop:?} {outer:?}"
+    );
+    show(
+        &mut h,
+        vec![Row {
+            group: Group::Queued,
+            ..row(3)
+        }],
+    );
+    assert!(!drawn(&h));
 }
 
 #[test]

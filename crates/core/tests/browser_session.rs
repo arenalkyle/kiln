@@ -8,6 +8,22 @@ use kiln_core::session::{Binding, StartOptions, prepare_session_opts};
 use kiln_core::terminal::TerminalService;
 use kiln_core::{Dirs, Settings, Workspace, browser};
 
+/// Every file still below `dir`, for the failure message.
+fn files_under(dir: &Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.is_dir() {
+            files.extend(files_under(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
 #[test]
 fn a_claude_session_gets_a_browser_that_ends_with_its_terminal() {
     if browser::find_browser().is_none() {
@@ -57,7 +73,14 @@ fn a_claude_session_gets_a_browser_that_ends_with_its_terminal() {
     let folder = dirs.data_dir().join("browser").join(prepared.id.as_str());
     let start = Instant::now();
     while browser.is_running() || folder.exists() {
-        assert!(start.elapsed() < Duration::from_secs(60), "browser left");
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "browser left: is_running {}, terminal exit {:?}, folder exists {}, files {:?}",
+            browser.is_running(),
+            terminals.get(id).and_then(|t| t.exit_status()),
+            folder.exists(),
+            files_under(&folder),
+        );
         std::thread::sleep(Duration::from_millis(100));
     }
     terminals.close_all();
