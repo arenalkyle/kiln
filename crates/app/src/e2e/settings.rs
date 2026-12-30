@@ -161,7 +161,7 @@ fn an_error_opens_its_section_and_scrolls_to_it() {
     let mut h = Harness::new("settings-error");
     h.open_workspace();
     let page = open(&mut h);
-    resize(&mut h, 600.0, 500.0);
+    resize(&mut h, 600.0, 320.0);
     assert!(!listed(&mut h, &page).contains(&"idle_alert_minutes"));
     h.update(|window, cx| {
         page.update(cx, |p, cx| {
@@ -181,6 +181,11 @@ fn an_error_opens_its_section_and_scrolls_to_it() {
             .starts_with("Idle alert (minutes): "),
     );
     assert!(page.read_with(&h.cx, |p, _| p.is_in_view("idle_alert_minutes")));
+    // From the top the row cannot be seen, so the page did scroll to it.
+    page.read_with(&h.cx, |p, _| p.scroll_to_y(px(0.0)));
+    h.update(|window, _| window.refresh());
+    h.settle();
+    assert!(!page.read_with(&h.cx, |p, _| p.is_in_view("idle_alert_minutes")));
     h.finish();
 }
 
@@ -414,5 +419,15 @@ fn a_refused_value_of_the_file_is_named_on_the_page() {
     });
     let notice = page.read_with(&h.cx, |p, _| p.refused_notice());
     assert!(notice.expect("a notice").ends_with("theme"));
+    h.finish();
+}
+
+#[test]
+fn the_settings_key_opens_the_page_and_never_closes_it() {
+    let mut h = Harness::sized("settings-key", 1400.0);
+    h.open_workspace();
+    open(&mut h);
+    h.press(crate::SETTINGS_KEY);
+    page(&mut h);
     h.finish();
 }
