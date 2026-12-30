@@ -139,6 +139,8 @@ pub fn types_text(
 ///   keeps getting a plain Enter.
 /// - Ctrl+Backspace deletes a word. On Windows `^H` does that; elsewhere Claude Code and shells
 ///   read `^H` as Backspace, so they get Alt+Backspace. Full-screen programs keep `^H`.
+/// - Claude Code: Ctrl+Enter sends what is queued. It sends `ESC[13;5u`; a shell keeps getting a
+///   plain Enter.
 pub fn encode_terminal_key(
     key: &str,
     key_char: Option<&str>,
@@ -149,10 +151,19 @@ pub fn encode_terminal_key(
     if ctx.claude && key == "enter" && mods.shift && plain {
         return Some(b"\n".to_vec());
     }
+    if ctx.claude && key == "enter" && mods.ctrl && !mods.alt && !mods.shift {
+        return Some(b"\x1b[13;5u".to_vec());
+    }
     if key == "backspace" && mods.ctrl && !ctx.windows && (ctx.claude || !ctx.alt_screen) {
         return Some(vec![0x1b, 0x7f]);
     }
     encode_key(key, key_char, mods, ctx.app_cursor)
+}
+
+/// For a Ctrl key sent to Claude Code from a scrolled-up view: whether the view goes to the
+/// bottom, where what the key opens or changes is. `None` for any other key, AltGr included.
+pub fn ctrl_key_shows_bottom(key: &str, mods: KeyMods) -> Option<bool> {
+    (mods.ctrl && !mods.alt).then_some(matches!(key, "b" | "g" | "o" | "r" | "t" | "x"))
 }
 
 /// A key that works the clipboard instead of reaching the program.
@@ -232,6 +243,7 @@ pub fn encode_key(
         }
     };
     let out = match key {
+        "enter" if mods.alt && !mods.ctrl => b"\x1b\r".to_vec(),
         "enter" => b"\r".to_vec(),
         "backspace" => {
             if mods.ctrl {
@@ -369,6 +381,39 @@ mod tests {
         assert_eq!(enter(SHIFT, false), b"\r");
         assert_eq!(enter(NONE, true), b"\r");
         assert_eq!(enter(CTRL_SHIFT, true), b"\r");
+    }
+
+    #[test]
+    fn enter_alt_enter_and_ctrl_enter_differ() {
+        let enter = |mods, claude| {
+            let ctx = KeyContext {
+                claude,
+                ..KeyContext::default()
+            };
+            encode_terminal_key("enter", None, mods, ctx).unwrap()
+        };
+        let ctrl = KeyMods { ctrl: true, ..NONE };
+        let alt = KeyMods { alt: true, ..NONE };
+        for claude in [true, false] {
+            assert_eq!(enter(NONE, claude), b"\r");
+            assert_eq!(enter(alt, claude), b"\x1b\r");
+        }
+        assert_eq!(enter(ctrl, true), b"\x1b[13;5u");
+        assert_eq!(enter(ctrl, false), b"\r", "a shell as before");
+    }
+
+    #[test]
+    fn only_some_ctrl_keys_show_the_bottom() {
+        let ctrl = KeyMods { ctrl: true, ..NONE };
+        for key in ["b", "g", "o", "r", "t", "x"] {
+            assert_eq!(ctrl_key_shows_bottom(key, ctrl), Some(true), "{key}");
+            assert_eq!(ctrl_key_shows_bottom(key, NONE), None, "{key}");
+        }
+        for key in ["u", "a", "enter", "backspace", "left"] {
+            assert_eq!(ctrl_key_shows_bottom(key, ctrl), Some(false), "{key}");
+        }
+        let alt_gr = KeyMods { alt: true, ..ctrl };
+        assert_eq!(ctrl_key_shows_bottom("o", alt_gr), None);
     }
 
     #[test]

@@ -124,6 +124,8 @@ Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` and `KILN_DATA_DIR` pointing 
 17. **`/clear`.** Run `/clear`. Pass: the screen is redrawn cleanly and no shell text appears.
 18. **Resume.** Exit, run `claude --resume` and pick the long conversation. Pass: its history is in the scrollback, without shell lines. Exit again.
 19. **Ctrl+C twice.** Exit Claude with Ctrl+C twice. Pass: the shell's earlier lines and history are back, the resume hint and the prompt stand below them, and a command answers on the row under it.
+20. **Claude's keys.** In a long `claude` conversation press Ctrl+O. Pass: the unfolded transcript opens; Ctrl+O again closes it. Scroll up and press Ctrl+O. Pass: the view goes to the bottom with the transcript open. Scroll up and press Ctrl+U. Pass: the view stays.
+21. **Alt+Enter and Ctrl+Enter.** In `claude`, type, press Alt+Enter, type: two lines, nothing sent. While Claude works, queue a message with Enter and press Ctrl+Enter. Pass: the queued message is sent right away. In a shell Ctrl+Enter runs the line.
 
 ### 4.1 Results
 
