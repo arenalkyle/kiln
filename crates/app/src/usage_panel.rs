@@ -168,6 +168,7 @@ pub struct Section {
 pub fn by_account(
     report: &UsageReport,
     names: &[AccountName],
+    first_colour: &str,
     further: &[Account],
 ) -> Vec<Section> {
     let mut ids: Vec<Option<&str>> = vec![None];
@@ -187,7 +188,7 @@ pub fn by_account(
         .into_iter()
         .flat_map(|(id, mut sections)| {
             if headed && let Some(first) = sections.first_mut() {
-                first.account = Some(account_label(names, further, id));
+                first.account = Some(account_label(names, first_colour, further, id));
             }
             sections
         })
@@ -460,8 +461,13 @@ impl UsagePanel {
     /// The table as it is now.
     pub fn sections(&self, cx: &gpui::App) -> Vec<Section> {
         let area = self.area.read(cx);
-        let further = area.settings().map(|s| s.accounts).unwrap_or_default();
-        let mut sections = by_account(area.usage(), area.account_names(), &further);
+        let settings = area.settings().unwrap_or_default();
+        let mut sections = by_account(
+            area.usage(),
+            area.account_names(),
+            &settings.first_account_colour,
+            &settings.accounts,
+        );
         sections.extend(self.changes.clone());
         sections
     }
@@ -970,7 +976,7 @@ mod tests {
             models: [("claude-opus-5-6".to_owned(), periods(100, 100))].into(),
             ..UsageReport::default()
         };
-        let plain = by_account(&used, &[], &[]);
+        let plain = by_account(&used, &[], "", &[]);
         assert_eq!(plain, table(&used));
 
         let report = UsageReport {
@@ -994,7 +1000,7 @@ mod tests {
         };
         let names =
             kiln_core::accounts::account_names(&settings, &|_| None, &|_| Default::default());
-        let heads: Vec<String> = by_account(&report, &names, &settings.accounts)
+        let heads: Vec<String> = by_account(&report, &names, "", &settings.accounts)
             .into_iter()
             .filter_map(|s| s.account.map(|(name, _)| name))
             .collect();

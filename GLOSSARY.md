@@ -44,7 +44,7 @@ An agent Session without a terminal or a number that works on one allowed Ticket
 _Avoid_: Background agent, bot, headless session
 
 **Account**:
-One Claude login with its own config folder, conversations and limits; skills, settings and the rest are shared from the first account, the user's own.
+One Claude login with its own config folder, conversations and limits; skills, settings and the rest are shared from the first account, the user's own (the main account), also while it is removed from Kiln's list.
 _Avoid_: Profile, user
 
 **Usage record**:

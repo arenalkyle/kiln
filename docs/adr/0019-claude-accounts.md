@@ -19,5 +19,5 @@ Claude Code keeps everything of a user in one folder, set by `CLAUDE_CONFIG_DIR`
 ## Consequences
 
 - New files that Claude Code adds to its folder are not shared until Kiln knows them.
-- Removing an account deletes its conversations on this PC, after asking.
+- Removing an account deletes its conversations on this PC, after asking. Not those of the first account, which ADR-0031 lets the user remove.
 - Kiln reads three fields of `.claude.json` (display name, full name, email) to name an account, and no credential.

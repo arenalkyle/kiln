@@ -812,7 +812,8 @@ pub(super) fn account_env(
     account: Option<&str>,
     inherited: Option<&Path>,
 ) -> Result<()> {
-    let further = further_account(settings, account)?;
+    let account = accounts::serving(settings, account)?;
+    let further = further_account(settings, account.as_deref())?;
     let foreign = inherited.is_some_and(|dir| {
         dir.starts_with(dirs.data_dir().join("accounts"))
             || settings
