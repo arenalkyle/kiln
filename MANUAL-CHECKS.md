@@ -511,7 +511,7 @@ Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a C
 3. **Title bar right click (Windows).** Right-click the empty title bar. Pass: only Kiln's bar list shows, not the system menu over it.
 ## 17.2 Diff sidebar
 
-1. With `claude` or a shell working in two repositories, open **Diff**. Pass: one group per repository; a change made in either shows within a few seconds.
+1. Have `claude` edit files in two repositories, and change a third from a shell tab. Open **Diff** with the `claude` terminal focused. Pass: one group for each of the two, none for the third; a further change in either shows within a few seconds.
 2. Click a file, then click it again. Pass: it unfolds in place, the sidebar widens, and it folds back.
 3. On a branch with several commits, click one, then shift-click another. Pass: the range is highlighted and the files match it.
 4. On a branch with an open pull request (and `gh` signed in). Pass: the commit list is measured against the pull request's base.
