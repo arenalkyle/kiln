@@ -39,6 +39,10 @@ pub enum Error {
     Conflict(PathBuf),
     #[error("no Ticket matches {0:?}")]
     TicketNotFound(String),
+    #[error("{id} has no acceptance criterion {n} (it has {count})")]
+    NoCriterion { id: String, n: usize, count: usize },
+    #[error("{id}: the checkbox of acceptance criterion {n} was not found; nothing was written")]
+    CriterionMark { id: String, n: usize },
     #[error("Ticket ID {text:?} is ambiguous: matches {}", matches.join(", "))]
     AmbiguousTicketId { text: String, matches: Vec<String> },
     #[error("index error: {0}")]

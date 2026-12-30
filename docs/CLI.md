@@ -22,6 +22,7 @@
 | `update <ID> [--title t] [--state s] [--priority p] [--add-label l]... [--remove-label l]... [--add-blocks ID]... [--remove-blocks ID]... [--parent ID\|none] [--json]` | Changes only the named fields and bumps `updated`. Setting Done sets `closed`; leaving Done clears `closed` and `close_reason`. Prints the ID (`--json`: the Ticket). |
 | `comment <ID> <text> [--author name] [--json]` | Appends a one-line comment; author defaults to `user`. |
 | `close <ID> --reason <text> [--json]` | Sets Done, `closed` and `close_reason`. |
+| `ac <ID> <n> [--undo] [--json]` | Ticks acceptance criterion `n` (from 1, see `docs/FORMATS.md`, "Acceptance criteria"); `--undo` unticks it. Only the character between the brackets changes, `updated` stays, and an already ticked one is left as it is. Prints the ID (`--json`: the Ticket, see below). Exit 1 when there is no criterion `n`. A Session running it on a Ticket outside its plan raises a drift card, as `update` does. |
 | `session list [--json]` | This Workspace's Sessions, newest first. |
 | `session show <session> [--json]` | One Session with a summary of its events. |
 | `session events <session> [--json]` | Every event of a Session, in log order. |

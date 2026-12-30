@@ -10,7 +10,7 @@ use kiln_core::ticket::{
     Priority, State, Ticket, TicketId, allow_agent_ready, cover_moved, create_ticket_with,
     edit_ticket, forget_moved, ghost_state, hold_taken, is_agent_ready, is_agent_ready_label,
     is_below_a_yes, is_switched_off, now_utc, request_agent_ready, resolve_repo,
-    revoke_agent_ready,
+    revoke_agent_ready, set_criterion,
 };
 use kiln_core::{Dirs, Error, Settings, Workspace};
 use serde_json::{Value, json};
@@ -553,6 +553,25 @@ pub fn comment(s: &mut Session, a: CommentArgs) -> Result<()> {
     s.index.sync()?;
     let t = s.resolve(&target.id.to_string())?;
     print_after_write(s, &t, a.json)
+}
+
+#[derive(Args)]
+pub struct AcArgs {
+    id: String,
+    /// The criterion, counted from 1 in file order.
+    n: usize,
+    /// Untick it instead.
+    #[arg(long)]
+    undo: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+/// Changes one character of the Ticket file, so the indexed fields stay as they are.
+pub fn ac(s: &Session, a: AcArgs) -> Result<()> {
+    let target = s.resolve(&a.id)?;
+    set_criterion(&s.ws, &target.path, a.n, !a.undo)?;
+    print_after_write(s, &target, a.json)
 }
 
 #[derive(Args)]
