@@ -1,14 +1,16 @@
 //! Look settings show on the window before Save, Save keeps the column open, and only a question
 //! on screen moves a full-page Settings aside.
 
-use gpui::Entity;
+use gpui::{Entity, MouseButton, MouseDownEvent, Pixels, PlatformInput, Point};
 use gpui_component::{Theme, ThemeMode};
 use kiln_core::Settings;
 use kiln_core::settings::{Side, ThemeChoice};
 
 use super::Harness;
 use super::panels::{cols, open_tab};
+use super::scroll::{down, up};
 use super::sessions::area;
+use super::top_bar::{centre, drag_to};
 use crate::bar_menu::{BarItem, MenuEntry};
 use crate::file_view::Prompt;
 use crate::panel_sides::Panel;
@@ -287,5 +289,168 @@ fn the_settings_key_moves_the_keyboard_into_the_open_column() {
     assert!(!h.update(|window, cx| page.read(cx).search_is_focused(window, cx)));
     h.press(crate::SETTINGS_KEY);
     assert!(h.update(|window, cx| page.read(cx).search_is_focused(window, cx)));
+    h.finish();
+}
+
+fn right_click(h: &mut Harness, position: Point<Pixels>) {
+    h.update(|window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position,
+                click_count: 1,
+                ..MouseDownEvent::default()
+            }),
+            cx,
+        );
+    });
+    h.settle();
+}
+
+/// The menu's check line for `item`.
+fn line(lines: &[MenuEntry], item: BarItem) -> MenuEntry {
+    lines
+        .iter()
+        .find(|e| matches!(e, MenuEntry::Show { item: i, .. } if *i == item))
+        .cloned()
+        .expect("the item's line")
+}
+
+fn ticked(entry: &MenuEntry) -> bool {
+    matches!(entry, MenuEntry::Show { shown: true, .. })
+}
+
+fn reset_and_drag(h: &mut Harness, page: &Entity<SettingsView>) {
+    save(h, page);
+    assert_eq!(unsaved(h, page), 0);
+    let (from, to) = (centre(h, TopItem::Ghosts), centre(h, TopItem::Search));
+    down(h, from);
+    drag_to(h, to);
+    up(h, to);
+    let dragged = file(h).top_bar.order;
+    assert_eq!(dragged.first().map(String::as_str), Some("ghosts"));
+    assert_eq!(unsaved(h, page), 0, "the page takes the drag up");
+    edit(h, page, |p, window, cx| {
+        p.set_agent_command("after", window, cx);
+    });
+    save(h, page);
+    assert_eq!(file(h).top_bar.order, dragged);
+}
+
+#[test]
+fn a_drag_after_a_saved_top_bar_reset_is_kept() {
+    let mut h = Harness::sized("live-reset-drag", 1400.0);
+    h.open_workspace();
+    let page = open(&mut h);
+    edit(&mut h, &page, |p, _, cx| {
+        p.move_top_item(TopItem::Diff, -1, cx);
+    });
+    save(&mut h, &page);
+    assert!(!file(&h).top_bar.order.is_empty());
+    edit(&mut h, &page, |p, window, cx| {
+        p.reset("top_bar", window, cx);
+    });
+    reset_and_drag(&mut h, &page);
+    h.finish();
+}
+
+#[test]
+fn a_drag_after_saving_over_hidden_names_out_of_order_is_kept() {
+    let mut h = Harness::sized("live-unordered-drag", 1400.0);
+    h.open_workspace();
+    let view = h.view.clone();
+    h.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.change_settings(
+                |s| s.top_bar.hidden = vec!["mute".into(), "diff".into()],
+                window,
+                cx,
+            )
+        });
+    });
+    h.settle();
+    let page = open(&mut h);
+    edit(&mut h, &page, |p, window, cx| {
+        p.set_agent_command("other", window, cx);
+    });
+    reset_and_drag(&mut h, &page);
+    h.finish();
+}
+
+#[test]
+fn the_top_bar_menu_goes_by_what_the_preview_shows() {
+    let mut h = Harness::sized("live-top-menu", 1400.0);
+    h.open_workspace();
+    let view = h.view.clone();
+    h.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.change_settings(|s| s.top_bar.hidden = vec!["todo".into()], window, cx)
+        });
+    });
+    h.settle();
+    let page = open(&mut h);
+    edit(&mut h, &page, |p, _, cx| {
+        p.set_top_item(TopItem::Diff, false, cx);
+        p.set_top_item(TopItem::Todo, true, cx);
+    });
+    let menu = h.view.read_with(&h.cx, |v, _| v.bar_menu.clone());
+    let at = centre(&mut h, TopItem::Todo);
+    right_click(&mut h, at);
+    let lines = menu.read_with(&h.cx, |m, _| m.lines());
+    assert!(!ticked(&line(&lines, BarItem::Top(TopItem::Diff))));
+    assert!(ticked(&line(&lines, BarItem::Top(TopItem::Todo))));
+    assert_eq!(file(&h).top_bar.hidden, ["todo"], "nothing is written");
+
+    let hide = MenuEntry::Hide(BarItem::Top(TopItem::Todo));
+    h.cx.update(|cx| menu.update(cx, |_, cx| cx.emit(hide)));
+    h.settle();
+    let shown = h.view.read_with(&h.cx, |v, _| v.top_shown());
+    assert!(!shown.contains(&TopItem::Todo), "{shown:?}");
+    assert_eq!(file(&h).top_bar.hidden, ["todo"], "Diff stays unsaved");
+
+    let show = line(&lines, BarItem::Top(TopItem::Diff));
+    h.cx.update(|cx| menu.update(cx, |_, cx| cx.emit(show)));
+    h.settle();
+    let shown = h.view.read_with(&h.cx, |v, _| v.top_shown());
+    assert!(shown.contains(&TopItem::Diff), "{shown:?}");
+    assert_eq!(file(&h).top_bar.hidden, ["todo"]);
+    assert_eq!(unsaved(&mut h, &page), 0);
+    h.finish();
+}
+
+#[test]
+fn the_status_bar_menu_goes_by_what_the_preview_shows() {
+    let mut h = Harness::sized("live-status-ticks", 1400.0);
+    h.open_workspace();
+    open_tab(&mut h);
+    hide_status_item(&mut h, "spend");
+    let page = open(&mut h);
+    edit(&mut h, &page, |p, _, cx| {
+        p.set_status_item("model", false, cx);
+        p.set_status_item("spend", true, cx);
+    });
+    let window = h
+        .view
+        .read_with(&h.cx, |v, _| v.main_window().cloned())
+        .expect("main window");
+    let ticker = window.read_with(&h.cx, |w, _| w.ticker().clone());
+    let menu = ticker.read_with(&h.cx, |t, _| t.bar_menu());
+    let strip = ticker
+        .read_with(&h.cx, |t, _| t.painted("strip"))
+        .expect("the strip");
+    right_click(&mut h, strip.center());
+    let lines = menu.read_with(&h.cx, |m, _| m.lines());
+    assert!(!ticked(&line(&lines, BarItem::Status("model"))));
+    assert!(ticked(&line(&lines, BarItem::Status("spend"))));
+    assert_eq!(file(&h).status_bar_hidden, ["spend"], "nothing is written");
+
+    let hide = line(&lines, BarItem::Status("spend"));
+    h.cx.update(|cx| menu.update(cx, |_, cx| cx.emit(hide)));
+    h.settle();
+    let hidden = status_hidden(&mut h);
+    assert!(hidden.iter().any(|n| n == "spend"), "{hidden:?}");
+    assert!(hidden.iter().any(|n| n == "model"), "{hidden:?}");
+    assert_eq!(file(&h).status_bar_hidden, ["spend"], "model stays unsaved");
+    assert_eq!(unsaved(&mut h, &page), 1);
     h.finish();
 }

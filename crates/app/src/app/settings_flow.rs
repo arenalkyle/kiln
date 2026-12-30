@@ -84,6 +84,15 @@ impl AppView {
             .map_or(&self.settings.top_bar.hidden, |l| &l.top_hidden)
     }
 
+    /// The saved Settings with the bar items the window shows.
+    pub(crate) fn shown_settings(&self) -> Settings {
+        let mut s = self.settings.clone();
+        if let Some(look) = &self.preview {
+            look.show_bars(&mut s);
+        }
+        s
+    }
+
     /// Shows the unsaved look of the open page on the window. Nothing is written.
     fn show_preview(&mut self, preview: Option<Look>, cx: &mut Context<Self>) {
         if preview == self.preview {
@@ -127,7 +136,7 @@ impl AppView {
 
     pub(super) fn sync_bar_menu(&self, cx: &mut Context<Self>) {
         if self.bar_menu.read(cx).is_open() {
-            let settings = self.settings.clone();
+            let settings = self.shown_settings();
             self.bar_menu.update(cx, |menu, _| menu.sync(settings));
         }
     }
@@ -324,9 +333,7 @@ impl AppView {
             }
             return;
         }
-        let before = self.settings.clone();
-        self.change_settings(|s| bar_menu::apply(&entry, s), window, cx);
-        if self.settings != before
+        if self.change_settings(|s| bar_menu::apply(&entry, s), window, cx)
             && let Some(page) = &self.settings_view
         {
             page.update(cx, |p, cx| p.take_bar_choice(&entry, &self.settings, cx));
@@ -341,7 +348,7 @@ impl AppView {
         f: impl FnOnce(&mut Settings),
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let saved = Settings::load_from(&self.dirs).and_then(|mut settings| {
             f(&mut settings);
             settings.save_to(&self.dirs)?;
@@ -354,12 +361,14 @@ impl AppView {
                 if let Some(page) = &self.settings_view {
                     page.update(cx, |p, cx| p.take_current(&self.settings, window, cx));
                 }
+                true
             }
             Err(e) => {
                 if let Some(area) = &self.terminals {
                     let message = format!("Could not save settings: {e}");
                     area.update(cx, |a, cx| a.set_error(message, cx));
                 }
+                false
             }
         }
     }

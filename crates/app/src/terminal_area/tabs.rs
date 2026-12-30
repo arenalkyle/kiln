@@ -156,6 +156,15 @@ impl TerminalArea {
         self.context.as_ref().map(|(_, s)| s.clone())
     }
 
+    /// [`Self::settings`] with the bar items the windows show.
+    pub(crate) fn shown_settings(&self) -> Option<Settings> {
+        let mut s = self.settings()?;
+        if let Some(look) = &self.look {
+            look.show_bars(&mut s);
+        }
+        Some(s)
+    }
+
     /// The terminal or document tab shown in the focused pane of `window`.
     pub fn active_terminal(&self, window: WindowId) -> Option<TerminalId> {
         let l = self.windows.layout(window)?;

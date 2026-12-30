@@ -151,6 +151,7 @@ impl SettingsView {
                 reset(self, saved, window, cx);
             }
         }
+        self.layout.top_reset = false;
         self.measure_baseline(cx);
         cx.notify();
     }

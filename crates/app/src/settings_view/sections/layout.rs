@@ -36,7 +36,7 @@ fn side_mut(sides: &mut PanelSides, panel: Panel) -> &mut Side {
 pub(in crate::settings_view) struct State {
     top_order: Vec<TopItem>,
     pub(in crate::settings_view) top_hidden: Vec<String>,
-    top_reset: bool,
+    pub(in crate::settings_view) top_reset: bool,
     panel_sides: PanelSides,
 }
 

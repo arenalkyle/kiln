@@ -154,8 +154,8 @@ pub(in crate::settings_view) const SECTION: Section = Section {
         Setting {
             key: "theme",
             name: "Theme",
-            description: "The colours of the window, from when you save. System follows your \
-                          system. Terminals stay dark.",
+            description: "The colours of the window. System follows your system. Terminals stay \
+                          dark.",
             default: "System",
             control: Some(Control {
                 labelled: false,

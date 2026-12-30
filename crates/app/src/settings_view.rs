@@ -93,6 +93,12 @@ impl Look {
             top_hidden: s.top_bar.hidden.clone(),
         }
     }
+
+    /// Puts the bar items this look shows on `s`, for the bars' menus.
+    pub fn show_bars(&self, s: &mut Settings) {
+        s.status_bar_hidden.clone_from(&self.status_bar_hidden);
+        s.top_bar.hidden.clone_from(&self.top_hidden);
+    }
 }
 
 struct PrefixRow {
