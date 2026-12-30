@@ -1,6 +1,6 @@
 <img src="assets/icons/hicolor/128x128/apps/kiln.png" width="72" alt="">
 
-# Kiln
+# Kiln - An Agentic Harness
 
 **Agents do the work. You make the calls.**
 
