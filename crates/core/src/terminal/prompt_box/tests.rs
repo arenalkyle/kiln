@@ -1,10 +1,15 @@
 #![allow(clippy::unwrap_used)]
 
 use super::super::GridSize;
+use super::super::colors::Palette;
+use super::super::find::Mark;
+use super::super::row_map::RowMap;
+use super::super::snapshot::snapshot;
 use super::*;
 
 /// Screens recorded from Claude Code 2.1.358, with paths, plan and lists made neutral. The first
-/// line is `cols rows cursor_row cursor_col shown|hidden`, then `row|text`.
+/// line is `cols rows cursor_row cursor_col shown|hidden`, then `row|text`. The text
+/// has no attributes; `new_session` adds the inverse cell that Claude draws as its cursor.
 fn screen(recording: &str) -> TermModel {
     let mut lines = recording.lines();
     let head: Vec<&str> = lines.next().unwrap().split(' ').collect();
@@ -102,6 +107,46 @@ fn a_new_sessions_prompt_area_reaches_the_bottom_edge() {
         m.line_text(14).starts_with(RULE),
         "the gap ends above the box"
     );
+}
+
+#[test]
+fn a_new_session_with_claudes_own_cursor_has_its_area_on_the_bottom_edge() {
+    let m = recorded!("new_session");
+    assert!(!m.mode().contains(TermMode::SHOW_CURSOR));
+    assert_eq!(found(&m), Some((10, 17)));
+    assert!(!asks(&m));
+    assert!(prompt_is_empty(&m));
+    assert_eq!(prompt_area(&m), Some(10..17));
+    let map = RowMap::claude(&m);
+    assert!(m.line_text(16).contains("auto mode on"));
+    assert_eq!(map.row(16), 29, "the mode line is on the last row");
+    assert!(m.line_text(0).contains("Claude Code v2.1.358"));
+    assert_eq!(map.row(0), 0, "the conversation stays at the top");
+    assert_eq!(map.row(9), 9);
+    for row in 10..23 {
+        assert_eq!(map.line(row), None, "row {row}");
+    }
+    assert_eq!(map.line(23), Some(10));
+}
+
+#[test]
+fn a_hidden_cursor_needs_an_inverse_cell_inside_the_box() {
+    let rule = "─".repeat(20);
+    let block = "\x1b[7m \x1b[27m";
+    for (name, above, typed, under, cursor, expected) in [
+        ("inside", "", block, "", "l", Some((1, 5))),
+        ("none", "", "", "", "l", None),
+        ("only above", block, "", "", "l", None),
+        ("only under", "", "", block, "l", None),
+        ("visible", "", "", "", "h", Some((1, 5))),
+    ] {
+        let mut m = TermModel::new(GridSize { cols: 20, lines: 8 }, 100);
+        m.feed(
+            format!("{above}\r\n{rule}\r\n❯ {typed}\r\n{rule}\r\n  footer{under}\x1b[3;3H\x1b[?25{cursor}")
+                .as_bytes(),
+        );
+        assert_eq!(found(&m), expected, "{name}");
+    }
 }
 
 #[test]
@@ -416,4 +461,98 @@ fn the_keys_follow_the_cursor_mode_and_stop_at_two_thousand() {
     m.feed(format!("{rule}\r\n❯ {text}\r\n{rule}\x1b[2;2053H").as_bytes());
     assert_eq!(cursor_keys(&m, 1, 2), None, "2,050 keys");
     assert_eq!(cursor_keys(&m, 1, 52), Some(arrows(2000, 0, 0, 0)));
+}
+
+fn drawn(map: RowMap, model: &TermModel, line: i32) -> (i32, String) {
+    (map.row(line), model.line_text(line))
+}
+
+#[test]
+fn the_row_map_puts_a_new_sessions_prompt_area_on_the_bottom_edge() {
+    let m = recorded!("empty");
+    let map = RowMap::claude(&m);
+    let (row, text) = drawn(map, &m, 18);
+    assert!(text.contains("manual mode on"), "{text}");
+    assert_eq!(row, 29);
+    assert_eq!(map.row(1), 1, "the conversation stays at the top");
+    assert_eq!(map.row(13), 13);
+    assert_eq!(map.area_start(), Some(14));
+    assert_eq!(RowMap::default().area_start(), None);
+    for row in 14..25 {
+        assert_eq!(map.line(row), None, "an empty row");
+    }
+    assert_eq!(map.row(14), 25, "the empty rows end above the box");
+    assert_eq!(map.line(25), Some(14));
+    for line in 0..19 {
+        assert_eq!(map.line(map.row(line)), Some(line));
+    }
+}
+
+#[test]
+fn the_row_map_puts_a_dialog_on_the_bottom_edge() {
+    for (name, model, start) in [
+        ("permission", recorded!("permission"), 14),
+        ("question", recorded!("question"), 18),
+    ] {
+        let map = RowMap::claude(&model);
+        assert!(model.line_text(28).contains("sc to cancel"), "{name}");
+        assert_eq!(map.row(28), 29, "{name}");
+        assert_eq!(map.row(start - 1), start - 1, "{name}");
+        assert_eq!(map.line(start), None, "{name}");
+    }
+}
+
+#[test]
+fn the_row_map_leaves_other_screens_as_they_are() {
+    let size = GridSize { cols: 20, lines: 8 };
+    let rule = "─".repeat(20);
+    for (name, feed) in [
+        ("shell", "$ ls\r\nfile\r\n$ ".to_owned()),
+        (
+            "config",
+            format!("{rule}\r\n  Settings\r\n\r\n  ⌕ Search\x1b[4;5H"),
+        ),
+    ] {
+        let mut m = TermModel::new(size, 100);
+        m.feed(feed.as_bytes());
+        assert_eq!(RowMap::claude(&m), RowMap::default(), "{name}");
+    }
+    for row in 0..8 {
+        assert_eq!(RowMap::default().row(row), row);
+        assert_eq!(RowMap::default().line(row), Some(row));
+    }
+}
+
+#[test]
+fn a_scrolled_up_screen_has_no_empty_rows() {
+    let rule = "─".repeat(20);
+    let history = "old\r\n".repeat(30);
+    let mut m = TermModel::new(
+        GridSize {
+            cols: 20,
+            lines: 10,
+        },
+        100,
+    );
+    m.feed(format!("{history}\x1b[2J\x1b[H{rule}\r\n❯ \r\n{rule}\x1b[2;3H").as_bytes());
+    assert_ne!(RowMap::claude(&m), RowMap::default());
+    m.scroll_lines(1);
+    assert_eq!(RowMap::claude(&m), RowMap::default());
+}
+
+#[test]
+fn the_row_map_moves_rows_cursor_and_marks() {
+    let m = recorded!("empty");
+    let mut snap = snapshot(&m, false, &Palette::default());
+    let mut marks = [1, 15].map(|row| Mark {
+        row,
+        col: 0,
+        cells: 1,
+        current: false,
+    });
+    RowMap::claude(&m).place(&mut snap, &mut marks);
+    assert_eq!(snap.rows[1].row, 1);
+    assert_eq!(snap.rows[18].row, 29);
+    assert_eq!(snap.cursor.map(|c| c.row), Some(26));
+    assert_eq!(marks.map(|mark| mark.row), [1, 26]);
 }

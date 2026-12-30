@@ -947,3 +947,12 @@ Looks and real-service checks that no test can make.
 - [ ] **Wheel over the usage table's rows.** In a low window, with more than five rows in a group, scroll the wheel over the rows. Note whether the rows and the whole panel scroll at the same time; pass: only the rows move until they reach their end.
 - [ ] **Graph tab drawing (60.2).** Open a parent Ticket with a blocker as a graph and compare it with what you expect: parent on top, a row per level, a dashed arrow from the blocker.
 - [ ] **Stacked pull requests on a real repository (58.2).** In a test repository, allow two Tickets where B is blocked by A. A's branch is pushed and its pull request opened before B's, and B's is based on A's branch.
+
+## Claude's prompt area (R-K1 to R-K7)
+
+Needs a real Claude Code Session in a pane that is not yet full. Watch that the split does not jump while Claude redraws.
+
+- [ ] **Sub-agent list.** Ask for work that starts several sub-agents. The list stays with the prompt box on the bottom edge and the empty rows stay above it.
+- [ ] **Live streaming.** Ask for a long answer. The text grows from the top with the spinner line last, and the box stays on the bottom edge until the pane is full.
+- [ ] **Live questions.** Make Claude ask a question and ask for a permission. Each sits on the bottom edge, and answering it by key and by mouse reaches the option under the pointer.
+- [ ] **Pointing.** Select across the empty rows and copy, Ctrl+click (Cmd+click) a path below them and a character of the prompt. Each hits the row under the pointer, and the copy has no extra blank lines.

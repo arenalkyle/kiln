@@ -70,7 +70,15 @@ fn exited_terminal_stays_readable_with_its_scrollback() {
     let id = svc.spawn(spec(tmp.path())).unwrap();
     let t = svc.get(id).unwrap();
     t.write(b"echo before-exit\r");
-    assert!(t.wait_for(WAIT, |m| m.screen_has_line("before-exit")));
+    assert!(
+        t.wait_for(WAIT, |m| m.screen_has_line("before-exit")),
+        "no output; alive: {}; screen: {}",
+        t.is_alive(),
+        t.with_model(|m| (0..30)
+            .map(|l| m.line_text(l))
+            .collect::<Vec<_>>()
+            .join("\n"))
+    );
     t.write(b"exit\r");
     let code = t.wait_exit(WAIT);
     assert_eq!(code, Some(0), "shell should exit cleanly");

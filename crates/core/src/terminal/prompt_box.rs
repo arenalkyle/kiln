@@ -1,7 +1,7 @@
 //! Where Claude Code's prompt is on the live screen, so that a view scrolled up can keep
 //! showing it. Read from the screen alone: the text cursor stands in a box between two rules
 //! that span the screen, whose first row starts with a prompt mark; the footer and any menu
-//! are under it.
+//! are under it. A hidden cursor counts when Claude draws its own, as an inverse cell in the box.
 
 use std::ops::Range;
 
@@ -38,9 +38,6 @@ fn starts_prompt(text: &str) -> bool {
 }
 
 fn find(model: &TermModel) -> Option<Found> {
-    if !model.mode().contains(TermMode::SHOW_CURSOR) {
-        return None;
-    }
     let cursor = model.term().grid().cursor.point.line.0;
     if cursor < 0 || cursor >= rows(model) || is_rule(model, cursor) {
         return None;
@@ -51,8 +48,15 @@ fn find(model: &TermModel) -> Option<Found> {
         let text = model.line_text(l);
         text.is_empty() || text.starts_with("  ")
     };
-    (starts_prompt(&model.line_text(top + 1)) && (top + 2..bottom).all(continues))
+    let has_cursor = model.mode().contains(TermMode::SHOW_CURSOR)
+        || (top + 1..bottom).any(|l| has_inverse(model, l));
+    (has_cursor && starts_prompt(&model.line_text(top + 1)) && (top + 2..bottom).all(continues))
         .then_some(Found { top, bottom })
+}
+
+fn has_inverse(model: &TermModel, line: i32) -> bool {
+    let row = &model.term().grid()[Line(line)];
+    (0..model.size().cols).any(|c| row[Column(c)].flags.contains(Flags::INVERSE))
 }
 
 /// The live rows from the box's upper rule to the last one with anything under it. `None` when
