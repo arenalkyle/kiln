@@ -42,8 +42,8 @@ pub struct Part {
     pub piped: bool,
     /// A substitution in it, or in a part before it, holds a pipe.
     pub substituted_pipe: bool,
-    /// Its words may not tell what it acts on: it holds a bracket, a backtick, a quoted or
-    /// escaped `~`, `*`, `?`, `[` or `$`, or a quote left open.
+    /// Its words may not tell what it acts on: not all of them are [`simple`], or a bracket
+    /// or block cuts it.
     pub unclear: bool,
     /// The bodies of the heredocs fed to it.
     pub heredoc: String,
@@ -56,6 +56,10 @@ pub fn parts(command: &str, shell: Shell) -> Vec<Part> {
         unwrap(&mut part);
         match inner_script(&part.words).or_else(|| fed_script(&part)) {
             Some((script, inner_shell)) => {
+                // `cmd` and PowerShell join their words, which loses the quoting around them.
+                let joined = inner_shell == Shell::PowerShell
+                    && part.words.iter().any(|w| w.contains(char::is_whitespace))
+                    && part.words.last() != Some(&script);
                 let mut inner = split(&script, inner_shell);
                 for p in &mut inner {
                     unwrap(p);
@@ -66,7 +70,7 @@ pub fn parts(command: &str, shell: Shell) -> Vec<Part> {
                     p.timed |= part.timed;
                     p.piped |= part.piped;
                     p.substituted_pipe |= part.substituted_pipe;
-                    p.unclear |= part.unclear;
+                    p.unclear |= part.unclear || joined;
                 }
                 if let Some(last) = inner.last_mut() {
                     last.next = part.next;
@@ -184,7 +188,46 @@ fn unwrap(part: &mut Part) {
     words.drain(..i.min(words.len()));
 }
 
-struct Splitter {
+/// Whether a word, as written, is what the program gets: plain text, quoted only around text
+/// the shell takes as it stands, or an absolute or `~/` path with unquoted wildcards.
+fn simple(word: &[char], shell: Shell) -> bool {
+    let posix = shell == Shell::Posix;
+    let special = |c: char| "~*?[]{}()<>|&;,!#@%^$`".contains(c) || posix && c == '\\';
+    if !word.iter().any(|c| matches!(c, '\'' | '"')) {
+        // A leading `~` is the home folder.
+        let home =
+            matches!(word, ['~'] | ['~', '/', ..]) || !posix && word.starts_with(&['~', '\\']);
+        let drive = matches!(word, [d, ':', '/' | '\\', ..] if d.is_ascii_alphabetic());
+        let absolute = home
+            || word.first() == Some(&'/')
+            || !posix && (drive || word.starts_with(&['\\', '\\']));
+        return word[usize::from(home)..]
+            .iter()
+            .all(|&c| !special(c) || absolute && "*?[]".contains(c));
+    }
+    let mut quote = None;
+    for (i, &c) in word.iter().enumerate() {
+        if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '\'' | '"') {
+            // PowerShell reads a doubled quote as the quote itself.
+            if !posix && i > 0 && word[i - 1] == c {
+                return false;
+            }
+            quote = Some(c);
+        } else if special(c) {
+            return false;
+        }
+    }
+    quote.is_none()
+}
+
+struct Splitter<'a> {
+    chars: &'a [char],
+    shell: Shell,
+    /// Where the character being read is, and where the word being read starts.
+    at: usize,
+    start: usize,
     parts: Vec<Part>,
     part: Part,
     word: String,
@@ -200,16 +243,25 @@ struct Splitter {
     blocks: Vec<bool>,
 }
 
-impl Splitter {
+impl Splitter<'_> {
+    fn begin_word(&mut self) {
+        if !self.in_word {
+            self.start = self.at;
+            self.in_word = true;
+        }
+    }
+
     fn push(&mut self, c: char) {
+        self.begin_word();
         self.word.push(c);
-        self.in_word = true;
     }
 
     fn end_word(&mut self) {
         if std::mem::take(&mut self.in_word) {
             let word = std::mem::take(&mut self.word);
             if !std::mem::take(&mut self.target) {
+                let written = &self.chars[self.start..self.at];
+                self.part.unclear |= !simple(written, self.shell);
                 self.part.words.push(word);
             }
         }
@@ -264,6 +316,10 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
     let at = |i: usize| chars.get(i).copied();
     let escape = if shell == Shell::Posix { '\\' } else { '`' };
     let mut s = Splitter {
+        chars: &chars,
+        shell,
+        at: 0,
+        start: 0,
         parts: Vec::new(),
         part: Part::default(),
         word: String::new(),
@@ -278,10 +334,9 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
     let mut depth = 0u32;
     let mut i = 0;
     while let Some(c) = at(i) {
+        s.at = i;
         i += 1;
         if c == escape {
-            // In PowerShell any backtick counts; `\` only before what it would keep literal.
-            s.part.unclear |= c == '`' || at(i).is_some_and(|n| "~*?[$()`".contains(n));
             match at(i) {
                 Some('\r') if at(i + 1) == Some('\n') => i += 2,
                 Some('\n') => i += 1,
@@ -295,7 +350,6 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
         }
         if shell == Shell::PowerShell && c == '@' && matches!(at(i), Some('\'' | '"')) {
             let quote = at(i).unwrap_or('\'');
-            s.part.unclear = true;
             i += 1;
             while i < chars.len() && !(chars[i] == '\n' && at(i + 1) == Some(quote)) {
                 s.push(chars[i]);
@@ -315,40 +369,28 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
         }
         match c {
             '\'' | '"' => {
-                s.in_word = true;
-                // `$'…'` has escapes this does not follow.
-                s.part.unclear |= i >= 2 && chars[i - 2] == '$';
+                s.begin_word();
                 // Double quotes run the substitutions in them.
                 let mut substitutes = false;
-                let mut closed = false;
                 while let Some(q) = at(i) {
                     i += 1;
                     if q == c {
-                        closed = true;
                         break;
                     }
-                    s.part.unclear |= "~*?[$()`".contains(q);
                     if c == '"' {
                         substitutes |=
                             (q == '$' && at(i) == Some('(')) || (q == '`' && shell == Shell::Posix);
                         s.substituted_pipe |= substitutes && lone_pipe(&chars, i - 1);
                     }
                     if q == escape && c == '"' && matches!(at(i), Some('"' | '\\' | '$' | '`')) {
-                        s.part.unclear |= matches!(at(i), Some('$' | '`'));
                         s.push(chars[i]);
                         i += 1;
                     } else {
                         s.push(q);
                     }
                 }
-                s.part.unclear |= !closed;
-            }
-            '`' => {
-                s.part.unclear = true;
-                s.push(c);
             }
             '$' if at(i) == Some('(') => {
-                s.part.unclear = true;
                 depth += 1;
                 s.push('$');
                 s.push('(');
@@ -378,6 +420,9 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
             {
                 // `% {` after a pipe: the block is fed as its command is.
                 let piped = s.piped();
+                // The block cuts the command short of the words after it.
+                let posix = shell == Shell::Posix;
+                s.part.unclear |= (c == '{' || posix) && (s.in_word || !s.part.words.is_empty());
                 s.end_part(Some(Op::Seq));
                 if c == '{' {
                     s.groups.push(piped);
@@ -500,6 +545,7 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
             c => s.push(c),
         }
     }
+    s.at = chars.len();
     s.end_part(None);
     s.parts
 }

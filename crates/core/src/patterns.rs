@@ -240,14 +240,14 @@ fn deletes_files(words: &[String]) -> bool {
         .is_some_and(|w| FILE_DELETERS.contains(&program(w).as_str()))
 }
 
-/// Whether double quotes in `pattern` hold a `~`, `*`, `?`, `[` or `$`.
+/// Whether double quotes in `pattern` hold a `~`, `*`, `?` or `[`, which unquoted words keep.
 fn quotes_special(pattern: &str) -> bool {
     let mut quoted = false;
     let mut slashes = 0;
     for c in pattern.chars() {
         if c == '"' && slashes % 2 == 0 {
             quoted = !quoted;
-        } else if quoted && "~*?[$".contains(c) {
+        } else if quoted && "~*?[".contains(c) {
             return true;
         }
         slashes = if c == '\\' { slashes + 1 } else { 0 };
@@ -330,6 +330,13 @@ mod tests {
             let pattern = propose(&words);
             assert!(matches(&pattern, &words), "{command} -> {pattern}");
         }
+        for (first, second, shell) in LOOKALIKES {
+            for command in [first, second] {
+                let words = warned_in(command, shell);
+                let pattern = propose(&words);
+                assert!(matches(&pattern, &words), "{command} -> {pattern}");
+            }
+        }
     }
 
     /// The words patterns match, for the command in `command` that destroys.
@@ -399,6 +406,97 @@ mod tests {
                 Shell::PowerShell,
             );
         }
+    }
+
+    const LOOKALIKES: [(&str, &str, Shell); 20] = {
+        use Shell::{Posix, PowerShell};
+        [
+            (r#"rm -rf "my dir"/*"#, r#"rm -rf "my dir/*""#, Posix),
+            (r"rm -rf my\ dir/*", r#"rm -rf "my dir/*""#, Posix),
+            (r#"rm -rf ~/"my dir""#, r#"rm -rf "~/my dir""#, Posix),
+            ("rm -rf $HOME/'my dir'", "rm -rf '$HOME/my dir'", Posix),
+            (
+                r#"Remove-Item -Recurse "C:\my dir"\*"#,
+                r#"Remove-Item -Recurse "C:\my dir\*""#,
+                PowerShell,
+            ),
+            (r#"rm -rf "{a,b}""#, "rm -rf {a,b}", Posix),
+            (
+                "Remove-Item -Recurse 'a,b'",
+                "Remove-Item -Recurse a,b",
+                PowerShell,
+            ),
+            ("rm -rf ''~", "rm -rf ~", Posix),
+            ("rm -rf ~''", "rm -rf ~", Posix),
+            (r"rm -rf \\*", r"rm -rf \*", Posix),
+            (r#"rm -rf "/srv/*""#, "rm -rf /srv/*", Posix),
+            (
+                "Remove-Item -Recurse 'it''s'",
+                "Remove-Item -Recurse its",
+                PowerShell,
+            ),
+            (
+                "cmd /c rd /s \"C:\\a b\"",
+                "cmd /c rd /s C:\\a b",
+                PowerShell,
+            ),
+            // Variables and relative wildcards name other files elsewhere.
+            ("cd a; rm -rf ./*", "cd /; rm -rf ./*", Posix),
+            ("rm -rf *", "cd /; rm -rf *", Posix),
+            ("cd a; rm -rf *", "cd /; rm -rf *", Posix),
+            ("f=a; rm -rf $f", "f=/; rm -rf $f", Posix),
+            ("cd a; rm -rf src/*.o", "cd /; rm -rf src/*.o", Posix),
+            (
+                "for f in a; do rm -rf $f; done",
+                "for f in /; do rm -rf $f; done",
+                Posix,
+            ),
+            (
+                "$d='a'; Remove-Item -Recurse $d",
+                "$d='/'; Remove-Item -Recurse $d",
+                PowerShell,
+            ),
+        ]
+    };
+
+    #[test]
+    fn a_deletion_that_looks_like_another_is_hidden_by_its_own_text_only() {
+        for (first, second, shell) in LOOKALIKES {
+            hides_only_itself(first, second, shell);
+            hides_only_itself(second, first, shell);
+        }
+    }
+
+    #[test]
+    fn a_deletion_of_simple_words_is_offered_by_its_words() {
+        for (command, offer, shell) in [
+            ("cd a; rm -rf src", "rm -rf src", Shell::Posix),
+            (
+                "rm -rf /srv/x/* 2>/dev/null",
+                "rm -rf /srv/x/*",
+                Shell::Posix,
+            ),
+            ("rm -rf ~/src/*", "rm -rf ~/src/*", Shell::Posix),
+            ("rm -rf \"my dir\"", "rm -rf \"my dir\"", Shell::Posix),
+            (
+                r"Remove-Item -Recurse C:\work\*",
+                r"Remove-Item -Recurse C:\work\*",
+                Shell::PowerShell,
+            ),
+        ] {
+            let words = warned_in(command, shell);
+            assert_eq!(propose(&words), offer, "{command}");
+            assert!(matches(offer, &words), "{command}");
+        }
+        // An escaped star is not simple: no short offer for one shell to share with the other.
+        for shell in [Shell::Posix, Shell::PowerShell] {
+            let words = warned_in(r"rm -r \*", shell);
+            assert_eq!(propose(&words), r"rm -r \\*");
+            assert!(!matches(r"rm -r \*", &words));
+        }
+        // A typed wildcard covers these, and no deletion kept whole.
+        assert!(matches("rm *", &warned("rm -rf src")));
+        assert!(!matches("rm *", &warned("rm -rf ./*")));
     }
 
     /// Each of a pair is hidden by its own offer, and the other by neither.
