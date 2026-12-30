@@ -243,8 +243,9 @@ impl TicketsSidebar {
                 {
                     self.snapshot = snap;
                     self.regroup(cx);
-                    self.reload_detail(cx);
                 }
+                // Every time: the body, with its criteria, is not in the index.
+                self.reload_detail(cx);
             }
             Err(e) => self.notice = Some(format!("Could not read the ticket index: {e}")),
         }

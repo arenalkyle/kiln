@@ -33,7 +33,7 @@ pub use agent_ready::{
 };
 pub(crate) use agent_ready::{allowed_by, answer_agent_ready, is_agent_ready_with};
 pub use comments::Comment;
-pub use criteria::{Criterion, criteria, set_criterion};
+pub use criteria::{Criterion, criteria, set_criterion, tick_criterion};
 pub use deps::{is_ready, ready};
 pub use external::{
     ExternalTicket, ensure_external_stub, external_path, list_external_ids, validate_external_id,

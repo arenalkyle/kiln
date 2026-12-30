@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use super::*;
 
 impl TerminalArea {
@@ -45,6 +47,20 @@ impl TerminalArea {
     /// Every Session in the index as of the last poll (all Workspaces).
     pub fn sessions(&self) -> &[SessionRecord] {
         &self.sessions
+    }
+
+    /// Shows a written tick at once; the next poll reads the file again.
+    pub(crate) fn set_plan_tick(
+        &mut self,
+        path: &Path,
+        n: usize,
+        ticked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for plan in self.polling.plans.values_mut() {
+            plan.set_ticked(path, n, ticked);
+        }
+        cx.notify();
     }
 
     pub(crate) fn workspace(&self) -> Option<&Workspace> {

@@ -10,7 +10,7 @@ use kiln_core::index::{Index, SyncOptions};
 use kiln_core::plan::{Plan, plan_for};
 use kiln_core::primer::primer_for;
 use kiln_core::session::{Binding, workspace_key_of};
-use kiln_core::ticket::{Ticket, set_criterion};
+use kiln_core::ticket::{Ticket, set_criterion, tick_criterion};
 use time::OffsetDateTime;
 
 /// A Ticket file with a legacy `status`, an unknown key and body text of its own.
@@ -155,6 +155,27 @@ fn ticking_changes_one_character_and_nothing_else() {
     assert!(set_criterion(&env.ws, &path, 2, false).unwrap());
     assert_eq!(env.read("kiln-1.md"), before);
     assert_eq!(Ticket::read(&path).unwrap().render().unwrap(), before);
+}
+
+#[test]
+fn a_click_on_a_line_that_changed_writes_nothing() {
+    let env = Env::new();
+    env.write(
+        "kiln-1.md",
+        &text("kiln-1", "todo", "null", &criteria("  ")),
+    );
+    let path = env.path("kiln-1.md");
+    let before = env.read("kiln-1.md");
+
+    let err = tick_criterion(&env.ws, &path, 2, "item 0", true).unwrap_err();
+    assert!(err.to_string().contains("changed on disk"), "{err}");
+    assert_eq!(env.read("kiln-1.md"), before);
+
+    assert!(tick_criterion(&env.ws, &path, 2, "item 1", true).unwrap());
+    assert_eq!(
+        env.read("kiln-1.md"),
+        before.replacen("[ ] item 1", "[x] item 1", 1)
+    );
 }
 
 #[test]

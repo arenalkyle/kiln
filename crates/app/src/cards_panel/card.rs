@@ -530,6 +530,7 @@ pub(crate) fn markdown(text_md: &str, id: &str, theme: &Theme) -> gpui::Div {
         theme,
         id,
         link_clicked: Rc::default(),
+        checks: None,
         on_action: None,
         on_link: None,
         on_diagram: Some(Rc::new(|source: &str, cx: &mut App| {

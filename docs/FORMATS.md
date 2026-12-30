@@ -304,7 +304,7 @@ Under a line `## Comments`, each comment is one line:
 
 ### Acceptance criteria
 
-See ADR-0033. The task lines (`- [ ]`, `- [x]`) under a heading `Acceptance criteria` in the body (any level and case), up to the next heading of the same or a higher level, are the Ticket's criteria; nested ones count, task lines elsewhere and in code blocks do not. With several such headings they are numbered from 1 through all of them in file order. `kiln ac` changes only the character between the brackets (`x` to tick, a space to untick): no frontmatter key changes, `updated` included.
+See ADR-0033. The task lines (`- [ ]`, `- [x]`) under a heading `Acceptance criteria` in the body (any level and case), up to the next heading of the same or a higher level, are the Ticket's criteria; nested ones count, task lines elsewhere and in code blocks do not. With several such headings they are numbered from 1 through all of them in file order. `kiln ac` changes only the character between the brackets (`x` to tick, a space to untick): no frontmatter key changes, `updated` included. A click on a criterion in the app changes the same one character, and nothing when the criterion's text is no longer what was shown.
 
 A plan is read from these files each time and is not stored: a Session on a Ticket shows the plan of that Ticket's `parent`, else of the Ticket itself. Its phases are the sub-Tickets in number order, Done ones included; its sub-phases are their criteria. A Ticket without parent, sub-Tickets or criteria has none.
 

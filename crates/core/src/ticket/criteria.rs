@@ -22,6 +22,13 @@ pub struct Criterion {
     mark: usize,
 }
 
+impl Criterion {
+    /// Byte offset, in the text given to [`criteria`], of the character between the brackets.
+    pub fn mark(&self) -> usize {
+        self.mark
+    }
+}
+
 /// The criteria in `body`, in file order: under every such heading (any level and case), up to the
 /// next heading of the same or a higher level.
 pub fn criteria(body: &str) -> Vec<Criterion> {
@@ -84,6 +91,28 @@ pub fn criteria(body: &str) -> Vec<Criterion> {
 /// Only the character between its brackets changes: `updated` and every other byte stay. Returns
 /// whether the file changed.
 pub fn set_criterion(ws: &Workspace, path: &Path, n: usize, ticked: bool) -> Result<bool> {
+    change_criterion(ws, path, n, None, ticked)
+}
+
+/// [`set_criterion`] for a click: refuses, writing nothing, unless criterion `n` still reads
+/// `expected`, so a file changed since it was shown does not get another line ticked.
+pub fn tick_criterion(
+    ws: &Workspace,
+    path: &Path,
+    n: usize,
+    expected: &str,
+    ticked: bool,
+) -> Result<bool> {
+    change_criterion(ws, path, n, Some(expected), ticked)
+}
+
+fn change_criterion(
+    ws: &Workspace,
+    path: &Path,
+    n: usize,
+    expected: Option<&str>,
+    ticked: bool,
+) -> Result<bool> {
     let _lock = ws.lock(LOCK_TIMEOUT)?;
     let mut ticket = Ticket::read(path)?;
     let found = criteria(ticket.body());
@@ -94,6 +123,12 @@ pub fn set_criterion(ws: &Workspace, path: &Path, n: usize, ticked: bool) -> Res
             count: found.len(),
         });
     };
+    if expected.is_some_and(|text| text != criterion.text) {
+        return Err(Error::CriterionChanged {
+            id: ticket.id.to_string(),
+            n,
+        });
+    }
     if criterion.ticked == ticked {
         return Ok(false);
     }

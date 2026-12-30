@@ -1,6 +1,8 @@
 //! The plan of a Session: a parent Ticket, its sub-Tickets as phases and their acceptance
 //! criteria as sub-phases (ADR-0033). Read from the Ticket files on every call.
 
+use std::path::{Path, PathBuf};
+
 use crate::error::{Error, Result};
 use crate::index::{Index, IndexedTicket};
 use crate::session::Binding;
@@ -11,6 +13,7 @@ use crate::ticket::{Criterion, State, Ticket, TicketId, criteria};
 pub struct Phase {
     pub id: TicketId,
     pub title: String,
+    pub path: PathBuf,
     pub state: State,
     pub criteria: Vec<Criterion>,
 }
@@ -20,6 +23,7 @@ pub struct Plan {
     /// The parent Ticket, or the only Ticket of a plan made of criteria alone.
     pub id: TicketId,
     pub title: String,
+    pub path: PathBuf,
     /// The plan Ticket's own criteria.
     pub criteria: Vec<Criterion>,
     /// In number order, Done ones included.
@@ -30,6 +34,18 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Shows a tick written to the Ticket at `path` before the plan is read again.
+    pub fn set_ticked(&mut self, path: &Path, n: usize, ticked: bool) {
+        let phases = self.phases.iter_mut().map(|p| (&p.path, &mut p.criteria));
+        for (at, list) in std::iter::once((&self.path, &mut self.criteria)).chain(phases) {
+            if at == path
+                && let Some(c) = n.checked_sub(1).and_then(|i| list.get_mut(i))
+            {
+                c.ticked = ticked;
+            }
+        }
+    }
+
     pub fn has_criteria(&self) -> bool {
         !self.criteria.is_empty() || self.phases.iter().any(|p| !p.criteria.is_empty())
     }
@@ -86,6 +102,7 @@ pub fn plan_for(index: &Index, binding: &Binding) -> Result<Option<Plan>> {
                 criteria: criteria(Ticket::read(&c.path)?.body()),
                 id: c.id,
                 title: c.title,
+                path: c.path,
                 state: c.state,
             })
         })
@@ -102,6 +119,7 @@ pub fn plan_for(index: &Index, binding: &Binding) -> Result<Option<Plan>> {
     Ok(Some(Plan {
         id: top.id.clone(),
         title: top.title.clone(),
+        path: top.path.clone(),
         criteria: own_criteria,
         phases,
         current,

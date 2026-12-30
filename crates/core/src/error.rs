@@ -43,6 +43,8 @@ pub enum Error {
     NoCriterion { id: String, n: usize, count: usize },
     #[error("{id}: the checkbox of acceptance criterion {n} was not found; nothing was written")]
     CriterionMark { id: String, n: usize },
+    #[error("{id}: acceptance criterion {n} changed on disk; nothing was written")]
+    CriterionChanged { id: String, n: usize },
     #[error("Ticket ID {text:?} is ambiguous: matches {}", matches.join(", "))]
     AmbiguousTicketId { text: String, matches: Vec<String> },
     #[error("index error: {0}")]
