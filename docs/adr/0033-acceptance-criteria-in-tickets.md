@@ -1,6 +1,6 @@
 # ADR-0033: Acceptance criteria are checkboxes under a heading in the Ticket
 
-Status: proposed, awaits the owner's approval (2026-12-29)
+Status: accepted (2026-12-30)
 
 ## Context
 
