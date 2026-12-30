@@ -254,7 +254,7 @@ pub(crate) fn destructive(parts: &[Part], at: usize, dir: &str, shell: Shell) ->
 }
 
 /// Whether the words of a file deletion tell what it deletes, wherever it is run: they are not
-/// `unclear`, none is a `.` or `..` path, and a `find` names where to look, unless a typed
+/// `unclear`, none is a `.` or `..` path or a bare drive, and a `find` names where to look, unless a typed
 /// wildcard (`starred`) stands for it. What is offered and what a saved pattern may hide by its
 /// words are both decided here.
 pub(crate) fn plain_deletion(words: &[String], unclear: bool, starred: bool) -> bool {
@@ -264,8 +264,15 @@ pub(crate) fn plain_deletion(words: &[String], unclear: bool, starred: bool) -> 
     let dotted = |word: &String| {
         let value = word.strip_prefix('-').and_then(|flag| flag.split_once(':'));
         let path = value.map_or(word.as_str(), |v| v.1).replace('\\', "/");
-        let drive = path.get(1..3) == Some(":/");
-        !drive && !path.starts_with(['/', '~']) && path.split('/').any(|s| s == "." || s == "..")
+        let dots = |path: &str| path.split('/').any(|s| s == "." || s == "..");
+        match path.as_bytes() {
+            // A drive with nothing after it is the current folder there.
+            [drive, b':', ..] if drive.is_ascii_alphabetic() => {
+                let below = &path[2..];
+                below.is_empty() || !below.starts_with('/') && dots(below)
+            }
+            _ => !path.starts_with(['/', '~']) && dots(&path),
+        }
     };
     let nowhere = !starred && program(name) == "find" && starting_points(args).is_empty();
     !unclear && !nowhere && !args.iter().any(dotted)

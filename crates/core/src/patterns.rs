@@ -112,7 +112,8 @@ fn is_star(word: &str) -> bool {
 
 /// `word` as a pattern writes it, so that [`tokens`] reads it back.
 fn written(word: &str) -> String {
-    let spaced = word.is_empty() || word.contains(char::is_whitespace);
+    // An apostrophe is quoted too: a shell would read a bare one as an open quote.
+    let held = word.is_empty() || word.contains('\'') || word.contains(char::is_whitespace);
     let mut out = String::new();
     let mut slashes = 0;
     for c in word.chars() {
@@ -122,7 +123,7 @@ fn written(word: &str) -> String {
         slashes = if c == '\\' { slashes + 1 } else { 0 };
         out.push(dropped_as_symbol(c));
     }
-    if spaced {
+    if held {
         out.extend(std::iter::repeat_n('\\', slashes));
         out = format!("\"{out}\"");
     } else if is_star(&out) {
@@ -240,10 +241,46 @@ fn deletes_files(words: &[String]) -> bool {
         .is_some_and(|w| FILE_DELETERS.contains(&program(w).as_str()))
 }
 
+/// Whether the quotes of `pattern` read one way only: each is closed, and no empty pair (`""`
+/// or `''`) touches another character, which shells and patterns read differently.
+fn quoting_is_clear(pattern: &str) -> bool {
+    let chars: Vec<char> = pattern.chars().collect();
+    let blank = |at: Option<usize>| {
+        at.and_then(|at| chars.get(at))
+            .is_none_or(|c| c.is_whitespace())
+    };
+    // The quote a shell is inside, and whether a pattern, which knows only `"`, is inside one.
+    let mut quote = None;
+    let mut grouped = false;
+    let mut slashes = 0;
+    for (at, &c) in chars.iter().enumerate() {
+        if c == '\'' || c == '"' && slashes % 2 == 0 {
+            // Between double quotes an apostrophe is text.
+            let text = c == '\'' && quote == Some('"');
+            let pair = chars.get(at + 1) == Some(&c);
+            let alone = quote.is_none() && blank(at.checked_sub(1)) && blank(Some(at + 2));
+            if pair && !text && !alone {
+                return false;
+            }
+            grouped ^= c == '"';
+            match quote {
+                None => quote = Some(c),
+                Some(open) if open == c => quote = None,
+                _ => {}
+            }
+        }
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+    }
+    quote.is_none() && !grouped
+}
+
 /// Whether a shell reads `pattern` as one plain deletion, so that its words mean what a
 /// command's words do. A `*` on its own is the typed wildcard. `'` and `\"` are text to a
 /// pattern, so they are no quotes here.
 fn is_plain_deletion(pattern: &str) -> bool {
+    if !quoting_is_clear(pattern) {
+        return false;
+    }
     let kept: Vec<&str> = pattern.split(' ').filter(|w| *w != "*").collect();
     let starred = kept.len() < pattern.split(' ').count();
     let mut text = String::new();
@@ -337,6 +374,10 @@ mod tests {
             r"rm -rf 'C:\tmp\*'",
             r"rm -rf '\*' x",
             "rm -rf '' build",
+            r#"rm -rf "it's""#,
+            r#"rm -rf "a''b""#,
+            r#"rm -rf 'a""b'"#,
+            r#"rm -rf '"' """#,
         ] {
             let words = words(command);
             let pattern = propose(&words);
@@ -420,7 +461,7 @@ mod tests {
         }
     }
 
-    const LOOKALIKES: [(&str, &str, Shell); 59] = {
+    const LOOKALIKES: [(&str, &str, Shell); 65] = {
         use Shell::{Posix, PowerShell};
         [
             (r#"rm -rf "my dir"/*"#, r#"rm -rf "my dir/*""#, Posix),
@@ -520,6 +561,29 @@ mod tests {
                 "cd /; Remove-Item -Recurse .",
                 PowerShell,
             ),
+            // Quoting the two shells read differently, and a bare drive.
+            (
+                r#"Remove-Item -Recurse """/""""#,
+                "Remove-Item -Recurse /",
+                PowerShell,
+            ),
+            (r#"rm -r """/""""#, "rm -r /", PowerShell),
+            (r#"rm -r """C:/""""#, "rm -r C:/", PowerShell),
+            (
+                r#"Remove-Item -Recurse """src""""#,
+                "Remove-Item -Recurse src",
+                PowerShell,
+            ),
+            (
+                r#"Remove-Item -Recurse "a""b""#,
+                "Remove-Item -Recurse ab",
+                PowerShell,
+            ),
+            (
+                "Remove-Item -Recurse C:",
+                r#"cd D:\x; Remove-Item -Recurse C:"#,
+                PowerShell,
+            ),
         ]
     };
 
@@ -545,6 +609,9 @@ mod tests {
             "rm -rf ../src",
             "find . -delete",
             "find -delete",
+            r#"rm -rf """src""""#,
+            "rm -r '",
+            "rm -rf C:",
         ];
         let dangerous = [
             "rm -rf /",
@@ -557,6 +624,7 @@ mod tests {
             "cd /; rm -rf .",
             "cd /; find . -delete",
             "find / -delete",
+            r#"rm -r "'""#,
         ];
         for shell in [Posix, PowerShell] {
             for pattern in awkward {
@@ -582,6 +650,73 @@ mod tests {
         for (first, second, shell) in LOOKALIKES {
             hides_only_itself(first, second, shell);
             hides_only_itself(second, first, shell);
+        }
+        // The same across shells.
+        let posix = warned(r#"rm -r ""\src"#);
+        let other = warned_in(r"rm -r \src", Shell::PowerShell);
+        assert!(!matches(&propose(&posix), &other));
+        assert!(!matches(&propose(&other), &posix));
+    }
+
+    /// Words of up to three fragments, as commands and as saved patterns, in both shells.
+    #[test]
+    fn a_pattern_with_ambiguous_quoting_matches_no_other_text() {
+        const FRAGMENTS: [&str; 12] = [
+            "\"\"", "''", "\"", "'", "/", "C:", "src", "a", ".", "\\", "*", "~",
+        ];
+        let mut words = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..3 {
+            let to = words.len();
+            for at in from..to {
+                for fragment in FRAGMENTS {
+                    words.push(format!("{}{fragment}", words[at]));
+                }
+            }
+            from = to;
+        }
+        // The empty word, and the typed wildcard.
+        words.retain(|w| !w.is_empty() && w != "*");
+        let mut deleted = std::collections::HashMap::<Vec<String>, Vec<String>>::new();
+        let mut patterns = Vec::new();
+        for (name, shell) in [
+            ("rm -r", Shell::Posix),
+            ("Remove-Item -Recurse", Shell::PowerShell),
+        ] {
+            for word in &words {
+                let command = format!("{name} {word}");
+                let parts = parts(&command, shell);
+                let found = (0..parts.len()).find_map(|at| destructive(&parts, at, "/repo", shell));
+                if let Some(found) = found {
+                    let run = found.words_for(&command);
+                    deleted.entry(run).or_default().push(command.clone());
+                }
+                patterns.push((command, word));
+            }
+        }
+        for (pattern, word) in patterns {
+            // `\"` is a quote itself in a pattern, and apostrophes between double quotes are
+            // text to both shells.
+            let bare = word
+                .replace(r"\\", "s")
+                .replace("\\\"", "q")
+                .replace("\"'\"", "q")
+                .replace("\"''\"", "q");
+            let odd = |quote| bare.matches(quote).count() % 2 == 1;
+            let paired = bare.contains("\"\"") || bare.contains("''");
+            let ambiguous = odd('"') || odd('\'') || paired && bare != "\"\"" && bare != "''";
+            if !ambiguous {
+                continue;
+            }
+            let Some(read) = tokens(&pattern).into_iter().collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            for command in deleted.get(&read).into_iter().flatten() {
+                assert!(
+                    *command == pattern || !matches(&pattern, &read),
+                    "{pattern} -> {command}"
+                );
+            }
         }
     }
 
