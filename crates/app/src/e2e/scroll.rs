@@ -58,7 +58,7 @@ pub(super) fn send(h: &mut Harness, event: PlatformInput) {
 }
 
 /// Three lines of a mouse wheel notch, as Windows reports it (Shift moves it to the x axis).
-fn wheel(h: &mut Harness, position: Point<Pixels>, lines: f32, shift: bool) {
+pub(super) fn wheel(h: &mut Harness, position: Point<Pixels>, lines: f32, shift: bool) {
     let delta = if shift {
         point(lines, 0.0)
     } else {

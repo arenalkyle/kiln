@@ -1,12 +1,13 @@
 //! Folding Claude Code's full output in the drawing (ADR-0034). Read from the terminal's text
 //! alone, which is never changed. A part whose end is not clear is not folded.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::TermModel;
 use super::colors::Palette;
 use super::find::Mark;
+use super::fold_box::{self, Boxed};
 use super::prompt_box::prompt_area;
 use super::snapshot::{CursorSnap, RowSnap, Seg, Snapshot, row_snaps};
 use alacritty_terminal::grid::Dimensions;
@@ -41,6 +42,12 @@ pub enum FoldRow {
         head: i32,
         hidden: usize,
     },
+    /// The row over (`up`) or under a box's text, for its `more` lines there.
+    Edge {
+        head: i32,
+        up: bool,
+        more: usize,
+    },
 }
 
 fn indent(text: &str) -> usize {
@@ -51,12 +58,12 @@ fn history(model: &TermModel) -> i32 {
     i32::try_from(model.history_size()).unwrap_or(i32::MAX)
 }
 
-fn screen(model: &TermModel) -> i32 {
+pub(super) fn screen(model: &TermModel) -> i32 {
     i32::try_from(model.size().lines).unwrap_or(i32::MAX)
 }
 
 /// The prompt area or dialog, in screen lines.
-fn area(model: &TermModel) -> Option<Range<i32>> {
+pub(super) fn area(model: &TermModel) -> Option<Range<i32>> {
     let area = prompt_area(model)?;
     Some(i32::try_from(area.start).ok()?..i32::try_from(area.end).ok()?)
 }
@@ -135,6 +142,18 @@ pub fn parts(model: &TermModel) -> Vec<Part> {
     out
 }
 
+/// The lines the folded parts hide, top first.
+pub(super) fn hidden(model: &TermModel) -> Vec<Range<i32>> {
+    parts(model)
+        .into_iter()
+        .filter(|p| !model.open_parts().contains(&p.id(model)))
+        .map(|p| {
+            let kept = i32::try_from(p.keep).unwrap_or(0);
+            p.lines.start + kept..p.lines.end
+        })
+        .collect()
+}
+
 /// Every row of the folded text from the top of the scrollback to the bottom of the screen, each
 /// with the last terminal line it stands for.
 fn items(model: &TermModel, open: &HashSet<i64>) -> Vec<(FoldRow, i32)> {
@@ -147,6 +166,25 @@ fn items(model: &TermModel, open: &HashSet<i64>) -> Vec<(FoldRow, i32)> {
                 items.extend((l..).take(p.keep).map(|l| (FoldRow::Line(l), l)));
                 let hidden = p.lines.len() - p.keep;
                 items.push((FoldRow::More { head: l, hidden }, p.lines.end - 1));
+                l = p.lines.end;
+            }
+            Some(p) if let Some(view) = fold_box::view(model, &p) => {
+                let head = p.lines.start;
+                let top = head + i32::try_from(view.top).unwrap_or(0);
+                let below = p.lines.len() - view.top - view.rows;
+                let up = FoldRow::Edge {
+                    head,
+                    up: true,
+                    more: view.top,
+                };
+                items.push((up, (top - 1).max(head)));
+                items.extend((top..).take(view.rows).map(|l| (FoldRow::Line(l), l)));
+                let down = FoldRow::Edge {
+                    head,
+                    up: false,
+                    more: below,
+                };
+                items.push((down, p.lines.end - 1));
                 l = p.lines.end;
             }
             _ => {
@@ -202,9 +240,10 @@ pub fn layout(model: &TermModel) -> Vec<Option<FoldRow>> {
 pub struct Toggled {
     id: i64,
     offset: usize,
+    boxed: Option<Boxed>,
 }
 
-fn flip(model: &mut TermModel, id: i64) {
+pub(super) fn flip(model: &mut TermModel, id: i64) {
     if let Some(open) = model.fold.as_mut()
         && !open.remove(&id)
     {
@@ -218,45 +257,85 @@ fn scroll_to(model: &mut TermModel, offset: usize) {
     model.scroll_lines(to - from);
 }
 
+/// Scrolls so that the row of the folded text that `wanted` picks is on the pane row `at`, as
+/// far as that leaves no blank rows under the text.
+pub(super) fn keep_row(model: &mut TermModel, at: usize, wanted: impl Fn(FoldRow) -> bool) {
+    let items = items(model, model.open_parts());
+    if let Some(found) = items.iter().position(|(r, _)| wanted(*r)) {
+        scroll_from(model, &items, found.saturating_sub(at));
+    }
+}
+
+/// Scrolls so that the pane starts at the item `from`.
+fn scroll_from(model: &mut TermModel, items: &[(FoldRow, i32)], from: usize) {
+    let rows = model.size().lines;
+    let (end, room) = area(model).map_or((items.len(), rows), |a| {
+        (above(items, a.start), rows.saturating_sub(a.len()))
+    });
+    let offset = if from + room >= end {
+        0
+    } else {
+        let last = items.get(from + rows - 1).or(items.last());
+        last.map_or(0, |(_, line)| {
+            usize::try_from(screen(model) - 1 - line).unwrap_or(0)
+        })
+    };
+    scroll_to(model, offset);
+}
+
 /// Opens or folds the part on the pane row `at` of `shown` (the last [`layout`]), keeping that
 /// row where it is. `None` when there is no part there.
 pub fn toggle(model: &mut TermModel, shown: &[Option<FoldRow>], at: usize) -> Option<Toggled> {
     let row = (*shown.get(at)?)?;
     let part = part_at(model, row)?;
+    let id = part.id(model);
     let before = Toggled {
-        id: part.id(model),
+        id,
         offset: model.display_offset(),
+        boxed: model.boxes.get(&id).copied(),
     };
-    flip(model, before.id);
+    flip(model, id);
+    if model.open_parts().contains(&id) {
+        fold_box::opened(model, &part);
+    }
     let head = part.lines.start;
     let items = items(model, model.open_parts());
-    let first = items.iter().position(|(r, _)| *r == FoldRow::Line(head))?;
+    let of_part = |r: FoldRow| match r {
+        FoldRow::Line(l) => part.lines.contains(&l),
+        FoldRow::More { head: h, .. } | FoldRow::Edge { head: h, .. } => h == head,
+    };
+    let first = items.iter().position(|(r, _)| of_part(*r))?;
     let shows = items[first..]
         .iter()
-        .take_while(|(_, line)| *line < part.lines.end)
+        .take_while(|(r, _)| of_part(*r))
         .count();
-    let within = match row {
+    let boxed = matches!(items[first].0, FoldRow::Edge { .. });
+    let kept = items[first..first + shows]
+        .iter()
+        .position(|(r, _)| *r == row);
+    let within = kept.unwrap_or_else(|| match row {
         FoldRow::Line(l) => usize::try_from(l - head).unwrap_or(0),
-        FoldRow::More { .. } => part.keep,
-    };
-    let from = (first + within.min(shows.saturating_sub(1))).saturating_sub(at);
-    let rows = model.size().lines;
-    let (end, room) = area(model).map_or((items.len(), rows), |a| {
-        (above(&items, a.start), rows.saturating_sub(a.len()))
+        FoldRow::More { .. } => part.keep + usize::from(boxed),
+        FoldRow::Edge { up, .. } => {
+            if up {
+                0
+            } else {
+                shows
+            }
+        }
     });
-    let offset = if from + room >= end {
-        0
-    } else {
-        let last = items.get(from + rows - 1).or(items.last())?.1;
-        usize::try_from(screen(model) - 1 - last).unwrap_or(0)
-    };
-    scroll_to(model, offset);
+    let from = (first + within.min(shows.saturating_sub(1))).saturating_sub(at);
+    scroll_from(model, &items, from);
     Some(before)
 }
 
 /// Takes back a [`toggle`].
 pub fn undo(model: &mut TermModel, toggled: Toggled) {
     flip(model, toggled.id);
+    match toggled.boxed {
+        Some(boxed) => model.boxes.insert(toggled.id, boxed),
+        None => model.boxes.remove(&toggled.id),
+    };
     scroll_to(model, toggled.offset);
 }
 
@@ -264,6 +343,7 @@ impl TermModel {
     /// Set for a Claude that Kiln started with full output; its open parts start folded.
     pub(super) fn set_full_output(&mut self, on: bool) {
         self.fold = on.then(HashSet::new);
+        self.boxes.clear();
     }
 
     /// Whether the screen in front is drawn folded, if Claude runs.
@@ -311,7 +391,9 @@ impl TermModel {
     /// Feeds the parser and moves the open parts' ids by the lines the full scrollback dropped.
     /// All fold again when that cannot be told, as after the scrollback was cleared.
     pub(super) fn keeping_open(&mut self, feed: impl FnOnce(&mut Self)) {
-        let watched = self.fold.as_ref().is_some_and(|open| !open.is_empty())
+        let held =
+            self.fold.as_ref().is_some_and(|open| !open.is_empty()) || !self.boxes.is_empty();
+        let watched = held
             && !self.mode().contains(TermMode::ALT_SCREEN)
             && self.term().grid().history_size() > 0;
         if !watched {
@@ -333,47 +415,64 @@ impl TermModel {
             if let Some(open) = self.fold.as_mut() {
                 open.clear();
             }
+            self.boxes.clear();
             return;
         };
         self.term_mut().grid_mut()[Point::new(Line(-up), Column(0))].set_underline_color(had);
         let pushed = i64::from(up - 1);
         let grew = i64::try_from(now).unwrap_or(0) - i64::try_from(before).unwrap_or(0);
         let dropped = pushed - grew;
-        if dropped > 0
-            && let Some(open) = self.fold.as_mut()
-        {
-            *open = open
-                .iter()
-                .map(|id| id - dropped)
-                .filter(|id| *id >= 0)
+        if dropped > 0 {
+            if let Some(open) = self.fold.as_mut() {
+                *open = open
+                    .iter()
+                    .map(|id| id - dropped)
+                    .filter(|id| *id >= 0)
+                    .collect();
+            }
+            self.boxes = std::mem::take(&mut self.boxes)
+                .into_iter()
+                .map(|(id, boxed)| (id - dropped, boxed))
+                .filter(|(id, _)| *id >= 0)
                 .collect();
         }
     }
 
     /// Runs a resize, which rewraps lines, and keeps the same parts open by their order.
     pub(super) fn reopening(&mut self, resize: impl FnOnce(&mut Self)) {
-        if self.fold.as_ref().is_none_or(HashSet::is_empty) {
+        if self.fold.as_ref().is_none_or(HashSet::is_empty) && self.boxes.is_empty() {
             return resize(self);
         }
-        let open = |m: &Self| -> Vec<bool> {
+        let open = |m: &Self| -> Vec<(bool, Option<Boxed>)> {
             parts(m)
                 .iter()
-                .map(|p| m.open_parts().contains(&p.id(m)))
+                .map(|p| {
+                    let id = p.id(m);
+                    (m.open_parts().contains(&id), m.boxes.get(&id).copied())
+                })
                 .collect()
         };
         let before = open(self);
         resize(self);
         let after = parts(self);
-        let ids: HashSet<i64> = if after.len() == before.len() {
-            let kept = after.iter().zip(before).filter(|(_, open)| *open);
-            kept.map(|(p, _)| p.id(self)).collect()
-        } else {
-            HashSet::new()
-        };
-        self.fold = Some(ids);
+        let mut ids = HashSet::new();
+        let mut boxes = HashMap::new();
+        if after.len() == before.len() {
+            for (p, (open, boxed)) in after.iter().zip(before) {
+                let id = p.id(self);
+                if open {
+                    ids.insert(id);
+                }
+                boxes.extend(boxed.map(|b| (id, b)));
+            }
+        }
+        if self.fold.is_some() {
+            self.fold = Some(ids);
+        }
+        self.boxes = boxes;
     }
 
-    fn open_parts(&self) -> &HashSet<i64> {
+    pub(super) fn open_parts(&self) -> &HashSet<i64> {
         static NONE: std::sync::LazyLock<HashSet<i64>> = std::sync::LazyLock::new(HashSet::new);
         self.fold.as_ref().unwrap_or(&NONE)
     }
@@ -383,13 +482,14 @@ impl TermModel {
 pub fn part_at(model: &TermModel, row: FoldRow) -> Option<Part> {
     let line = match row {
         FoldRow::Line(l) => l,
-        FoldRow::More { head, .. } => head,
+        FoldRow::More { head, .. } | FoldRow::Edge { head, .. } => head,
     };
     parts(model).into_iter().find(|p| p.lines.contains(&line))
 }
 
 /// The snapshot of a folded pane: `rows` of [`layout`], with `more` as the colour of the rows
-/// that stand for hidden lines. `marks` of the unfolded view move to the rows of their lines.
+/// that stand for hidden lines. `marks`, numbered by line, move to the rows
+/// that show their lines.
 pub fn snapshot(
     model: &TermModel,
     rows: &[Option<FoldRow>],
@@ -410,8 +510,13 @@ pub fn snapshot(
                     drawn.push(snap);
                 }
             }
-            Some(FoldRow::More { hidden, .. }) => {
-                let text = format!("… +{hidden} lines");
+            Some(other) => {
+                let text = match other {
+                    FoldRow::More { hidden, .. } => format!("… +{hidden} lines"),
+                    FoldRow::Edge { up: true, more, .. } => format!("↑ {more} more"),
+                    FoldRow::Edge { more, .. } => format!("↓ {more} more"),
+                    FoldRow::Line(_) => continue,
+                };
                 drawn.push(RowSnap {
                     row,
                     segs: vec![Seg {
@@ -431,7 +536,7 @@ pub fn snapshot(
             None => {}
         }
     }
-    marks.retain_mut(|m| row_of(m.row - scrolled).map(|row| m.row = row).is_some());
+    marks.retain_mut(|m| row_of(m.row).map(|row| m.row = row).is_some());
     let mode = model.mode();
     let cur = model.term().grid().cursor.point;
     let cursor = row_of(cur.line.0)
@@ -480,6 +585,9 @@ mod tests {
             .map(|r| match r {
                 Some(FoldRow::Line(l)) => m.line_text(l),
                 Some(FoldRow::More { hidden, .. }) => format!("+{hidden}"),
+                Some(FoldRow::Edge { up, more, .. }) => {
+                    format!("{}{more}", if up { "^" } else { "v" })
+                }
                 None => String::new(),
             })
             .take_while(|t| !t.is_empty())
