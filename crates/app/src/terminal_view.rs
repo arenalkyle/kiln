@@ -3,7 +3,8 @@
 //!
 //! Tab and Shift+Tab are bound so that the window's focus navigation does not take them.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::mem;
 use std::ops::Range;
@@ -29,6 +30,7 @@ use kiln_core::settings::{
 };
 use kiln_core::terminal::colors::Palette;
 use kiln_core::terminal::find::Mark;
+use kiln_core::terminal::fold::{self, FoldRow};
 use kiln_core::terminal::keys::{
     ClipKey, KeyContext, KeyMods, clipboard_key, ctrl_key_shows_bottom, delete_line_key,
     encode_terminal_key, is_zsh, line_key, types_text,
@@ -172,6 +174,15 @@ impl Pointed {
     }
 }
 
+/// Folding in one view: the parts clicked open, the rows of the last frame, and the pane row
+/// and column of a press on a part.
+#[derive(Default)]
+pub struct Folding {
+    open: HashSet<i64>,
+    pub rows: Vec<Option<FoldRow>>,
+    press: Option<(usize, usize)>,
+}
+
 /// Which row shows which line. `claude`: the pane runs Claude and no line is shown in part.
 fn row_map(m: &TermModel, claude: bool) -> RowMap {
     if claude {
@@ -252,6 +263,8 @@ pub struct TerminalView {
     /// Which row showed which line in the last frame.
     #[cfg(test)]
     placed: Rc<Cell<RowMap>>,
+    /// Set while Claude's long output is drawn folded. Off until a caller turns it on.
+    pub folding: Option<Rc<RefCell<Folding>>>,
     /// The arrow keys the last click in Claude's prompt sent.
     #[cfg(test)]
     pub moved: Vec<u8>,
@@ -350,6 +363,7 @@ impl TerminalView {
             jump_at: Rc::default(),
             #[cfg(test)]
             placed: Rc::default(),
+            folding: None,
             #[cfg(test)]
             moved: Vec::new(),
             asked: false,
@@ -493,6 +507,27 @@ impl TerminalView {
     fn row_map(&self) -> RowMap {
         let claude = self.handle.runs_claude() && self.router.pixel.frac == 0.0;
         self.handle.with_model(|m| row_map(m, claude))
+    }
+
+    /// The pane row and column under `pos`, and the part a click there opens or folds.
+    fn part_under(&self, pos: Point<Pixels>) -> Option<((usize, usize), i64)> {
+        let folding = self.folding.as_ref()?.borrow();
+        if !self.handle.runs_claude() {
+            return None;
+        }
+        let m = self.metrics.get();
+        let cell = |at: Pixels, size: f32| (at.as_f32().max(0.0) / size.max(1.0)) as usize;
+        let at = (
+            cell(pos.y - m.origin.y, m.cell_h),
+            cell(pos.x - m.origin.x, m.cell_w),
+        );
+        // The pinned prompt is drawn over the rows under it.
+        if self.pinned().is_some_and(|p| at.0 >= p.top) {
+            return None;
+        }
+        let row = (*folding.rows.get(at.0)?)?;
+        self.handle
+            .with_model(|t| Some((at, fold::part_at(t, row)?.id(t))))
     }
 
     fn mode(&self) -> TermMode {
@@ -1411,6 +1446,17 @@ impl TerminalView {
             return;
         }
         let mouse_mode = self.mode().intersects(TermMode::MOUSE_MODE) && !ev.modifiers.shift;
+        // A press on a part that folds is its click; selecting across folds is not built.
+        if button == MouseButtonKind::Left
+            && !mouse_mode
+            && ev.click_count == 1
+            && !ev.modifiers.secondary(cx)
+            && let Some((at, _)) = self.part_under(ev.position)
+            && let Some(folding) = &self.folding
+        {
+            folding.borrow_mut().press = Some(at);
+            return;
+        }
         // The empty rows ignore clicks. The right-click menu is the pane's, not a cell's.
         if self.cell_at(ev.position).gap.is_some()
             && (mouse_mode || button != MouseButtonKind::Right)
@@ -1446,10 +1492,24 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_up(&mut self, ev: &MouseUpEvent, _w: &mut Window, _cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, ev: &MouseUpEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let Some(button) = Self::button_kind(ev.button) else {
             return;
         };
+        let under = self.part_under(ev.position);
+        if let Some(folding) = &self.folding {
+            let mut folding = folding.borrow_mut();
+            let press = folding.press.take();
+            if button == MouseButtonKind::Left
+                && let Some((at, id)) = under
+                && press == Some(at)
+            {
+                if !folding.open.remove(&id) {
+                    folding.open.insert(id);
+                }
+                cx.notify();
+            }
+        }
         if self.pressed.take() == Some(button) {
             let cell = self.cell_at(ev.position).on_screen();
             self.send_mouse(
@@ -1551,6 +1611,7 @@ impl Render for TerminalView {
         let jump = self.render_jump(window, cx);
         #[cfg(test)]
         let placed = self.placed.clone();
+        let folding = self.folding.clone();
 
         let terminal = div()
             .id(SharedString::from(format!(
@@ -1642,8 +1703,17 @@ impl Render for TerminalView {
                                 find.as_ref().map_or_else(Vec::new, |(needle, mark)| {
                                     needle.borrow_mut().visible(m, *mark)
                                 });
-                            let map = row_map(m, claude);
-                            map.place(&mut snap, &mut marks);
+                            let mut map = row_map(m, claude);
+                            match folding.as_ref().filter(|_| claude) {
+                                // The fold keeps the prompt area on the bottom edge itself.
+                                Some(folding) => {
+                                    let mut folding = folding.borrow_mut();
+                                    folding.rows = fold::layout(m, &folding.open);
+                                    snap = fold::snapshot(m, &folding.rows, &mut marks, &pal);
+                                    map = RowMap::default();
+                                }
+                                None => map.place(&mut snap, &mut marks),
+                            }
                             #[cfg(test)]
                             placed.set(map);
                             (snap, marks, map)
