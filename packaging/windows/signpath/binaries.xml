@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration `binaries` (docs/SIGNING.md): Kiln's own programs, before they are
+     packed. conpty.dll and OpenConsole.exe are Microsoft's and carry Microsoft's signature. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="kiln-desktop.exe" product-name="Kiln" product-version="${version}"><authenticode-sign /></pe-file>
+    <pe-file path="kiln-launcher.exe" product-name="Kiln" product-version="${version}"><authenticode-sign /></pe-file>
+    <pe-file path="kiln.exe" product-name="Kiln" product-version="${version}"><authenticode-sign /></pe-file>
+    <pe-file path="kiln-hook.exe" product-name="Kiln" product-version="${version}"><authenticode-sign /></pe-file>
+  </zip-file>
+</artifact-configuration>

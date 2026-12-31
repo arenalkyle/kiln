@@ -28,7 +28,7 @@ Kiln is a desktop app for running several [Claude Code](https://claude.com/claud
 
 ## Install
 
-Installers are built by the `package` GitHub Actions workflow (run artifacts, or a draft release made by hand). **They are not code signed**, so your OS warns you.
+Installers are built by the `package` GitHub Actions workflow (run artifacts, or a draft release made by hand). **The Windows files are not code signed yet and the macOS app is not notarized**, so your OS (and Chrome, on Windows) warns you. Signing for Windows is being set up: see [Code signing policy](#code-signing-policy).
 
 | OS | File | Install |
 | --- | --- | --- |
@@ -36,9 +36,9 @@ Installers are built by the `package` GitHub Actions workflow (run artifacts, or
 | macOS (Apple Silicon) | `kiln-0.0.0-macos-arm64.dmg` | Drag Kiln to Applications, then see below. |
 | Linux x86-64 | `kiln-0.0.0-linux-amd64.deb` or `.tar.gz` | `sudo apt install ./kiln-0.0.0-linux-amd64.deb`. The archive needs the libraries the `.deb` depends on; keep its files together. Built on Ubuntu 24.04. |
 
-### macOS: opening the unsigned app
+### macOS: opening the app the first time
 
-macOS blocks the downloaded app ("cannot verify the developer" or "is damaged"). Either try to open it once, then go to **System Settings > Privacy & Security** and choose **Open Anyway**, or remove the download mark:
+macOS blocks the downloaded app because it is not notarized ("cannot verify" the developer). Either try to open it once, then go to **System Settings > Privacy & Security** and choose **Open Anyway**, or remove the download mark:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/Kiln.app
@@ -69,7 +69,20 @@ cargo build --release -p kiln-app -p kiln-cli -p kiln-hook
 cargo run -p kiln-app
 ```
 
+On macOS, start it with `bash packaging/macos/dev.sh` instead of `cargo run`: it builds and opens a `Kiln.app`, which macOS needs for notifications and to remember permissions.
+
 The app looks for `kiln-hook` and `kiln` beside its own binary.
+
+## Code signing policy
+
+This applies to Windows releases once the project is accepted; until then they are unsigned.
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Committers, reviewers and approvers: [arenalkyle](https://github.com/arenalkyle)
+- Privacy: this program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. The agents you start in Kiln (such as Claude Code), `gh`, web pages you open and phone notifications you turn on use the network under their own terms.
+
+How it works: [docs/SIGNING.md](docs/SIGNING.md).
 
 ## Contributing
 

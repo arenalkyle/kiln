@@ -6,6 +6,10 @@ AppId={{6F0B6B5E-3C0E-4C7B-9C55-1B7C2D9A4E31}
 AppName=Kiln
 AppVersion={#AppVersion}
 AppPublisher=Kiln
+; SignPath signs only a file that carries both (docs/SIGNING.md).
+VersionInfoProductName=Kiln
+VersionInfoVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppVersion}
 DefaultDirName={autopf}\Kiln
 DefaultGroupName=Kiln
 DisableProgramGroupPage=yes
