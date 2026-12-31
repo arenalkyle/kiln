@@ -295,6 +295,9 @@ jobs:
           test -f "$RUNNER_TEMP/Kiln.app/Contents/Resources/kiln.icns"
           "$dir/kiln" --version
           echo '{}' | "$dir/kiln-hook"
+          # The bundle dev.sh makes is known by its identifier, not its hash.
+          KILN_DEV_BUNDLE=1 bash packaging/macos/bundle.sh "$VERSION" "$CARGO_TARGET_DIR/release" "$RUNNER_TEMP/dev/Kiln.app"
+          codesign -d -r- "$RUNNER_TEMP/dev/Kiln.app" 2>&1 | tee /dev/stderr | grep -q '^designated => identifier "dev.kiln.app"$'
 
       # A hosted runner installs the package. A self-hosted one only unpacks it: nothing is left
       # installed on the machine, and the job needs no sudo.

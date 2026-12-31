@@ -27,7 +27,7 @@ Not tried by hand: phone notifications (64.2), graph view, most screens.
 
 1. CI speed, from [CI-SPEED.md](docs/CI-SPEED.md): keep the test job green; keep other load off the Windows runners; shorten the slowest e2e tests and fix flaky ones; agent loop.
 2. Open minors (handoff queue): 60.2 grown-box layout and tests; 64.2 push sends one at a time and drops non-404/410 errors silently; flaky notify e2e timeouts; `spike/target` is uncapped; app split [minor findings](docs/plans/2026-12-26-app-split/STATUS.md#minor-findings).
-3. README pictures. Windows signing: built, waiting for a first release and SignPath's approval ([SIGNING.md](docs/SIGNING.md)); no signed run or Mac `dev.sh` run tried yet.
+3. README pictures. Windows signing: built, waiting for SignPath's approval; v0.0.0 is released unsigned ([SIGNING.md](docs/SIGNING.md)); no signed run or Mac `dev.sh` run tried yet.
 
 ## Dropped
 
