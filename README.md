@@ -10,7 +10,7 @@ Kiln is a desktop app for running several [Claude Code](https://claude.com/claud
 
 ![Two repositories' changes beside a Claude session](docs/screenshots/diff-sidebar-macos.png)
 
-> **Early days (version 0.0.0).** There is no release yet: build it from source, or use an installer from a `package` workflow run.
+> **Early days (version 0.0.0).** Download the first release from [Releases](https://github.com/arenalkyle/kiln/releases), or build it from source.
 
 ## What you get
 
@@ -28,7 +28,7 @@ Kiln is a desktop app for running several [Claude Code](https://claude.com/claud
 
 ## Install
 
-Installers are built by the `package` GitHub Actions workflow (run artifacts, or a draft release made by hand). **The Windows files are not code signed yet and the macOS app is not notarized**, so your OS (and Chrome, on Windows) warns you. Signing for Windows is being set up: see [Code signing policy](#code-signing-policy).
+Download the file for your system from [Releases](https://github.com/arenalkyle/kiln/releases). The `package` GitHub Actions workflow builds them. **The Windows files are not code signed yet and the macOS app is not notarized**, so your OS (and Chrome, on Windows) warns you. Signing for Windows is being set up: see [Code signing policy](#code-signing-policy).
 
 | OS | File | Install |
 | --- | --- | --- |
