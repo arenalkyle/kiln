@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration `installer` (docs/SIGNING.md): the setup program, packed from
+     the signed binaries. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="kiln-${version}-windows-x64-setup.exe" product-name="Kiln" product-version="${version}"><authenticode-sign /></pe-file>
+  </zip-file>
+</artifact-configuration>

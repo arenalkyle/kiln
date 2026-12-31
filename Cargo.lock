@@ -4185,6 +4185,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "embed-resource",
  "kiln-core",
  "serde_json",
  "signal-hook",
@@ -4225,6 +4226,7 @@ dependencies = [
 name = "kiln-hook"
 version = "0.0.0"
 dependencies = [
+ "embed-resource",
  "kiln-core",
  "serde_json",
  "tempfile",

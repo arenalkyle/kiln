@@ -21,6 +21,10 @@ time = { version = "0.3.55", features = ["formatting"] }
 # Ctrl-C on `kiln ghost start` without unsafe code; already in the dependency tree.
 signal-hook = "0.4"
 
+# Product name and version in the Windows executable; `app` uses it for its icon.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
 [dev-dependencies]
 tempfile.workspace = true
 serde_json.workspace = true
